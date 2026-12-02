@@ -24,6 +24,9 @@ const managedKeys = [
   'NODE_ENV',
   'SIMULATED_RAILS',
   'SIMULATE_UNCONFIGURED_PROVIDERS',
+  'PAYMENT_ENV',
+  'PAYMENT_PROVIDER',
+  'SETTLEMENT_ENV',
 ];
 const saved = new Map<string, string | undefined>();
 
@@ -69,6 +72,9 @@ describe('provider resolution', () => {
   it('fails closed in production even when the fallback is explicitly requested', async () => {
     const { getProvider } = await loadProviders({
       NODE_ENV: 'production',
+      PAYMENT_ENV: 'production',
+      PAYMENT_PROVIDER: 'PAYIN',
+      SETTLEMENT_ENV: 'production',
       SIMULATE_UNCONFIGURED_PROVIDERS: 'true',
     });
     expect(() => getProvider('MPESA_TZ')).toThrowError(/PROVIDER_UNAVAILABLE|not configured/);

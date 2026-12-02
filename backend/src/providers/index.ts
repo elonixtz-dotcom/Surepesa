@@ -6,10 +6,14 @@ import { CardIssuer } from './card-issuer';
 import { SimulatedCardIssuer } from './simulated-card-issuer';
 import { VoiceCarrier } from './voice-carrier';
 import { SimulatedVoiceCarrier } from './simulated-voice.carrier';
+import { PayinProvider } from './payin.provider';
 
 export const simulatedProvider = new SimulatedProvider(env.SIMULATED_WEBHOOK_SECRET);
 
 const providers = new Map<string, PaymentProvider>([[simulatedProvider.name, simulatedProvider]]);
+if (env.PAYIN_API_KEY && env.PAYIN_API_SECRET && env.PAYIN_WEBHOOK_SECRET) {
+  providers.set('PAYIN', new PayinProvider(env.PAYIN_BASE_URL, env.PAYIN_API_KEY, env.PAYIN_API_SECRET, env.PAYIN_WEBHOOK_SECRET));
+}
 
 /**
  * Resolves the adapter for a payment method's provider.

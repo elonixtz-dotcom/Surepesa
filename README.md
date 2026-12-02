@@ -33,6 +33,8 @@ Two product rules apply everywhere:
 | [merchant/](merchant/) | Merchant portal: balance, payments, onboarding checklist, TANQR payment requests. `npm run dev` signs in with Neon Auth (via the dev proxy); `npm run demo` runs on sample data with no sign-in (`?demo=busy`, `?demo=new`). Port 5175. |
 | [docs/](docs/) | Research and design records ([payment patterns teardown](docs/research/payment-patterns-teardown.md)) |
 
+Sandbox provider setup, credential acquisition and integrations still awaiting provider approval are documented in [docs/SANDBOX_API_SETUP.md](docs/SANDBOX_API_SETUP.md).
+
 ## Backend quick start
 
 ```bash
