@@ -43,7 +43,7 @@ export interface ProviderResult {
 }
 
 export interface StatusQuery {
-  kind: 'COLLECTION' | 'PAYOUT';
+  kind: 'COLLECTION' | 'PAYOUT' | 'AIRTIME';
   reference: string;
   providerReference?: string | null;
   accountNumber: string;

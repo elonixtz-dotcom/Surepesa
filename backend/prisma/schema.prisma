@@ -122,6 +122,7 @@ enum TransactionType {
   WITHDRAWAL // wallet -> external rail
   P2P_TRANSFER // user -> user
   MERCHANT_PAYMENT // user -> business
+  AIRTIME_PURCHASE // user wallet -> airtime provider
   REVERSAL // compensating transaction for a previous one
   REFUND // full or partial return of a merchant payment, linked to the original
   CARD_LOAD // user wallet -> virtual card

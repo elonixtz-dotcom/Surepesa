@@ -86,6 +86,7 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
               Text(
                 switch (flow) {
                   PayFlow.send => 'You are sending to',
+                  PayFlow.mobileSend => 'You are sending to',
                   PayFlow.merchant => 'You are paying',
                   PayFlow.withdraw => 'You are withdrawing to',
                   PayFlow.deposit => 'You are adding money from',
@@ -141,9 +142,9 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
           const SizedBox(height: 14),
           NoticeBox(text: quote.notice!),
         ],
-        if (flow == PayFlow.send) ...[
+        if (flow == PayFlow.send || flow == PayFlow.mobileSend) ...[
           const SizedBox(height: 14),
-          const InfoNotice(text: 'Check the name. Money sent to the wrong person can only be returned if they agree.'),
+          InfoNotice(text: flow == PayFlow.mobileSend ? 'Confirm the phone number carefully. Mobile money sent to the wrong number may not be recoverable.' : 'Check the name. Money sent to the wrong person can only be returned if they agree.'),
         ],
         InlineError(_error),
         const SizedBox(height: 8),

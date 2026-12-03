@@ -79,7 +79,7 @@ class _PayFormScreenState extends State<PayFormScreen> {
   PaymentRequest _request() {
     final amount = _amount.text.trim();
     return switch (flow) {
-      PayFlow.send => PaymentRequest(flow: flow, amount: amount, recipientPhone: toE164(_target.text)),
+      PayFlow.send || PayFlow.mobileSend => PaymentRequest(flow: flow, amount: amount, recipientPhone: toE164(_target.text)),
       PayFlow.merchant => PaymentRequest(flow: flow, amount: amount, merchantCode: _target.text.trim().toUpperCase()),
       PayFlow.withdraw || PayFlow.deposit => PaymentRequest(flow: flow, amount: amount, paymentMethodId: _methodId),
     };
@@ -166,8 +166,9 @@ class _PayFormScreenState extends State<PayFormScreen> {
   List<Widget> _targetFields() {
     switch (flow) {
       case PayFlow.send:
+      case PayFlow.mobileSend:
         return [
-          _label('Recipient phone number'),
+          _label(flow == PayFlow.mobileSend ? 'Recipient mobile money number' : 'Recipient SurePesa phone number'),
           TextFormField(
             controller: _target,
             autofocus: true,

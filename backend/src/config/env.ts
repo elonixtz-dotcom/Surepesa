@@ -35,6 +35,19 @@ const schema = z.object({
   // with PROVIDER_UNAVAILABLE instead, so the fallback is never applied in production,
   // regardless of this setting. Default: on in development/test, off in production.
   SIMULATE_UNCONFIGURED_PROVIDERS: z.enum(['true', 'false']).optional(),
+  PAYMENT_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PAYMENT_PROVIDER: z.string().default('SIMULATED'),
+  PAYIN_BASE_URL: z.string().url().default('https://api.sandbox.payin.co.tz/api/v1'),
+  PAYIN_API_KEY: z.string().optional(), PAYIN_API_SECRET: z.string().optional(), PAYIN_WEBHOOK_SECRET: z.string().optional(),
+  RELOADLY_AUTH_URL: z.string().url().default('https://auth.reloadly.com/oauth/token'),
+  RELOADLY_AIRTIME_BASE_URL: z.string().url().default('https://topups-sandbox.reloadly.com'),
+  RELOADLY_CLIENT_ID: z.string().optional(), RELOADLY_CLIENT_SECRET: z.string().optional(),
+  FASTLIPA_BASE_URL: z.string().url().optional(), FASTLIPA_API_TOKEN: z.string().optional(), FASTLIPA_WEBHOOK_SECRET: z.string().optional(),
+  SNIPPE_BASE_URL: z.string().url().default('https://api.snippe.sh'), SNIPPE_API_KEY: z.string().optional(), SNIPPE_API_SECRET: z.string().optional(), SNIPPE_WEBHOOK_SECRET: z.string().optional(),
+  SWALASMS_BASE_URL: z.string().url().optional(), SWALASMS_API_KEY: z.string().optional(), SWALASMS_SENDER_ID: z.string().optional(),
+  FIREBASE_PROJECT_ID: z.string().optional(), FIREBASE_CLIENT_EMAIL: z.string().optional(), FIREBASE_PRIVATE_KEY: z.string().optional(),
+  KYC_ENV: z.enum(['mock', 'sandbox', 'production']).default('mock'), KYC_PROVIDER: z.string().default('MOCK'),
+  SETTLEMENT_ENV: z.enum(['mock', 'production']).default('mock'),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -44,6 +57,10 @@ if (!parsed.success) {
 }
 if (parsed.data.NODE_ENV === 'production' && parsed.data.SIMULATED_WEBHOOK_SECRET.startsWith('dev-only')) {
   console.error('Invalid environment configuration: set SIMULATED_WEBHOOK_SECRET in production');
+  process.exit(1);
+}
+if (parsed.data.NODE_ENV === 'production' && (parsed.data.PAYMENT_ENV !== 'production' || parsed.data.PAYMENT_PROVIDER === 'SIMULATED' || parsed.data.SETTLEMENT_ENV === 'mock')) {
+  console.error('Invalid environment configuration: production requires an explicitly approved payment provider and non-mock settlement configuration');
   process.exit(1);
 }
 

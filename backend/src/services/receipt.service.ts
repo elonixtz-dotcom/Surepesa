@@ -41,6 +41,7 @@ const RAIL_NAMES: Record<string, string> = {
   AIRTEL_TZ: 'Airtel Money',
   YAS_TZ: 'Mixx by Yas',
   HALOPESA: 'HaloPesa',
+  PAYIN: 'Mobile money',
   SELCOM: 'Selcom',
   SIMULATED: 'the payment network',
 };
@@ -73,6 +74,7 @@ function statusText(t: Transaction, direction: 'IN' | 'OUT', rail: string): stri
       if (t.escalatedAt) return `Taking longer than usual. We are checking with ${rail}; your money is safe.`;
       if (t.type === 'DEPOSIT' && t.railStatus === 'PENDING') return 'Approve the request on your phone to finish';
       if (t.type === 'WITHDRAWAL' && t.railStatus === 'PENDING') return `Sending to your ${rail} account`;
+      if (t.type === 'AIRTIME_PURCHASE' && t.railStatus === 'PENDING') return 'Airtime request is processing';
       if (t.railStatus === 'AMBIGUOUS') return `Confirming with ${rail}. This can take a few minutes.`;
       return direction === 'OUT' ? 'Sending' : 'Receiving';
   }
@@ -95,9 +97,10 @@ export async function presentReceipt(t: ReceiptTransaction, viewerUserId: string
 
   let counterparty: { name: string | null; account: string | null } | null;
   if (t.type === 'DEPOSIT' || t.type === 'WITHDRAWAL') {
+    const meta = (t.metadata ?? {}) as { phone?: string; recipientPhone?: string };
     counterparty = t.paymentMethod
       ? { name: t.paymentMethod.accountName ?? t.paymentMethod.label ?? rail, account: t.paymentMethod.maskedNumber }
-      : { name: rail, account: null };
+      : { name: rail, account: maskPhone(meta.phone ?? meta.recipientPhone) };
   } else if (t.type === 'CARD_PURCHASE' || t.type === 'CARD_REFUND') {
     // The other side is the card network; show the merchant and which card was used.
     const meta = (t.metadata ?? {}) as { merchantName?: string | null };
@@ -105,6 +108,9 @@ export async function presentReceipt(t: ReceiptTransaction, viewerUserId: string
     counterparty = { name: meta.merchantName ?? t.description ?? 'Card payment', account: card ? `${card.brand} •••• ${card.last4 ?? '----'}` : null };
   } else if (t.type === 'CARD_LOAD' || t.type === 'CARD_UNLOAD') {
     counterparty = walletParty(t.type === 'CARD_LOAD' ? t.destinationWallet : t.sourceWallet);
+  } else if (t.type === 'AIRTIME_PURCHASE') {
+    const meta = (t.metadata ?? {}) as { phone?: string; operatorName?: string };
+    counterparty = { name: meta.operatorName ?? 'Airtime', account: maskPhone(meta.phone) };
   } else {
     counterparty = walletParty(direction === 'OUT' ? t.destinationWallet : t.sourceWallet);
   }

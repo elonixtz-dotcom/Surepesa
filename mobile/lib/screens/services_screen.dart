@@ -6,107 +6,244 @@ import '../widgets/common.dart';
 import '../widgets/solara.dart';
 import 'bills_screen.dart';
 import 'cards/cards_screen.dart';
-import 'my_qr_screen.dart';
-import 'borderless/borderless_screen.dart';
 import 'circles/circles_screen.dart';
 import 'escrow/escrow_screen.dart';
+import 'home_shell.dart';
 import 'linked_accounts_screen.dart';
+import 'my_qr_screen.dart';
 import 'pay/pay_form_screen.dart';
 import 'pushbill/pushbill_list_screen.dart';
+import 'borderless/borderless_screen.dart';
+import 'airtime_screen.dart';
 
-class ServicesScreen extends StatelessWidget {
+class ServicesScreen extends StatefulWidget {
   const ServicesScreen({super.key});
 
-  static const _services = [
-    (Icons.send_to_mobile_rounded, 'Send Money'),
-    (Icons.phone_forwarded_rounded, 'PushBill'),
-    (Icons.credit_card_rounded, 'Virtual Cards'),
-    (Icons.qr_code_2_rounded, 'My QR Code'),
-    (Icons.add_card_rounded, 'Add Money'),
-    (Icons.account_balance_rounded, 'Withdraw'),
-    (Icons.storefront_rounded, 'Pay Merchant'),
-    (Icons.phone_android_rounded, 'Mobile Money'),
-    (Icons.groups_rounded, 'Circles'),
-    (Icons.verified_user_rounded, 'Escrow'),
-    (Icons.receipt_long_rounded, 'Pay Bills'),
-    (Icons.currency_exchange_rounded, 'Exchange'),
-    (Icons.public_rounded, 'Cross-border'),
+  @override
+  State<ServicesScreen> createState() => _ServicesScreenState();
+}
+
+class _ServicesScreenState extends State<ServicesScreen> {
+  final _search = TextEditingController();
+  String _query = '';
+
+  static const _groups = <_ServiceGroup>[
+    _ServiceGroup('Pay and transfer', [
+      _Service('Send to mobile money', Icons.send_rounded, 'Send to M-Pesa, Airtel Money and more', 'mobileSend'),
+      _Service('Send to SurePesa', Icons.people_alt_rounded, 'Send to another SurePesa account', 'send'),
+      _Service('Pay merchant', Icons.qr_code_2_rounded, 'Pay with a merchant code', 'merchant'),
+      _Service('Receive money', Icons.call_received_rounded, 'Show your personal QR', 'receive'),
+      _Service('Add money', Icons.add_card_rounded, 'Request a mobile money payment', 'deposit'),
+      _Service('Withdraw', Icons.account_balance_wallet_rounded, 'Withdraw to mobile money', 'withdraw'),
+      _Service('Mobile money', Icons.phone_android_rounded, 'Manage linked numbers', 'mobile'),
+      _Service('PushBill', Icons.phone_forwarded_rounded, 'Ask someone to pay a merchant', 'pushbill'),
+    ]),
+    _ServiceGroup('Manage and grow', [
+      _Service('Virtual cards', Icons.credit_card_rounded, 'Create and control online cards', 'cards'),
+      _Service('Circles', Icons.groups_rounded, 'Track a shared savings goal', 'circles'),
+      _Service('Escrow', Icons.verified_user_rounded, 'Protect a buyer and seller deal', 'escrow'),
+      _Service('Cross-border', Icons.public_rounded, 'Try simulated corridor transfers', 'crossborder'),
+      _Service('Exchange', Icons.currency_exchange_rounded, 'Explore simulated FX corridors', 'exchange'),
+      _Service('Activity and receipts', Icons.receipt_long_rounded, 'Review transaction history', 'activity'),
+    ]),
+    _ServiceGroup('Bills and services', [
+      _Service('Pay bills', Icons.receipt_long_rounded, 'Utilities, government and TV', 'bills'),
+      _Service('Airtime top-up', Icons.phone_iphone_rounded, 'Buy airtime for you or someone else', 'airtime'),
+    ]),
   ];
 
-  void _open(BuildContext context, String label) {
-    final flow = switch (label) {
-      'Send Money' => PayFlow.send,
-      'Add Money' => PayFlow.deposit,
-      'Withdraw' => PayFlow.withdraw,
-      'Pay Merchant' => PayFlow.merchant,
-      _ => null,
-    };
-    if (flow != null) {
-      openPayFlow(context, flow);
-    } else if (label == 'My QR Code') {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const MyQrScreen()));
-    } else if (label == 'Pay Bills') {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const BillsScreen()));
-    } else if (label == 'PushBill') {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PushBillListScreen()));
-    } else if (label == 'Virtual Cards') {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CardsScreen()));
-    } else if (label == 'Mobile Money') {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const LinkedAccountsScreen()));
-    } else if (label == 'Circles') {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CirclesScreen()));
-    } else if (label == 'Escrow') {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const EscrowScreen()));
-    } else if (label == 'Cross-border' || label == 'Exchange') {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const BorderlessScreen()));
-    } else {
-      showComingSoon(context, label);
+  static const _upcoming = <_Service>[
+    _Service('Loans', Icons.account_balance_rounded, 'Partner credit products', 'soon'),
+    _Service('Scheduled payments', Icons.event_repeat_rounded, 'Standing orders and recurring payments', 'soon'),
+    _Service('Agent cash-out', Icons.atm_rounded, 'Cash out through approved partners', 'soon'),
+    _Service('Partner services', Icons.widgets_rounded, 'More local services in one place', 'soon'),
+  ];
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  bool _matches(_Service service) =>
+      _query.isEmpty || '${service.title} ${service.subtitle}'.toLowerCase().contains(_query);
+
+  void _open(_Service service) {
+    switch (service.action) {
+      case 'send':
+        openPayFlow(context, PayFlow.send);
+      case 'mobileSend':
+        openPayFlow(context, PayFlow.mobileSend);
+      case 'merchant':
+        openPayFlow(context, PayFlow.merchant);
+      case 'receive':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const MyQrScreen()));
+      case 'deposit':
+        openPayFlow(context, PayFlow.deposit);
+      case 'withdraw':
+        openPayFlow(context, PayFlow.withdraw);
+      case 'mobile':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const LinkedAccountsScreen()));
+      case 'pushbill':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PushBillListScreen()));
+      case 'cards':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CardsScreen()));
+      case 'circles':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const CirclesScreen()));
+      case 'escrow':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const EscrowScreen()));
+      case 'crossborder':
+      case 'exchange':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const BorderlessScreen()));
+      case 'activity':
+        ShellNav.go(context, ShellTab.activity);
+      case 'bills':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const BillsScreen()));
+      case 'airtime':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AirtimeScreen()));
+      case 'soon':
+        showComingSoon(context, service.title);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final groups = _groups
+        .map((group) => (group: group, items: group.items.where(_matches).toList()))
+        .where((result) => result.items.isNotEmpty)
+        .toList();
+    final upcoming = _upcoming.where(_matches).toList();
+
     return SafeArea(
       bottom: false,
       child: ListView(
         padding: EdgeInsets.zero,
         children: [
-          const SolaraHero(title: 'Services'),
+          SolaraHero(
+            title: 'Services',
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('Everyday money tools, together in one place.',
+                  style: TextStyle(color: SpColors.onNightSoft, fontSize: 13)),
+            ),
+          ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 110),
-            child: GridView.count(
-            crossAxisCount: 4,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 0.82,
-            children: [
-              for (final (icon, label) in _services)
-                SpCard(
-                  padding: const EdgeInsets.all(8),
-                  onTap: () => _open(context, label),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(color: SpColors.mint, borderRadius: BorderRadius.circular(14)),
-                        child: Icon(icon, color: SpColors.tealDark),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(label,
-                          textAlign: TextAlign.center,
-                          maxLines: 2,
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, height: 1.2)),
-                    ],
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 120),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: _search,
+                  onChanged: (value) => setState(() => _query = value.trim().toLowerCase()),
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    hintText: 'Search payments and services',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            onPressed: () {
+                              _search.clear();
+                              setState(() => _query = '');
+                            },
+                            icon: const Icon(Icons.close_rounded),
+                          ),
                   ),
                 ),
-            ],
-          ),
+                const SizedBox(height: 22),
+                for (final result in groups) ...[
+                  SectionHeader(title: result.group.title),
+                  const SizedBox(height: 10),
+                  _ServiceGrid(items: result.items, onTap: _open),
+                  const SizedBox(height: 24),
+                ],
+                if (upcoming.isNotEmpty) ...[
+                  const SectionHeader(title: 'Coming soon'),
+                  const SizedBox(height: 4),
+                  const Text('We will add these as partner integrations become available.',
+                      style: TextStyle(fontSize: 12, color: SpColors.inkMuted)),
+                  const SizedBox(height: 10),
+                  SpCard(
+                    padding: EdgeInsets.zero,
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < upcoming.length; i++) ...[
+                          if (i > 0) const Divider(height: 1, indent: 64),
+                          ListTile(
+                            onTap: () => _open(upcoming[i]),
+                            leading: IconChip(icon: upcoming[i].icon, color: SpColors.ink2, background: SpColors.line),
+                            title: Text(upcoming[i].title),
+                            subtitle: Text(upcoming[i].subtitle),
+                            trailing: const StatusPill(label: 'Soon', tone: PillTone.warning),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+                if (groups.isEmpty && upcoming.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 36),
+                    child: Center(child: Text('No matching services. Try another search.')),
+                  ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
+}
+
+class _ServiceGroup {
+  const _ServiceGroup(this.title, this.items);
+  final String title;
+  final List<_Service> items;
+}
+
+class _Service {
+  const _Service(this.title, this.icon, this.subtitle, this.action);
+  final String title;
+  final IconData icon;
+  final String subtitle;
+  final String action;
+}
+
+class _ServiceGrid extends StatelessWidget {
+  const _ServiceGrid({required this.items, required this.onTap});
+  final List<_Service> items;
+  final ValueChanged<_Service> onTap;
+
+  @override
+  Widget build(BuildContext context) => GridView.builder(
+        itemCount: items.length,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 3,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 0.82,
+        ),
+        itemBuilder: (context, index) {
+          final service = items[index];
+          return SpCard(
+            padding: const EdgeInsets.all(10),
+            onTap: () => onTap(service),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconChip(icon: service.icon, color: SpColors.tealDark, background: SpColors.mint, size: 42),
+                const SizedBox(height: 8),
+                Text(service.title,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, height: 1.2)),
+              ],
+            ),
+          );
+        },
+      );
 }

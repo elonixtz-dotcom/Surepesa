@@ -22,6 +22,10 @@ async function main() {
       { code: systemWalletCode.fees(c.code), kind: 'SYSTEM_FEES' as const, allowNegative: false },
       { code: systemWalletCode.fx(c.code), kind: 'SYSTEM_FX' as const, allowNegative: true },
     ];
+    if (c.code === 'TZS') {
+      systemWallets.push({ code: systemWalletCode.float(c.code, 'RELOADLY_AIRTIME'), kind: 'SYSTEM_FLOAT' as const, allowNegative: true });
+      systemWallets.push({ code: systemWalletCode.float(c.code, 'PAYIN'), kind: 'SYSTEM_FLOAT' as const, allowNegative: true });
+    }
     for (const w of systemWallets) {
       await prisma.wallet.upsert({
         where: { systemCode: w.code },

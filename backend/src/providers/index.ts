@@ -6,10 +6,15 @@ import { CardIssuer } from './card-issuer';
 import { SimulatedCardIssuer } from './simulated-card-issuer';
 import { VoiceCarrier } from './voice-carrier';
 import { SimulatedVoiceCarrier } from './simulated-voice.carrier';
+import { PayinProvider } from './payin.provider';
+import { reloadlyAirtimeProvider } from './reloadly-airtime.provider';
 
 export const simulatedProvider = new SimulatedProvider(env.SIMULATED_WEBHOOK_SECRET);
 
 const providers = new Map<string, PaymentProvider>([[simulatedProvider.name, simulatedProvider]]);
+if (env.PAYIN_API_KEY && env.PAYIN_API_SECRET && env.PAYIN_WEBHOOK_SECRET) {
+  providers.set('PAYIN', new PayinProvider(env.PAYIN_BASE_URL, env.PAYIN_API_KEY, env.PAYIN_API_SECRET, env.PAYIN_WEBHOOK_SECRET));
+}
 
 /**
  * Resolves the adapter for a payment method's provider.
@@ -34,6 +39,11 @@ export function getProvider(name: string): PaymentProvider {
 /** Exact lookup for inbound callbacks: no fallback, an unknown name is rejected. */
 export function findProvider(name: string): PaymentProvider | undefined {
   return providers.get(name);
+}
+
+export function getAirtimeProvider() {
+  if (!reloadlyAirtimeProvider) throw new AppError('AIRTIME_PROVIDER_UNAVAILABLE', 'Airtime provider is not configured on this server', 503);
+  return reloadlyAirtimeProvider;
 }
 
 export type { PaymentProvider } from './payment-provider';

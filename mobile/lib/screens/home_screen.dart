@@ -99,7 +99,7 @@ class _QuickActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const actions = [
-      (Icons.north_east_rounded, 'Send', PayFlow.send),
+      (Icons.north_east_rounded, 'Send', PayFlow.mobileSend),
       (Icons.qr_code_2_rounded, 'Pay', PayFlow.merchant),
       (Icons.add_rounded, 'Add money', PayFlow.deposit),
       (Icons.account_balance_outlined, 'Withdraw', PayFlow.withdraw),

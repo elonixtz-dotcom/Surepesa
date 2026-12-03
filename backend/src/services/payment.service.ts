@@ -21,6 +21,9 @@ import { env } from '../config/env';
 import { getProvider, simulatedProvider } from '../providers';
 import { assertSimulatorAllowed } from '../providers/simulator-policy';
 import { ProviderResult } from '../providers/payment-provider';
+import { getAirtimeProvider } from '../providers';
+import { fromMinorUnits } from '../lib/money';
+import { minorUnitsOf } from './receipt.service';
 
 /**
  * Payment engine.
@@ -515,6 +518,82 @@ export async function withdraw(input: ExternalTransferInput): Promise<Transactio
   });
 }
 
+/** Airtime is charged to the user's wallet and held in the provider float until Reloadly confirms it. */
+export async function purchaseAirtime(input: { userId: string; phone: string; amount: bigint; idempotencyKey: string }): Promise<Transaction> {
+  assertPositive(input.amount);
+  const user = await loadUser(input.userId);
+  assertCanSend(user);
+  const previous = await prisma.transaction.findUnique({ where: { initiatorUserId_idempotencyKey: { initiatorUserId: user.id, idempotencyKey: input.idempotencyKey } } });
+  if (previous?.type === 'AIRTIME_PURCHASE' && (previous.metadata as { phone?: string } | null)?.phone !== input.phone) {
+    throw new AppError('IDEMPOTENCY_KEY_REUSED', 'This payment key was already used for airtime sent to another number', 409);
+  }
+  const provider = getAirtimeProvider();
+  const operator = await provider.detectOperator(input.phone);
+  const operatorId = Number(operator.operatorId ?? operator.id);
+  const operatorName = String(operator.name ?? operator.operatorName ?? 'Mobile network');
+  const currency = 'TZS';
+  const [wallet, float] = await Promise.all([
+    getOrCreateUserWallet(prisma, user.id, currency),
+    getSystemWallet(prisma, systemWalletCode.float(currency, provider.name)),
+  ]);
+  const actor: Actor = { type: 'USER', id: user.id };
+  const opened = await openTransaction({
+    type: 'AIRTIME_PURCHASE', initiatorUserId: user.id, idempotencyKey: input.idempotencyKey,
+    sourceWalletId: wallet.id, destinationWalletId: float.id, amount: input.amount, currencyCode: currency,
+    fee: 0n, providerName: provider.name, description: `Airtime to ${input.phone}`,
+    metadata: { phone: input.phone, operatorId, operatorName },
+  }, actor);
+  return run(opened, async (txn) => {
+    const units = await minorUnitsOf(currency);
+    const debited = await settle(txn, async () => transferLines(wallet.id, float.id, txn.amount, 0n, float.id), actor, 'PROCESSING');
+    if (debited.status === 'FAILED') return debited;
+    let result: ProviderResult;
+    try {
+      result = await provider.topup({ reference: txn.reference, operatorId, amount: fromMinorUnits(txn.amount, units), phone: input.phone });
+    } catch (err) {
+      result = { status: 'AMBIGUOUS', failureReason: err instanceof Error ? err.message : 'Airtime provider request timed out' };
+    }
+    return (await applyRailOutcome(txn.id, result, 'initial airtime response')).txn;
+  });
+}
+
+/** Send from a SurePesa wallet to any supported Tanzanian mobile-money number via PayIn. */
+export async function sendMobileMoney(input: { userId: string; phone: string; amount: bigint; idempotencyKey: string }): Promise<Transaction> {
+  assertPositive(input.amount);
+  const user = await loadUser(input.userId);
+  assertCanSend(user);
+  const previous = await prisma.transaction.findUnique({ where: { initiatorUserId_idempotencyKey: { initiatorUserId: user.id, idempotencyKey: input.idempotencyKey } } });
+  if (previous?.type === 'WITHDRAWAL' && (previous.metadata as { recipientPhone?: string } | null)?.recipientPhone &&
+      (previous.metadata as { recipientPhone: string }).recipientPhone !== input.phone) {
+    throw new AppError('IDEMPOTENCY_KEY_REUSED', 'This payment key was already used for another phone number', 409);
+  }
+  const provider = getProvider('PAYIN');
+  if (provider.name === simulatedProvider.name) assertSimulatorAllowed(env.SIMULATED_RAILS, user);
+  const currency = 'TZS';
+  const [wallet, float] = await Promise.all([
+    getOrCreateUserWallet(prisma, user.id, currency),
+    getSystemWallet(prisma, systemWalletCode.float(currency, provider.name)),
+  ]);
+  const actor: Actor = { type: 'USER', id: user.id };
+  const opened = await openTransaction({
+    type: 'WITHDRAWAL', initiatorUserId: user.id, idempotencyKey: input.idempotencyKey,
+    sourceWalletId: wallet.id, destinationWalletId: float.id, amount: input.amount, currencyCode: currency,
+    fee: await quoteFee('WITHDRAWAL', input.amount), providerName: provider.name,
+    description: `Mobile money to ${input.phone}`, metadata: { recipientPhone: input.phone },
+  }, actor);
+  return run(opened, async (txn) => {
+    const debited = await settle(txn, async (tx) => transferLines(wallet.id, float.id, txn.amount, txn.fee, (await getSystemWallet(tx, systemWalletCode.fees(currency))).id), actor, 'PROCESSING');
+    if (debited.status === 'FAILED') return debited;
+    let result: ProviderResult;
+    try {
+      result = await provider.payout({ reference: txn.reference, amount: txn.amount, currency, accountNumber: input.phone, description: 'SurePesa mobile money transfer' });
+    } catch (err) {
+      result = { status: 'AMBIGUOUS', failureReason: err instanceof Error ? err.message : 'Payment provider request timed out' };
+    }
+    return (await applyRailOutcome(txn.id, result, 'initial mobile payout response')).txn;
+  });
+}
+
 // ─────────────────── External rail outcomes ───────────────────
 
 /** Selcom's documented guidance for INPROGRESS/AMBIGUOUS: re-query every 3 minutes. */
@@ -533,7 +612,7 @@ async function callRail(call: () => Promise<ProviderResult>): Promise<ProviderRe
 
 export type RailOutcome = 'APPLIED' | 'ALREADY_FINAL' | 'NOT_FINAL' | 'ESCALATED';
 
-const RAIL_TYPES: TransactionType[] = ['DEPOSIT', 'WITHDRAWAL'];
+const RAIL_TYPES: TransactionType[] = ['DEPOSIT', 'WITHDRAWAL', 'AIRTIME_PURCHASE'];
 
 /**
  * Applies a rail's answer to a deposit or withdrawal. Safe to call any number of times and
@@ -562,16 +641,16 @@ export async function applyRailOutcome(
     nextRailCheckAt: null,
   } satisfies Prisma.TransactionUpdateInput;
 
-  if (current.type === 'WITHDRAWAL' && result.status === 'FAILED') {
+  if ((current.type === 'WITHDRAWAL' || current.type === 'AIRTIME_PURCHASE') && result.status === 'FAILED') {
     // The payout did not happen: give the held funds back. reverseTransaction locks the row
     // and refuses if someone else already finalised it.
     try {
       await reverseTransaction(current.id, {
         actor: SYSTEM,
-        reason: result.failureReason ?? 'Payout failed',
+        reason: result.failureReason ?? (current.type === 'AIRTIME_PURCHASE' ? 'Airtime top-up failed' : 'Payout failed'),
         allowFromStatus: 'PROCESSING',
         markOriginalAs: 'FAILED',
-        originalUpdate: { ...railFields, failureCode: result.failureCode ?? 'PAYOUT_FAILED', failureReason: result.failureReason },
+        originalUpdate: { ...railFields, failureCode: result.failureCode ?? (current.type === 'AIRTIME_PURCHASE' ? 'AIRTIME_FAILED' : 'PAYOUT_FAILED'), failureReason: result.failureReason },
       });
     } catch (err) {
       if (!(err instanceof AppError && (err.code === 'NOT_REVERSIBLE' || err.code === 'ALREADY_REVERSED'))) throw err;
