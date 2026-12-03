@@ -17,10 +17,10 @@ export class PayinProvider implements PaymentProvider {
   constructor(private readonly baseUrl: string, private readonly apiKey: string, private readonly apiSecret: string, private readonly webhookSecret: string) {}
 
   async collect(req: { reference: string; amount: bigint; currency: string; accountNumber: string; description?: string }): Promise<ProviderResult> {
-    return this.post('/collection', { phone: req.accountNumber.replace(/^\+/, ''), amount: Number(req.amount), currency: req.currency, reference: req.reference, description: req.description }, req.reference);
+    return this.post('/collection', { phone: req.accountNumber.replace(/^\+/, ''), amount: Number(req.amount) / 100, currency: req.currency, reference: req.reference, description: req.description }, req.reference);
   }
   async payout(req: { reference: string; amount: bigint; currency: string; accountNumber: string; description?: string }): Promise<ProviderResult> {
-    return this.post('/disbursement', { phone: req.accountNumber.replace(/^\+/, ''), amount: Number(req.amount), currency: req.currency, reference: req.reference, description: req.description }, req.reference);
+    return this.post('/disbursement', { phone: req.accountNumber.replace(/^\+/, ''), amount: Number(req.amount) / 100, currency: req.currency, reference: req.reference, description: req.description }, req.reference);
   }
   async queryStatus(q: StatusQuery): Promise<ProviderResult> {
     const response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/status/${encodeURIComponent(q.providerReference || q.reference)}`, { headers: this.headers() });

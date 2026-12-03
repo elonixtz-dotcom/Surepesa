@@ -7,6 +7,7 @@ import { SimulatedCardIssuer } from './simulated-card-issuer';
 import { VoiceCarrier } from './voice-carrier';
 import { SimulatedVoiceCarrier } from './simulated-voice.carrier';
 import { PayinProvider } from './payin.provider';
+import { reloadlyAirtimeProvider } from './reloadly-airtime.provider';
 
 export const simulatedProvider = new SimulatedProvider(env.SIMULATED_WEBHOOK_SECRET);
 
@@ -38,6 +39,11 @@ export function getProvider(name: string): PaymentProvider {
 /** Exact lookup for inbound callbacks: no fallback, an unknown name is rejected. */
 export function findProvider(name: string): PaymentProvider | undefined {
   return providers.get(name);
+}
+
+export function getAirtimeProvider() {
+  if (!reloadlyAirtimeProvider) throw new AppError('AIRTIME_PROVIDER_UNAVAILABLE', 'Airtime provider is not configured on this server', 503);
+  return reloadlyAirtimeProvider;
 }
 
 export type { PaymentProvider } from './payment-provider';

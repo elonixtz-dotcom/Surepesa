@@ -27,7 +27,8 @@ class Party {
 
 /// The four payment flows, with the `type` the quote endpoint expects.
 enum PayFlow {
-  send('P2P_TRANSFER', '/v1/payments/send', 'Send money'),
+  send('P2P_TRANSFER', '/v1/payments/send', 'Send to SurePesa'),
+  mobileSend('MOBILE_PAYOUT', '/v1/payments/send-mobile', 'Send to mobile money'),
   merchant('MERCHANT_PAYMENT', '/v1/payments/merchant', 'Pay merchant'),
   withdraw('WITHDRAWAL', '/v1/payments/withdraw', 'Withdraw'),
   deposit('DEPOSIT', '/v1/payments/deposit', 'Add money');
@@ -39,6 +40,7 @@ enum PayFlow {
   final String title;
 
   bool get usesLinkedAccount => this == withdraw || this == deposit;
+  bool get usesPhone => this == send || this == mobileSend;
 }
 
 /// What the customer is about to pay: the fields shared by the quote and the payment call.
@@ -192,6 +194,7 @@ class Receipt {
         'MERCHANT_PAYMENT' => isIncoming ? 'Payment received' : 'Merchant payment',
         'WITHDRAWAL' => 'Withdrawal',
         'DEPOSIT' => 'Deposit',
+        'AIRTIME_PURCHASE' => 'Airtime top-up',
         'REFUND' => 'Refund',
         'REVERSAL' => 'Reversal',
         _ => type.replaceAll('_', ' ').toLowerCase(),

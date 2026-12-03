@@ -6,6 +6,12 @@ The existing payment engine remains the authority for payment state and ledger p
 
 The PayIn API base URL documented for sandbox is `https://api.sandbox.payin.co.tz/api/v1`. Register at [PayIn sandbox](https://sandbox.payin.co.tz/) and create API credentials and a webhook secret in its dashboard. Set `PAYIN_API_KEY`, `PAYIN_API_SECRET`, `PAYIN_WEBHOOK_SECRET`, and keep `PAYIN_BASE_URL` at the sandbox URL. Callbacks use `POST /v1/providers/PAYIN/callbacks` and must be configured to that externally reachable HTTPS address. The adapter verifies the documented HMAC-SHA256 over `timestamp + "." + raw body` and rejects timestamps older than five minutes. A callback is only an input to the existing idempotent rail outcome path; successful state still comes from a verified provider result, never from an HTTP 200 alone.
 
+The app's **Send to mobile money** flow uses PayIn's documented `POST /v1/disbursement` endpoint. PayIn detects the operator from the Tanzanian recipient number. The backend moves wallet funds into the PAYIN float while the payout is pending, then confirms or reverses ledger entries from a signed callback or status query. The PayIn sandbox account must have disbursement funds for successful sandbox payouts.
+
+### Airtime
+
+Airtime uses Reloadly's Airtime sandbox because PayIn's published contract does not document airtime top-ups. Create an Airtime app in the Reloadly dashboard and set `RELOADLY_CLIENT_ID` and `RELOADLY_CLIENT_SECRET`. The default URLs in `.env.example` use Reloadly's sandbox. The API detects the Tanzanian operator from the recipient number, creates an asynchronous top-up, and polls the provider status through the existing rail-sync job. Unresolved top-ups stay PROCESSING with funds held; a confirmed failure creates a ledger reversal. Do not switch the base URL to production until the Reloadly account is approved and funded.
+
 PayIn endpoints currently used (all documented): `POST /collection`, `POST /disbursement`, `GET /status/{ref}`. Collection and payout requests send `X-API-Key`, `X-API-Secret`, and `X-Idempotency-Key`. This adapter does not support PayIn account-name lookup because the documented API does not establish a lookup contract.
 
 ## Provider readiness
@@ -26,6 +32,7 @@ Copy `backend/.env.example` to `backend/.env` and retain the existing database, 
 | --- | --- |
 | `PAYMENT_ENV`, `PAYMENT_PROVIDER` | Environment intent and preferred rail label; the existing payment-method selection still routes calls. |
 | `PAYIN_BASE_URL`, `PAYIN_API_KEY`, `PAYIN_API_SECRET`, `PAYIN_WEBHOOK_SECRET` | PayIn sandbox connection. |
+| `RELOADLY_AUTH_URL`, `RELOADLY_AIRTIME_BASE_URL`, `RELOADLY_CLIENT_ID`, `RELOADLY_CLIENT_SECRET` | Reloadly Airtime sandbox connection. |
 | `FASTLIPA_BASE_URL`, `FASTLIPA_API_TOKEN`, `FASTLIPA_WEBHOOK_SECRET` | Reserved until provider confirms a sandbox contract. |
 | `SNIPPE_BASE_URL`, `SNIPPE_API_KEY`, `SNIPPE_API_SECRET`, `SNIPPE_WEBHOOK_SECRET` | Reserved; do not point at production for sandbox testing. |
 | `SWALASMS_BASE_URL`, `SWALASMS_API_KEY`, `SWALASMS_SENDER_ID` | Reserved until SwalaSMS shares API/test credentials. |

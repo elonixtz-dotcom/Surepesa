@@ -5,9 +5,9 @@ import { prisma } from '../lib/prisma';
 import { AppError } from '../lib/errors';
 import { toMinorUnits } from '../lib/money';
 import { requireAuth } from '../middleware/auth';
-import { getProvider } from '../providers';
+import { getAirtimeProvider, getProvider } from '../providers';
 import { quoteFee } from '../services/fee.service';
-import { deposit, payMerchant, sendMoney, withdraw } from '../services/payment.service';
+import { deposit, payMerchant, purchaseAirtime, sendMobileMoney, sendMoney, withdraw } from '../services/payment.service';
 import { verifyPin } from '../services/pin.service';
 import { displayMoney, loadReceipt, maskPhone, minorUnitsOf, presentReceipt, railName, receiptInclude, registeredName } from '../services/receipt.service';
 import { getOrCreateUserWallet } from '../services/wallet.service';
@@ -80,6 +80,7 @@ const quoteSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('MERCHANT_PAYMENT'), merchantCode: z.string().trim().min(3).max(20), amount: decimalAmount }),
   z.object({ type: z.literal('WITHDRAWAL'), paymentMethodId: z.string().uuid(), amount: decimalAmount }),
   z.object({ type: z.literal('DEPOSIT'), paymentMethodId: z.string().uuid(), amount: decimalAmount }),
+  z.object({ type: z.literal('MOBILE_PAYOUT'), recipientPhone: phone, amount: decimalAmount }),
 ]);
 
 /** What the confirmation screen shows. Moves no money and needs no PIN. */
@@ -88,6 +89,9 @@ paymentsRouter.post('/payments/quote', async (req, res) => {
   const userId = req.user!.id;
   const currency = 'TZS';
   const amount = await toMinor(input.amount, currency);
+  if (input.type === 'MOBILE_PAYOUT' && (amount < 10_000n || amount > 1_000_000_000n)) {
+    throw new AppError('INVALID_AMOUNT', 'Mobile money transfers must be between TZS 100 and TZS 10,000,000', 400);
+  }
 
   let recipient: { name: string | null; account: string | null };
   switch (input.type) {
@@ -102,6 +106,9 @@ paymentsRouter.post('/payments/quote', async (req, res) => {
       recipient = { name: b.tradingName, account: b.merchantCode };
       break;
     }
+    case 'MOBILE_PAYOUT':
+      recipient = { name: 'Mobile money', account: maskPhone(input.recipientPhone) };
+      break;
     default: {
       const method = await ownMethod(userId, input.paymentMethodId);
       // Ask the rail who the account belongs to, so the customer can spot a wrong number.
@@ -111,7 +118,7 @@ paymentsRouter.post('/payments/quote', async (req, res) => {
     }
   }
 
-  const fee = await quoteFee(input.type, amount);
+  const fee = await quoteFee(input.type === 'MOBILE_PAYOUT' ? 'WITHDRAWAL' : input.type, amount);
   const outgoing = input.type !== 'DEPOSIT';
   const wallet = await getOrCreateUserWallet(prisma, userId, currency);
   res.json({
@@ -146,6 +153,30 @@ paymentsRouter.post('/payments/send', async (req, res) => {
     idempotencyKey: key,
     description: input.description,
   });
+  res.status(201).json(await receipt(txn, req.user!.id));
+});
+
+paymentsRouter.post('/payments/send-mobile', async (req, res) => {
+  const input = z.object({ recipientPhone: phone, amount: decimalAmount, pin }).parse(req.body);
+  const key = idempotencyKey(req);
+  const amount = await toMinor(input.amount, 'TZS');
+  if (amount < 10_000n || amount > 1_000_000_000n) throw new AppError('INVALID_AMOUNT', 'Mobile money transfers must be between TZS 100 and TZS 10,000,000', 400);
+  await verifyPin(req.user!.id, input.pin);
+  const txn = await sendMobileMoney({ userId: req.user!.id, phone: input.recipientPhone, amount, idempotencyKey: key });
+  res.status(201).json(await receipt(txn, req.user!.id));
+});
+
+paymentsRouter.post('/airtime/operator', async (req, res) => {
+  const input = z.object({ phone }).parse(req.body);
+  const operator = await getAirtimeProvider().detectOperator(input.phone);
+  res.json({ operatorId: Number(operator.operatorId ?? operator.id), name: String(operator.name ?? operator.operatorName ?? 'Mobile network'), country: 'TZ' });
+});
+
+paymentsRouter.post('/airtime/topup', async (req, res) => {
+  const input = z.object({ phone, amount: decimalAmount, pin }).parse(req.body);
+  const key = idempotencyKey(req);
+  await verifyPin(req.user!.id, input.pin);
+  const txn = await purchaseAirtime({ userId: req.user!.id, phone: input.phone, amount: await toMinor(input.amount, 'TZS'), idempotencyKey: key });
   res.status(201).json(await receipt(txn, req.user!.id));
 });
 

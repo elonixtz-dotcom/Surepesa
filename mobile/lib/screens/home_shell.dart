@@ -5,8 +5,9 @@ import 'cards/cards_screen.dart';
 import 'history_screen.dart';
 import 'home_screen.dart';
 import 'profile_screen.dart';
+import 'services_screen.dart';
 
-/// The four main tabs: Home · Activity · Cards · Profile.
+/// Main tabs: Home · Services · Activity · Cards · Profile.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
@@ -14,7 +15,7 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-enum ShellTab { home, activity, cards, profile }
+enum ShellTab { home, services, activity, cards, profile }
 
 /// Lets a screen inside the shell switch tabs ("See all" on Home opens Activity).
 class ShellNav extends InheritedWidget {
@@ -32,7 +33,7 @@ class ShellNav extends InheritedWidget {
 class _HomeShellState extends State<HomeShell> {
   ShellTab _tab = ShellTab.home;
 
-  static const _pages = [HomeScreen(), HistoryScreen(), CardsScreen(), ProfileScreen()];
+  static const _pages = [HomeScreen(), ServicesScreen(), HistoryScreen(), CardsScreen(), ProfileScreen()];
 
   @override
   Widget build(BuildContext context) {
@@ -51,7 +52,7 @@ class _HomeShellState extends State<HomeShell> {
             backgroundColor: SpColors.night,
             surfaceTintColor: Colors.transparent,
             indicatorColor: const Color(0x33F57C12),
-            height: 68,
+            height: 80,
             labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
             labelTextStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xB3FFE6D6))),
             destinations: const [
@@ -59,6 +60,10 @@ class _HomeShellState extends State<HomeShell> {
                   icon: Icon(Icons.home_outlined, color: Color(0xB3FFE6D6)),
                   selectedIcon: Icon(Icons.home_rounded, color: SpColors.tealLight),
                   label: 'Home'),
+              NavigationDestination(
+                  icon: Icon(Icons.grid_view_rounded, color: Color(0xB3FFE6D6)),
+                  selectedIcon: Icon(Icons.grid_view_rounded, color: SpColors.tealLight),
+                  label: 'Services'),
               NavigationDestination(
                   icon: Icon(Icons.show_chart_rounded, color: Color(0xB3FFE6D6)),
                   selectedIcon: Icon(Icons.show_chart_rounded, color: SpColors.tealLight),

@@ -52,5 +52,6 @@ flutter run --dart-define=API_BASE_URL=http://192.168.x.x:4000
 | Sign in / sign up | Live (Neon Auth) |
 | Onboarding | Live (`POST /v1/me/onboarding`) |
 | Home: greeting, balance card, verification card | Live (`GET /v1/me`), pull to refresh |
-| Quick actions, Quick Transfer, Scan, History | UI only until the payment endpoints ship |
+| Quick actions, activity and receipts | Connected to payment and history endpoints; provider rails remain simulated unless a provider is configured |
+| Services catalogue | Grouped and searchable; available payment, QR, cards, Circles, Escrow and cross-border entry points are connected. Billers and planned services are visibly marked as coming soon. |
 | Profile: details, KYC status, sign out | Live |

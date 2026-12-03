@@ -41,6 +41,14 @@ class PaymentsApi {
   Future<Receipt> receipt(String reference) async =>
       Receipt.fromJson(await _api.get('/v1/transactions/${Uri.encodeComponent(reference)}'));
 
+  Future<String> airtimeOperator(String phone) async {
+    final data = await _api.post('/v1/airtime/operator', {'phone': phone});
+    return data['name'] as String? ?? 'Mobile network';
+  }
+
+  Future<Receipt> buyAirtime({required String phone, required String amount, required String pin, required String idempotencyKey}) async =>
+      Receipt.fromJson(await _api.post('/v1/airtime/topup', {'phone': phone, 'amount': amount, 'pin': pin}, headers: {'Idempotency-Key': idempotencyKey}));
+
   Future<ReceiptPage> history({String? before, int limit = 20}) async => ReceiptPage.fromJson(
         await _api.get('/v1/transactions', query: {'limit': '$limit', if (before != null) 'before': before}),
       );

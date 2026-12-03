@@ -1,6 +1,6 @@
 import { Prisma, Transaction } from '@prisma/client';
 import { prisma } from '../lib/prisma';
-import { getProvider } from '../providers';
+import { getAirtimeProvider, getProvider } from '../providers';
 import { ProviderCallback, ProviderResult } from '../providers/payment-provider';
 import { applyRailOutcome, RAIL_RECHECK_MS, RailOutcome } from './payment.service';
 
@@ -29,7 +29,7 @@ export async function syncRails(limit = 50): Promise<SyncSummary> {
   const due = await prisma.transaction.findMany({
     where: {
       status: 'PROCESSING',
-      type: { in: ['DEPOSIT', 'WITHDRAWAL'] },
+      type: { in: ['DEPOSIT', 'WITHDRAWAL', 'AIRTIME_PURCHASE'] },
       escalatedAt: null,
       OR: [
         { nextRailCheckAt: { lte: now } },
@@ -68,15 +68,18 @@ export async function syncRails(limit = 50): Promise<SyncSummary> {
 export async function checkRailNow(
   txn: Transaction & { paymentMethod: { accountNumber: string; provider: string } | null },
 ): Promise<RailOutcome> {
-  if (!txn.paymentMethod) throw new Error(`Transaction ${txn.reference} has no payment method`);
-  const provider = getProvider(txn.providerName ?? txn.paymentMethod.provider);
+  const metadata = txn.metadata as { phone?: string; recipientPhone?: string } | null;
+  if (txn.type !== 'AIRTIME_PURCHASE' && !txn.paymentMethod && !metadata?.recipientPhone) throw new Error(`Transaction ${txn.reference} has no payment method`);
+  const providerName = txn.providerName ?? txn.paymentMethod?.provider;
+  if (!providerName) throw new Error(`Transaction ${txn.reference} has no provider`);
+  const provider = txn.type === 'AIRTIME_PURCHASE' ? getAirtimeProvider() : getProvider(providerName);
   let result: ProviderResult;
   try {
     result = await provider.queryStatus({
-      kind: txn.type === 'DEPOSIT' ? 'COLLECTION' : 'PAYOUT',
+      kind: txn.type === 'AIRTIME_PURCHASE' ? 'AIRTIME' : txn.type === 'DEPOSIT' ? 'COLLECTION' : 'PAYOUT',
       reference: txn.reference,
       providerReference: txn.providerReference,
-      accountNumber: txn.paymentMethod.accountNumber,
+      accountNumber: txn.paymentMethod?.accountNumber ?? metadata?.phone ?? metadata?.recipientPhone ?? '',
     });
   } catch (err) {
     result = { status: 'AMBIGUOUS', failureReason: err instanceof Error ? err.message : 'Status query failed' };
