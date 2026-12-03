@@ -143,10 +143,56 @@ class AuthService {
 
   static String _errorMessage(http.Response res) {
     try {
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      final message = body['message'] as String?;
-      if (message != null && message.isNotEmpty) return message;
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map<String, dynamic>) {
+        final error = decoded['error'];
+
+        // Neon/Better Auth and the SurePesa proxy can wrap the useful error under
+        // `error`; older handling only understood a root-level `message`, turning
+        // structured failures into an unhelpful generic 500 toast.
+        if (res.statusCode < 500) {
+          final message = _stringValue(decoded['message']) ??
+              (error is Map<String, dynamic> ? _stringValue(error['message']) : null);
+          if (message != null) return message;
+        }
+
+        // Never display raw server error text for 5xx responses. Include a request
+        // identifier or safe machine code when provided so support can trace it.
+        final errorCode = _safeErrorCode(decoded['code']) ??
+            (error is Map<String, dynamic> ? _safeErrorCode(error['code']) : null);
+        final requestId = _requestId(res.headers);
+        final details = [
+          if (errorCode != null) 'Code: $errorCode',
+          if (requestId != null) 'Reference: $requestId',
+        ];
+        final reference = details.isEmpty ? '' : ' ${details.join(' · ')}.';
+        return 'Authentication service is temporarily unavailable (HTTP ${res.statusCode}). Please try again.$reference';
+      }
     } catch (_) {}
+    if (res.statusCode >= 500) {
+      final requestId = _requestId(res.headers);
+      final reference = requestId == null ? '' : ' Reference: $requestId.';
+      return 'Sign-in service is unavailable (HTTP ${res.statusCode}). Please try again.$reference';
+    }
     return 'Something went wrong (${res.statusCode}). Please try again.';
+  }
+
+  static String? _stringValue(Object? value) {
+    if (value is! String) return null;
+    final text = value.trim();
+    return text.isEmpty ? null : text;
+  }
+
+  static String? _requestId(Map<String, String> headers) {
+    for (final name in const ['x-request-id', 'request-id', 'x-vercel-id', 'cf-ray']) {
+      final value = _stringValue(headers[name]);
+      if (value != null && RegExp(r'^[A-Za-z0-9._-]{1,100}$').hasMatch(value)) return value;
+    }
+    return null;
+  }
+
+  static String? _safeErrorCode(Object? value) {
+    final code = _stringValue(value);
+    return code != null && RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(code) ? code : null;
   }
 }

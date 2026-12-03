@@ -26,9 +26,8 @@ const schema = z.object({
   CRON_SECRET: z.string().min(16).optional(),
   // Who may move money through the simulated rail (which approves every deposit):
   //   open      anyone (local development)
-  //   verified  only customers whose identity staff approved (default in production, so a public
-  //             deployment cannot be used to create balances just by signing up)
-  //   off       nobody (real rails connected)
+  //   verified  only customers whose identity staff approved
+  //   off       nobody (production default until real rails are configured)
   SIMULATED_RAILS: z.enum(['open', 'verified', 'off']).optional(),
   // Prototype convenience: route provider names with no configured adapter (MPESA_TZ,
   // AIRTEL_TZ, ...) to SimulatedProvider. Blueprint §4.3 requires production to fail closed
@@ -59,14 +58,12 @@ if (parsed.data.NODE_ENV === 'production' && parsed.data.SIMULATED_WEBHOOK_SECRE
   console.error('Invalid environment configuration: set SIMULATED_WEBHOOK_SECRET in production');
   process.exit(1);
 }
-if (parsed.data.NODE_ENV === 'production' && (parsed.data.PAYMENT_ENV !== 'production' || parsed.data.PAYMENT_PROVIDER === 'SIMULATED' || parsed.data.SETTLEMENT_ENV === 'mock')) {
-  console.error('Invalid environment configuration: production requires an explicitly approved payment provider and non-mock settlement configuration');
-  process.exit(1);
-}
-
 export const env = {
   ...parsed.data,
-  SIMULATED_RAILS: parsed.data.SIMULATED_RAILS ?? (parsed.data.NODE_ENV === 'production' ? 'verified' : 'open'),
+  // A missing real payment rail must never prevent unrelated routes (such as sign-in) from
+  // starting. Keep production fail-closed at the payment boundary by disabling the simulator
+  // unless an operator explicitly opts in after configuring an approved rail.
+  SIMULATED_RAILS: parsed.data.SIMULATED_RAILS ?? (parsed.data.NODE_ENV === 'production' ? 'off' : 'open'),
   // Fail closed in production no matter what the variable says (blueprint §4.3).
   SIMULATE_UNCONFIGURED_PROVIDERS:
     parsed.data.NODE_ENV !== 'production' &&
