@@ -82,7 +82,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
       submit: (pin) => app.pushBills.authorize(s.id, pin: pin, idempotencyKey: idempotencyKey),
     );
     if (result != null) {
-      await app.paymentMade();
+      if (result.state == 'PAID') await app.paymentMade();
       if (mounted) setState(() => _session = result);
     }
     _load();
@@ -109,7 +109,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
     final api = AppScope.read(context).pushBills;
     return [
       if (s.isPayer && s.state == 'PAYER_NOTIFIED') ...[
-        BusyButton(label: 'Accept and continue to call', busy: _busy, onPressed: () => _act(() => api.accept(s.id))),
+        BusyButton(label: s.mode == 'STANDARD' || s.canReviewWithoutCall ? 'Review payment' : 'Accept and continue to call', busy: _busy, onPressed: () => _act(() => s.mode == 'STANDARD' || s.canReviewWithoutCall ? api.review(s.id) : api.accept(s.id))),
         const SizedBox(height: 10),
         OutlinedButton(
           style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(54)),
@@ -171,6 +171,8 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
                   ],
                 ),
                 const SizedBox(height: 4),
+                Text(s.mode == 'STANDARD' ? 'Standard PushBill' : 'Live PushBill'),
+                if (!s.isTerminal) Text('Expires: ${s.expiresAt.toLocal()}'),
                 Text('To ${s.destinationLabel ?? 'merchant'} · ${s.reference}',
                     style: const TextStyle(color: SpColors.ink2)),
                 if (s.note != null) ...[
@@ -193,7 +195,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
             )
           else if (s.state == 'AWAITING_PAYER_AUTH' && s.isPayer)
             const InfoNotice(
-              text: 'The call is done. Check the merchant and amount, then authorise with your PIN.',
+              text: 'Check the destination and amount, then authorise with your PIN.',
             )
           else if (s.state == 'PAID')
             const InfoNotice(
