@@ -14,14 +14,17 @@ class PushBillApi {
     required String payerPhone,
     required String amount,
     String? note,
+    String mode = 'STANDARD',
+    String? idempotencyKey,
   }) async =>
       PushBillSession.fromJson(await _api.post('/v1/pushbills', {
         'destinationKind': destinationKind,
         'destination': destination,
         'payerPhone': payerPhone,
         'amount': amount,
+        'mode': mode,
         if (note != null && note.isNotEmpty) 'note': note,
-      }, headers: {'Idempotency-Key': newIdempotencyKey()}));
+      }, headers: {'Idempotency-Key': idempotencyKey ?? newIdempotencyKey()}));
 
   Future<PushBillPage> list({String? before, int limit = 20}) async => PushBillPage.fromJson(
         await _api.get('/v1/pushbills', query: {'limit': '$limit', if (before != null) 'before': before}),
@@ -29,6 +32,9 @@ class PushBillApi {
 
   Future<PushBillSession> get(String id) async =>
       PushBillSession.fromJson(await _api.get('/v1/pushbills/${Uri.encodeComponent(id)}'));
+
+  Future<PushBillSession> review(String id) async =>
+      PushBillSession.fromJson(await _api.post('/v1/pushbills/${Uri.encodeComponent(id)}/review', const {}));
 
   Future<PushBillSession> accept(String id) async =>
       PushBillSession.fromJson(await _api.post('/v1/pushbills/${Uri.encodeComponent(id)}/accept', const {}));
