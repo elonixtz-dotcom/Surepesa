@@ -1175,6 +1175,12 @@ model CircleInvitation {
 
 // A defined goal inside a Circle, optionally with a contribution plan
 // (expected amount/frequency — a plan, never proof of money held).
+enum CircleContributionModel {
+  EQUAL
+  CUSTOM
+  GROUP_LUMP_SUM
+}
+
 model CircleGoal {
   id                String                 @id @default(uuid()) @db.Uuid
   circleId          String                 @map("circle_id") @db.Uuid
@@ -1182,7 +1188,10 @@ model CircleGoal {
   targetAmount      BigInt                 @map("target_amount") // minor units
   dueDate           DateTime?              @map("due_date") @db.Date
   status            CircleGoalStatus       @default(ACTIVE)
-  expectedPerMember BigInt?                @map("expected_per_member") // plan: minor units each
+  expectedPerMember BigInt?                @map("expected_per_member") // legacy equal plan
+  contributionModel CircleContributionModel @default(EQUAL) @map("contribution_model")
+  planPeriods       Int?                   @map("plan_periods")
+  commitments       CircleGoalCommitment[]
   frequency         ContributionFrequency? // plan cadence
   funding           CircleGoalFunding      @default(TRACKING_ONLY)
   releasePolicy     CircleReleasePolicy?   @map("release_policy") // FUNDED goals only
@@ -1199,6 +1208,17 @@ model CircleGoal {
 
   @@index([circleId, status])
   @@map("circle_goals")
+}
+
+// Immutable per-member planned amounts; acceptance uses the goal policy version.
+model CircleGoalCommitment {
+  goalId      String @map("goal_id") @db.Uuid
+  userId      String @map("user_id") @db.Uuid
+  amount      BigInt // minor units per period; zero is a voluntary participant
+  goal        CircleGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+
+  @@id([goalId, userId])
+  @@map("circle_goal_commitments")
 }
 
 // One recorded contribution. PROVIDER_CONFIRMED requires transactionId pointing at a
