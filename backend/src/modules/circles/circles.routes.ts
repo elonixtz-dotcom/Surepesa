@@ -145,6 +145,8 @@ circlesRouter.get('/:id', async (req, res) => {
       status: g.status,
       expectedPerMemberMinor: g.expectedPerMember?.toString() ?? null,
       frequency: g.frequency,
+      funding: g.funding,
+      releasePolicy: g.releasePolicy,
     })),
     pendingInvitations: circle.invitations.map(presentInvitation),
   });
