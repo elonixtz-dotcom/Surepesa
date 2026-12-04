@@ -2,26 +2,44 @@ import '../state/pushbill_models.dart';
 import 'api_client.dart';
 import 'payments_api.dart';
 
-/// PushBill ★ endpoints (/v1/pushbills). Money moves only in [authorize], after the call.
+/// PushBill ★ endpoints (/v1/pushbills). Money moves only in [authorize], with the payer's PIN.
 class PushBillApi {
   PushBillApi(this._api);
 
   final ApiClient _api;
 
+  /// [destination] is the merchant code / QR token / agent number, or for CONTROL_NUMBER the id
+  /// of a verified bill inquiry. [amount] may be omitted for a fixed-amount bill.
   Future<PushBillSession> create({
     required String destinationKind,
     required String destination,
-    required String payerPhone,
-    required String amount,
+    String? payerPhone,
+    String? payerUserId,
+    String? amount,
     String? note,
+    String mode = 'LIVE',
+    int? validityHours,
   }) async =>
       PushBillSession.fromJson(await _api.post('/v1/pushbills', {
         'destinationKind': destinationKind,
         'destination': destination,
-        'payerPhone': payerPhone,
-        'amount': amount,
+        if (payerPhone != null) 'payerPhone': payerPhone,
+        if (payerUserId != null) 'payerUserId': payerUserId,
+        if (amount != null && amount.isNotEmpty) 'amount': amount,
         if (note != null && note.isNotEmpty) 'note': note,
+        'mode': mode,
+        if (mode == 'STANDARD' && validityHours != null) 'validityHours': validityHours,
       }, headers: {'Idempotency-Key': newIdempotencyKey()}));
+
+  /// Open requests where the signed-in user is the payer.
+  Future<List<PushBillSession>> incoming() async {
+    final data = await _api.get('/v1/pushbills/incoming');
+    return (data['items'] as List<dynamic>).map((e) => PushBillSession.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  /// Payer checked the verified details in app and goes straight to the PIN (no call).
+  Future<PushBillSession> review(String id) async =>
+      PushBillSession.fromJson(await _api.post('/v1/pushbills/${Uri.encodeComponent(id)}/review', const {}));
 
   Future<PushBillPage> list({String? before, int limit = 20}) async => PushBillPage.fromJson(
         await _api.get('/v1/pushbills', query: {'limit': '$limit', if (before != null) 'before': before}),

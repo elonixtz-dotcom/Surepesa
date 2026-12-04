@@ -1,8 +1,8 @@
 import '../state/circle_models.dart';
 import 'api_client.dart';
 
-/// Circles ★ endpoints (/v1/circles). Circles track goals and contributions; they
-/// never hold or move members' money.
+/// Circles ★ endpoints (/v1/circles). Tracking goals only record contributions; funded goals
+/// (MVP V2) hold money in the goal's own wallet and release it under the agreed policy.
 class CirclesApi {
   CirclesApi(this._api);
 
@@ -94,4 +94,69 @@ class CirclesApi {
 
   Future<void> archive(String id) =>
       _api.patch('/v1/circles/${Uri.encodeComponent(id)}', {'archive': true}).then((_) {});
+
+  // ─────────────── funded goals ───────────────
+
+  Future<void> createFundedGoal(
+    String circleId, {
+    required String title,
+    required String targetAmountMinor,
+    required String releasePolicy,
+    String? dueDate,
+    String? expectedPerMemberMinor,
+    String? frequency,
+    List<String>? approverUserIds,
+  }) =>
+      _api.post('/v1/circles/${Uri.encodeComponent(circleId)}/funded-goals', {
+        'title': title,
+        'targetAmount': targetAmountMinor,
+        'releasePolicy': releasePolicy,
+        if (dueDate != null) 'dueDate': dueDate,
+        if (expectedPerMemberMinor != null) 'expectedPerMember': expectedPerMemberMinor,
+        if (frequency != null) 'frequency': frequency,
+        if (approverUserIds != null && approverUserIds.isNotEmpty) 'approverUserIds': approverUserIds,
+      });
+
+  Future<GoalFunding> funding(String goalId) async =>
+      GoalFunding.fromJson(await _api.get('/v1/circles/goals/${Uri.encodeComponent(goalId)}/funding'));
+
+  Future<void> acceptPolicy(String goalId) =>
+      _api.post('/v1/circles/goals/${Uri.encodeComponent(goalId)}/accept-policy', const {});
+
+  /// Moves money from the member's wallet into the goal wallet. Returns the transaction status.
+  Future<String> contributeFunded(String goalId, {required String amountMinor, required String pin, required String idempotencyKey}) async {
+    final data = await _api.post(
+      '/v1/circles/goals/${Uri.encodeComponent(goalId)}/contribute',
+      {'amount': amountMinor, 'pin': pin},
+      headers: {'Idempotency-Key': idempotencyKey},
+      acceptStatuses: const {422},
+    );
+    if (data['status'] != 'SUCCESS') {
+      throw ApiException(422, 'CONTRIBUTION_FAILED', data['failureReason'] as String? ?? 'The contribution did not go through');
+    }
+    return data['status'] as String;
+  }
+
+  Future<CircleWithdrawalView> requestWithdrawal(
+    String goalId, {
+    required String amountMinor,
+    required String destination,
+    String? merchantCode,
+    String? reason,
+  }) async =>
+      CircleWithdrawalView.fromJson(await _api.post('/v1/circles/goals/${Uri.encodeComponent(goalId)}/withdrawals', {
+        'amount': amountMinor,
+        'destination': destination,
+        if (merchantCode != null && merchantCode.isNotEmpty) 'merchantCode': merchantCode,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+      }));
+
+  Future<CircleWithdrawalView> voteWithdrawal(String withdrawalId, {required bool approve}) async => CircleWithdrawalView.fromJson(
+      await _api.post('/v1/circles/withdrawals/${Uri.encodeComponent(withdrawalId)}/${approve ? 'approve' : 'reject'}', const {}));
+
+  Future<CircleWithdrawalView> executeWithdrawal(String withdrawalId, String pin) async => CircleWithdrawalView.fromJson(
+      await _api.post('/v1/circles/withdrawals/${Uri.encodeComponent(withdrawalId)}/execute', {'pin': pin}));
+
+  Future<CircleWithdrawalView> cancelWithdrawal(String withdrawalId) async => CircleWithdrawalView.fromJson(
+      await _api.post('/v1/circles/withdrawals/${Uri.encodeComponent(withdrawalId)}/cancel', const {}));
 }

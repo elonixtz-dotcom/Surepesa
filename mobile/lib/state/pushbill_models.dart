@@ -1,8 +1,7 @@
 /// PushBill ★ models (blueprint §6). A session is a request for another SurePesa user to pay
-/// a merchant/agent, authorised only after a bridged call and explicit confirmations.
+/// a merchant, agent or verified bill. MVP V2: the call is optional unless risk rules require it;
+/// money moves only when the payer authorises with their PIN.
 library;
-
-enum PushBillDestinationKind { qrCode, merchantCode, agentNumber }
 
 class PushBillSession {
   PushBillSession({
@@ -20,6 +19,9 @@ class PushBillSession {
     required this.expiresAt,
     required this.paidTransactionId,
     required this.createdAt,
+    this.mode = 'LIVE',
+    this.callPolicy = 'REQUIRED',
+    this.canReviewWithoutCall = false,
   });
 
   final String id;
@@ -40,6 +42,17 @@ class PushBillSession {
   final DateTime expiresAt;
   final String? paidTransactionId;
   final DateTime createdAt;
+
+  /// LIVE (at the till, minutes) or STANDARD (in the payer's inbox, up to 48 hours).
+  final String mode;
+
+  /// OPTIONAL: the payer may review in app and pay without a call. REQUIRED: risk rules want a call.
+  final String callPolicy;
+
+  /// True while the payer can still choose "review and pay" instead of a call.
+  final bool canReviewWithoutCall;
+
+  bool get isStandard => mode == 'STANDARD';
 
   bool get isPayer => role == 'PAYER';
   bool get isTerminal => const {
@@ -73,6 +86,9 @@ class PushBillSession {
       expiresAt: DateTime.parse(json['expiresAt'] as String),
       paidTransactionId: json['paidTransactionId'] as String?,
       createdAt: DateTime.parse(json['createdAt'] as String),
+      mode: json['mode'] as String? ?? 'LIVE',
+      callPolicy: json['callPolicy'] as String? ?? 'REQUIRED',
+      canReviewWithoutCall: json['canReviewWithoutCall'] as bool? ?? false,
     );
   }
 }

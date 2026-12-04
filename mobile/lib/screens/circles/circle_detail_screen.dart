@@ -5,6 +5,7 @@ import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import '../../state/circle_models.dart';
 import '../../widgets/common.dart';
+import 'funded_goal_screen.dart';
 
 
 /// One Circle: goals with confirmed vs self-reported progress, members, and the
@@ -78,39 +79,81 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
   Future<void> _addGoal() async {
     final title = TextEditingController();
     final target = TextEditingController();
+    var funded = false;
+    var policy = 'MAJORITY_APPROVAL';
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('New goal'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(controller: title, decoration: const InputDecoration(labelText: 'Goal')),
-            TextField(
-              controller: target,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(labelText: 'Target (TZS)'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('New goal'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(controller: title, decoration: const InputDecoration(labelText: 'Goal')),
+                TextField(
+                  controller: target,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Target (TZS)'),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: funded,
+                  onChanged: (v) => setLocal(() => funded = v),
+                  title: const Text('Hold the money in SurePesa', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Members pay into the goal; releases follow the rules below', style: TextStyle(fontSize: 12)),
+                ),
+                if (funded)
+                  DropdownButtonFormField<String>(
+                    initialValue: policy,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Who can release money'),
+                    items: const ['MAJORITY_APPROVAL', 'INDIVIDUAL_ALLOCATION', 'DIRECT_PAYMENT']
+                        .map((p) => DropdownMenuItem(value: p, child: Text(releasePolicyLabel(p), overflow: TextOverflow.ellipsis)))
+                        .toList(),
+                    onChanged: (v) => setLocal(() => policy = v ?? policy),
+                  ),
+              ],
             ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add')),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add')),
-        ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
     final minor = toMinorUnitsString(target.text);
     if (title.text.trim().length < 2 || minor == null) {
-      if (mounted) showError(context, 'Enter a goal and a valid target amount');
+      showError(context, 'Enter a goal and a valid target amount');
       return;
     }
     try {
-      await AppScope.read(context).circles.addGoal(widget.circleId, title: title.text.trim(), targetAmountMinor: minor);
+      final circles = AppScope.read(context).circles;
+      if (funded) {
+        await circles.createFundedGoal(widget.circleId, title: title.text.trim(), targetAmountMinor: minor, releasePolicy: policy);
+      } else {
+        await circles.addGoal(widget.circleId, title: title.text.trim(), targetAmountMinor: minor);
+      }
       await _load();
     } catch (e) {
       if (mounted) showError(context, e);
     }
+  }
+
+  Future<void> _openFunded(CircleGoal goal) async {
+    final detail = _detail!;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => FundedGoalScreen(
+        goalId: goal.id,
+        circleName: detail.summary.name,
+        memberNames: {for (final m in detail.members) m.userId: m.name ?? m.phone ?? 'Member'},
+      ),
+    ));
+    if (mounted) await _load();
   }
 
   Future<void> _contribute(CircleGoal? goal) async {
@@ -249,6 +292,11 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                             Row(
                               children: [
                                 Expanded(child: Text(g.title, style: const TextStyle(fontWeight: FontWeight.w700))),
+                                if (detail.goals.any((d) => d.id == g.goalId && d.isFunded))
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 6),
+                                    child: StatusPill(label: 'Funded', tone: PillTone.info, icon: Icons.account_balance_wallet_outlined),
+                                  ),
                                 if (g.status == 'ACHIEVED') const StatusPill(label: 'Achieved', tone: PillTone.positive),
                               ],
                             ),
@@ -264,9 +312,14 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                             Align(
                               alignment: Alignment.centerRight,
                               child: TextButton.icon(
-                                onPressed: () => _contribute(detail.goals.firstWhere((d) => d.id == g.goalId)),
-                                icon: const Icon(Icons.add_circle_outline_rounded),
-                                label: const Text('Contribute'),
+                                onPressed: () {
+                                  final goal = detail.goals.firstWhere((d) => d.id == g.goalId);
+                                  goal.isFunded ? _openFunded(goal) : _contribute(goal);
+                                },
+                                icon: Icon(detail.goals.any((d) => d.id == g.goalId && d.isFunded)
+                                    ? Icons.account_balance_wallet_outlined
+                                    : Icons.add_circle_outline_rounded),
+                                label: Text(detail.goals.any((d) => d.id == g.goalId && d.isFunded) ? 'Open goal' : 'Contribute'),
                               ),
                             ),
                           ],

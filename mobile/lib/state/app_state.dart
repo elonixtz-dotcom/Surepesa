@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../services/api_client.dart';
 import '../services/auth_service.dart';
+import '../services/bills_api.dart';
 import '../services/borderless_api.dart';
 import '../services/cards_api.dart';
 import '../services/circles_api.dart';
@@ -28,6 +29,7 @@ class AppState extends ChangeNotifier {
     borderless = BorderlessApi(api);
     notifications = NotificationsApi(api);
     kyc = KycApi(api);
+    bills = BillsApi(api);
   }
 
   final AuthService auth;
@@ -40,6 +42,7 @@ class AppState extends ChangeNotifier {
   late final BorderlessApi borderless;
   late final NotificationsApi notifications;
   late final KycApi kyc;
+  late final BillsApi bills;
 
   AppStage stage = AppStage.starting;
   Me? me;

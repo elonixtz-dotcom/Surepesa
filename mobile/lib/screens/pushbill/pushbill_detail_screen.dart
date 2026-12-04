@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
@@ -88,6 +89,23 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
     _load();
   }
 
+  /// V2: the payer has seen the verified details here, so go straight to the PIN.
+  Future<void> _reviewAndPay(PushBillSession s) async {
+    final api = AppScope.read(context).pushBills;
+    setState(() => _busy = true);
+    try {
+      final reviewed = await api.review(s.id);
+      if (!mounted) return;
+      setState(() => _session = reviewed);
+      await _authorize(reviewed);
+    } catch (e) {
+      if (mounted) showError(context, e);
+      _load();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   (String, PillTone, IconData) _statusOf(PushBillSession s) => switch (s.state) {
         'PAID' => ('Paid', PillTone.positive, Icons.check_circle_outline_rounded),
         'PAYER_NOTIFIED' => ('Waiting for payer', PillTone.info, Icons.notifications_outlined),
@@ -108,7 +126,18 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
   List<Widget> _actions(PushBillSession s) {
     final api = AppScope.read(context).pushBills;
     return [
-      if (s.isPayer && s.state == 'PAYER_NOTIFIED') ...[
+      if (s.isPayer && s.state == 'PAYER_NOTIFIED' && s.canReviewWithoutCall) ...[
+        BusyButton(label: 'Review and pay', busy: _busy, onPressed: () => _reviewAndPay(s)),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(54)),
+          onPressed: _busy ? null : () => _act(() => api.accept(s.id)),
+          icon: const Icon(Icons.phone_outlined),
+          label: const Text('Call them first'),
+        ),
+        TextButton(onPressed: _busy ? null : () => _act(() => api.decline(s.id)), child: const Text('Decline')),
+      ],
+      if (s.isPayer && s.state == 'PAYER_NOTIFIED' && !s.canReviewWithoutCall) ...[
         BusyButton(label: 'Accept and continue to call', busy: _busy, onPressed: () => _act(() => api.accept(s.id))),
         const SizedBox(height: 10),
         OutlinedButton(
@@ -173,6 +202,18 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
                 const SizedBox(height: 4),
                 Text('To ${s.destinationLabel ?? 'merchant'} · ${s.reference}',
                     style: const TextStyle(color: SpColors.ink2)),
+                const SizedBox(height: 8),
+                Wrap(spacing: 6, runSpacing: 6, children: [
+                  StatusPill(
+                    label: s.isStandard ? 'Standard' : 'Live',
+                    tone: PillTone.neutral,
+                    icon: s.isStandard ? Icons.inbox_rounded : Icons.bolt_rounded,
+                  ),
+                  if (s.callPolicy == 'REQUIRED')
+                    const StatusPill(label: 'Call required', tone: PillTone.warning, icon: Icons.phone_outlined),
+                  if (!s.isTerminal)
+                    StatusPill(label: 'Expires ${formatShortDateTime(s.expiresAt.toLocal())}', tone: PillTone.neutral, icon: Icons.schedule_rounded),
+                ]),
                 if (s.note != null) ...[
                   const SizedBox(height: 4),
                   Text('“${s.note}”', style: const TextStyle(color: SpColors.inkMuted)),
@@ -191,9 +232,15 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
               icon: Icons.shield_outlined,
               text: 'Talk it through on the call, then confirm here. Never say your PIN out loud — SurePesa will never ask for it on a call.',
             )
+          else if (s.state == 'PAYER_NOTIFIED' && s.isPayer && s.canReviewWithoutCall)
+            const InfoNotice(
+              icon: Icons.verified_outlined,
+              text: 'SurePesa verified this merchant or bill. Check the name and amount, then pay with your PIN. '
+                  'Not sure who sent it? Call them first, or decline.',
+            )
           else if (s.state == 'AWAITING_PAYER_AUTH' && s.isPayer)
             const InfoNotice(
-              text: 'The call is done. Check the merchant and amount, then authorise with your PIN.',
+              text: 'Check the merchant and amount, then authorise with your PIN.',
             )
           else if (s.state == 'PAID')
             const InfoNotice(

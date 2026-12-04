@@ -1,97 +1,144 @@
 import 'package:flutter/material.dart';
 
-import '../../core/theme.dart';
-import '../../widgets/common.dart';
+import '../core/theme.dart';
+import '../state/app_state.dart';
+import '../state/bill_models.dart';
+import '../widgets/common.dart';
+import 'bills/bill_pay_screen.dart';
 import 'pay/pay_widgets.dart';
 
-/// A biller in the catalogue: icon, name, and what the customer pays for it with.
-class _Biller {
-  const _Biller(this.icon, this.name, this.hint, this.fieldLabel, {this.group = 'Utilities'});
-
-  final IconData icon;
-  final String name;
-
-  /// One line on what this payment is.
-  final String hint;
-
-  /// The reference the customer types (meter number, control number...).
-  final String fieldLabel;
-  final String group;
-}
-
-/// Pay Bills: the Tanzanian biller catalogue (LUKU, water, TV, government GePG...).
-/// Fulfilment goes live once a biller aggregator (Selcom, AzamPay, Cellulant) is connected —
-/// until then each biller is visibly marked as coming soon rather than failing silently.
-class BillsScreen extends StatelessWidget {
+/// Pay Bills: saved bills first, then the live biller catalogue grouped by category.
+/// Every payment starts with a lookup, so the customer sees who they are paying before the PIN.
+class BillsScreen extends StatefulWidget {
   const BillsScreen({super.key});
 
-  static const _billers = [
-    _Biller(Icons.bolt_rounded, 'LUKU', 'Prepaid electricity — token shown on screen instantly', 'Meter number'),
-    _Biller(Icons.water_drop_rounded, 'DAWASCO', 'Dar es Salaam water bill', 'Account number'),
-    _Biller(Icons.water_rounded, 'Moruwasa', 'Morogoro water bill', 'Account number'),
-    _Biller(Icons.account_balance_rounded, 'TRA', 'Tax payments via control number', 'Control number', group: 'Government'),
-    _Biller(Icons.corporate_fare_rounded, 'BRELA', 'Business registrations and licences', 'Control number', group: 'Government'),
-    _Biller(Icons.school_rounded, 'GePG', 'Government & university payments', 'Control number', group: 'Government'),
-    _Biller(Icons.live_tv_rounded, 'DStv', 'Subscription renewal', 'Smartcard number', group: 'TV & internet'),
-    _Biller(Icons.tv_rounded, 'Azam TV', 'Subscription renewal', 'Smartcard number', group: 'TV & internet'),
-    _Biller(Icons.satellite_alt_rounded, 'StarTimes', 'Subscription renewal', 'Smartcard number', group: 'TV & internet'),
-  ];
+  @override
+  State<BillsScreen> createState() => _BillsScreenState();
+}
+
+class _BillsScreenState extends State<BillsScreen> {
+  List<Biller>? _billers;
+  List<SavedBill> _saved = const [];
+  Object? _error;
+
+  static const _groups = {
+    'ELECTRICITY': ('Electricity', Icons.bolt_rounded),
+    'WATER': ('Water', Icons.water_drop_rounded),
+    'TV': ('TV & internet', Icons.live_tv_rounded),
+    'GOVERNMENT': ('Government', Icons.account_balance_rounded),
+    'SCHOOL': ('Schools & fees', Icons.school_rounded),
+    'OTHER': ('Other', Icons.receipt_long_rounded),
+  };
+
+  static IconData iconFor(String category) => (_groups[category] ?? _groups['OTHER']!).$2;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final bills = AppScope.read(context).bills;
+    try {
+      final (billers, saved) = await (bills.billers(), bills.saved()).wait;
+      if (mounted) setState(() => (_billers = billers, _saved = saved, _error = null));
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    }
+  }
+
+  Future<void> _open(Biller biller, {String? reference}) async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => BillPayScreen(biller: biller, reference: reference)));
+    if (mounted) _load();
+  }
+
+  Future<void> _remove(SavedBill s) async {
+    try {
+      await AppScope.read(context).bills.deleteSaved(s.id);
+      if (mounted) setState(() => _saved = _saved.where((x) => x.id != s.id).toList());
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final groups = <String, List<_Biller>>{};
-    for (final b in _billers) {
-      groups.putIfAbsent(b.group, () => []).add(b);
+    final billers = _billers;
+    final grouped = <String, List<Biller>>{};
+    for (final b in billers ?? const <Biller>[]) {
+      grouped.putIfAbsent(_groups.containsKey(b.category) ? b.category : 'OTHER', () => []).add(b);
     }
     return PayScaffold(
       title: 'Pay Bills',
       children: [
-        const InfoNotice(
-          icon: Icons.receipt_long_rounded,
-          tone: PillTone.neutral,
-          text: 'LUKU tokens and payment confirmations will appear on screen instantly and stay in your activity — never only by SMS.',
-        ),
-        const SizedBox(height: 18),
-        for (final MapEntry(key: group, value: billers) in groups.entries) ...[
-          SectionHeader(title: group, caps: true),
-          const SizedBox(height: 8),
-          SpCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                for (var i = 0; i < billers.length; i++) ...[
-                  if (i > 0) const Divider(height: 1, indent: 64),
-                  _BillerTile(biller: billers[i]),
-                ],
-              ],
-            ),
+        if (_error != null && billers == null) ...[
+          InfoNotice(tone: PillTone.negative, text: _error.toString()),
+          const SizedBox(height: 12),
+          OutlinedButton(onPressed: _load, child: const Text('Try again')),
+        ] else if (billers == null)
+          const Center(child: Padding(padding: EdgeInsets.all(40), child: CircularProgressIndicator()))
+        else ...[
+          const InfoNotice(
+            icon: Icons.verified_outlined,
+            tone: PillTone.neutral,
+            text: 'We check every number with the biller first, so you see the name on the account before you pay. '
+                'Tokens and receipts stay in your activity, never only by SMS.',
           ),
+          if (_saved.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            const SectionHeader(title: 'Saved bills', caps: true),
+            const SizedBox(height: 8),
+            SpCard(
+              padding: EdgeInsets.zero,
+              child: Column(children: [
+                for (var i = 0; i < _saved.length; i++) ...[
+                  if (i > 0) const Divider(height: 1, indent: 64),
+                  ListTile(
+                    onTap: () => _open(_saved[i].biller, reference: _saved[i].reference),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                    leading: IconChip(icon: iconFor(_saved[i].biller.category)),
+                    title: Text(_saved[i].nickname ?? _saved[i].biller.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                    subtitle: Text(
+                      '${_saved[i].biller.name} · ${_saved[i].reference}'
+                      '${_saved[i].reminderDay != null ? ' · reminder on day ${_saved[i].reminderDay}' : ''}',
+                      style: const TextStyle(fontSize: 12, color: SpColors.inkMuted),
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'Remove',
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      onPressed: () => _remove(_saved[i]),
+                    ),
+                  ),
+                ],
+              ]),
+            ),
+          ],
           const SizedBox(height: 18),
+          for (final MapEntry(key: category, value: list) in grouped.entries) ...[
+            SectionHeader(title: _groups[category]!.$1, caps: true),
+            const SizedBox(height: 8),
+            SpCard(
+              padding: EdgeInsets.zero,
+              child: Column(children: [
+                for (var i = 0; i < list.length; i++) ...[
+                  if (i > 0) const Divider(height: 1, indent: 64),
+                  ListTile(
+                    onTap: () => _open(list[i]),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                    leading: IconChip(icon: iconFor(category)),
+                    title: Text(list[i].name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                    subtitle: Text('Pay with your ${list[i].referenceLabel.toLowerCase()}',
+                        style: const TextStyle(fontSize: 12, color: SpColors.inkMuted)),
+                    trailing: const Icon(Icons.chevron_right_rounded, color: SpColors.inkMuted),
+                  ),
+                ],
+              ]),
+            ),
+            const SizedBox(height: 18),
+          ],
         ],
-        const InfoNotice(
-          icon: Icons.handshake_outlined,
-          tone: PillTone.info,
-          text: 'We are connecting a licensed biller aggregator. Each biller switches on automatically the moment it is live — no app update needed.',
-        ),
       ],
-    );
-  }
-}
-
-class _BillerTile extends StatelessWidget {
-  const _BillerTile({required this.biller});
-
-  final _Biller biller;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      onTap: () => showComingSoon(context, biller.name),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-      leading: IconChip(icon: biller.icon, color: SpColors.ink2, background: SpColors.line),
-      title: Text(biller.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-      subtitle: Text(biller.hint, style: const TextStyle(fontSize: 12, color: SpColors.inkMuted)),
-      trailing: const StatusPill(label: 'Soon', tone: PillTone.warning),
     );
   }
 }

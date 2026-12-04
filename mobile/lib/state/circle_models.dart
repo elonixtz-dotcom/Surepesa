@@ -79,11 +79,19 @@ class CircleGoal {
     this.dueDate,
     this.expectedPerMemberMinor,
     this.frequency,
+    this.funding = 'TRACKING_ONLY',
+    this.releasePolicy,
   });
 
   final String id;
   final String title;
   final String targetAmountMinor;
+
+  /// TRACKING_ONLY (records only) or FUNDED (money held in the goal's own wallet).
+  final String funding;
+  final String? releasePolicy;
+
+  bool get isFunded => funding == 'FUNDED';
   final String status;
   final DateTime? dueDate;
   final String? expectedPerMemberMinor;
@@ -97,6 +105,8 @@ class CircleGoal {
         dueDate: j['dueDate'] == null ? null : DateTime.parse(j['dueDate'] as String),
         expectedPerMemberMinor: j['expectedPerMemberMinor'] as String?,
         frequency: j['frequency'] as String?,
+        funding: j['funding'] as String? ?? 'TRACKING_ONLY',
+        releasePolicy: j['releasePolicy'] as String?,
       );
 }
 
@@ -232,5 +242,149 @@ class MemberProgress {
         role: j['role'] as String? ?? 'MEMBER',
         confirmed: j['confirmed'] as String? ?? '0',
         unverified: j['unverified'] as String? ?? '0',
+      );
+}
+
+// ─────────────── funded goals (MVP V2, simulated custody) ───────────────
+
+String releasePolicyLabel(String? policy) => switch (policy) {
+      'INDIVIDUAL_ALLOCATION' => 'Each member withdraws what they put in',
+      'JOINT_APPROVAL' => 'Named approvers must all agree',
+      'MAJORITY_APPROVAL' => 'Most members must agree',
+      'DIRECT_PAYMENT' => 'Pays merchants directly, never to a person',
+      _ => 'Records only',
+    };
+
+class FundedMember {
+  FundedMember({
+    required this.userId,
+    required this.acceptedPolicy,
+    required this.paidMinor,
+    required this.dueMinor,
+    required this.missedMinor,
+    this.name,
+  });
+
+  final String userId;
+  final String? name;
+  final bool acceptedPolicy;
+  final String paidMinor;
+  final String dueMinor;
+  final String missedMinor;
+
+  factory FundedMember.fromJson(Map<String, dynamic> j) => FundedMember(
+        userId: j['userId'] as String,
+        name: j['name'] as String?,
+        acceptedPolicy: j['acceptedPolicy'] as bool? ?? false,
+        paidMinor: j['paidMinor'] as String? ?? '0',
+        dueMinor: j['dueMinor'] as String? ?? '0',
+        missedMinor: j['missedMinor'] as String? ?? '0',
+      );
+}
+
+class CircleWithdrawalView {
+  CircleWithdrawalView({
+    required this.id,
+    required this.requesterId,
+    required this.amountMinor,
+    required this.currencyCode,
+    required this.destination,
+    required this.status,
+    required this.approvalsRequired,
+    required this.votes,
+    required this.createdAt,
+    this.reason,
+  });
+
+  final String id;
+  final String requesterId;
+  final String amountMinor;
+  final String currencyCode;
+
+  /// MEMBER_WALLET or MERCHANT.
+  final String destination;
+
+  /// PENDING_APPROVAL, APPROVED, REJECTED, EXECUTED, FAILED, CANCELLED.
+  final String status;
+  final int approvalsRequired;
+  final Map<String, String> votes;
+  final DateTime createdAt;
+  final String? reason;
+
+  int get approvals => votes.values.where((d) => d == 'APPROVE').length;
+  bool get isOpen => status == 'PENDING_APPROVAL' || status == 'APPROVED';
+
+  factory CircleWithdrawalView.fromJson(Map<String, dynamic> j) => CircleWithdrawalView(
+        id: j['id'] as String,
+        requesterId: j['requesterId'] as String,
+        amountMinor: j['amountMinor'] as String,
+        currencyCode: j['currencyCode'] as String? ?? 'TZS',
+        destination: j['destination'] as String,
+        status: j['status'] as String,
+        approvalsRequired: (j['approvalsRequired'] as num?)?.toInt() ?? 0,
+        votes: {
+          for (final v in (j['votes'] as List<dynamic>? ?? const []))
+            (v as Map<String, dynamic>)['userId'] as String: v['decision'] as String,
+        },
+        createdAt: DateTime.parse(j['createdAt'] as String),
+        reason: j['reason'] as String?,
+      );
+}
+
+/// GET /v1/circles/goals/:goalId/funding — the goal wallet, who paid, and pending releases.
+class GoalFunding {
+  GoalFunding({
+    required this.goalId,
+    required this.title,
+    required this.status,
+    required this.currencyCode,
+    required this.targetMinor,
+    required this.balanceMinor,
+    required this.confirmedMinor,
+    required this.remainingMinor,
+    required this.milestone,
+    required this.approverUserIds,
+    required this.members,
+    required this.withdrawals,
+    this.releasePolicy,
+  });
+
+  final String goalId;
+  final String title;
+  final String status;
+  final String? releasePolicy;
+  final String currencyCode;
+  final String targetMinor;
+  final String balanceMinor;
+  final String confirmedMinor;
+  final String remainingMinor;
+
+  /// 0, 25, 50, 75 or 100.
+  final int milestone;
+  final List<String> approverUserIds;
+  final List<FundedMember> members;
+  final List<CircleWithdrawalView> withdrawals;
+
+  double get ratio {
+    final t = BigInt.parse(targetMinor);
+    if (t <= BigInt.zero) return 0;
+    return ((BigInt.parse(confirmedMinor) * BigInt.from(1000)) ~/ t).toInt() / 1000;
+  }
+
+  factory GoalFunding.fromJson(Map<String, dynamic> j) => GoalFunding(
+        goalId: j['goalId'] as String,
+        title: j['title'] as String,
+        status: j['status'] as String,
+        releasePolicy: j['releasePolicy'] as String?,
+        currencyCode: j['currencyCode'] as String? ?? 'TZS',
+        targetMinor: j['targetAmountMinor'] as String? ?? '0',
+        balanceMinor: j['balanceMinor'] as String? ?? '0',
+        confirmedMinor: j['confirmedContributionsMinor'] as String? ?? '0',
+        remainingMinor: j['remainingMinor'] as String? ?? '0',
+        milestone: (j['milestone'] as num?)?.toInt() ?? 0,
+        approverUserIds: (j['approverUserIds'] as List<dynamic>? ?? const []).cast<String>(),
+        members: (j['members'] as List<dynamic>? ?? const []).map((e) => FundedMember.fromJson(e as Map<String, dynamic>)).toList(),
+        withdrawals:
+            (j['withdrawals'] as List<dynamic>? ?? const []).map((e) => CircleWithdrawalView.fromJson(e as Map<String, dynamic>)).toList(),
       );
 }
