@@ -354,6 +354,101 @@ export async function removeMember(actorUserId: string, circleId: string, target
   }, TX_OPTIONS);
 }
 
+/** Exit is voluntary; neither an exit request nor a settlement preview moves money.
+ * The conservative MVP completion rule requires the existing Circle-wide settlement
+ * guard. Per-member settlement while other funds remain requires a separate agreed policy.
+ */
+async function exitMember(tx: Prisma.TransactionClient, circleId: string, userId: string) {
+  const member = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId, userId } } });
+  if (!member || member.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
+  if (member.role === 'OWNER') throw new AppError('OWNER_CANNOT_LEAVE', 'Ownership must be resolved before leaving', 409);
+  return member;
+}
+
+export async function requestCircleExit(userId: string, circleId: string, reason: string) {
+  return prisma.$transaction(async tx => {
+    assertActive(await lockCircleLifecycle(tx, circleId));
+    await exitMember(tx, circleId, userId);
+    const pending = await tx.circleExitRequest.findFirst({ where: { circleId, userId, status: 'PENDING_SETTLEMENT' } });
+    if (pending) return pending;
+    const request = await tx.circleExitRequest.create({ data: { circleId, userId, reason } });
+    await recordEvent(tx, circleId, 'EXIT_REQUESTED', { type: 'USER', id: userId }, { exitRequestId: request.id });
+    const organisers = await tx.circleMember.findMany({
+      where: { circleId, status: 'ACTIVE', role: { in: ['OWNER', 'ADMIN'] }, userId: { not: userId } },
+      select: { userId: true },
+    });
+    if (organisers.length) await tx.notification.createMany({ data: organisers.map(m => ({
+      userId: m.userId, channel: 'IN_APP' as const, title: 'Circle settlement requested',
+      body: 'A member requested to leave. Review outstanding goals and existing withdrawal rules.',
+      data: { circleId, exitRequestId: request.id },
+    })) });
+    return request;
+  }, TX_OPTIONS);
+}
+
+export async function getCircleExitSettlement(userId: string, circleId: string) {
+  return prisma.$transaction(async tx => {
+    const circle = await lockCircleLifecycle(tx, circleId);
+    const member = await exitMember(tx, circleId, userId);
+    const request = await tx.circleExitRequest.findFirst({ where: { circleId, userId }, orderBy: { createdAt: 'desc' } });
+    const goals = await tx.circleGoal.findMany({ where: { circleId, funding: 'FUNDED' }, include: { wallet: true } });
+    const ids = goals.map(g => g.id);
+    const contributions = await tx.contributionRecord.groupBy({
+      by: ['goalId'], where: { memberId: member.id, goalId: { in: ids }, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true },
+    });
+    const withdrawals = await tx.circleWithdrawal.findMany({
+      where: { goalId: { in: ids }, status: { in: ['PENDING_APPROVAL', 'APPROVED', 'EXECUTED'] } },
+      include: { transaction: { select: { status: true } } },
+    });
+    let canComplete = circle.status === 'ACTIVE' && request?.status === 'PENDING_SETTLEMENT';
+    let blocker: string | null = null;
+    try { await assertNoUnsettledGoalFunds(tx, circleId); }
+    catch (err) {
+      if (!(err instanceof AppError) || err.code !== 'CIRCLE_SETTLEMENT_REQUIRED') throw err;
+      canComplete = false;
+      blocker = 'Funded goals or payment requests remain unsettled.';
+    }
+    return {
+      request, currencyCode: circle.currencyCode, canComplete, blocker,
+      goals: goals.map(g => {
+        const paid = contributions.find(c => c.goalId === g.id)?._sum.amount ?? 0n;
+        const rows = withdrawals.filter(w => w.goalId === g.id);
+        const releasedToMember = rows.filter(w => w.requesterId === userId && w.destination === 'MEMBER_WALLET' &&
+          w.status === 'EXECUTED' && w.transaction?.status === 'SUCCESS').reduce((sum, w) => sum + w.amount, 0n);
+        const pending = rows.filter(w => w.status !== 'EXECUTED').reduce((sum, w) => sum + w.amount, 0n);
+        return {
+          goalId: g.id, title: g.title, releasePolicy: g.releasePolicy,
+          confirmedContributionMinor: paid.toString(), confirmedPersonalReleaseMinor: releasedToMember.toString(),
+          goalBalanceMinor: g.wallet?.balance.toString() ?? null, reservedMinor: pending.toString(),
+          // Only an indicative bound under individual allocation, never an entitlement
+          // under majority, joint or direct merchant payment rules.
+          indicativeOwnAllocationMinor: g.releasePolicy === 'INDIVIDUAL_ALLOCATION'
+            ? (paid > releasedToMember ? paid - releasedToMember : 0n).toString() : null,
+        };
+      }),
+    };
+  }, TX_OPTIONS);
+}
+
+export async function resolveCircleExit(userId: string, circleId: string, requestId: string, action: 'COMPLETE' | 'CANCEL') {
+  return prisma.$transaction(async tx => {
+    assertActive(await lockCircleLifecycle(tx, circleId));
+    const member = await exitMember(tx, circleId, userId);
+    const request = await tx.circleExitRequest.findFirst({ where: { id: requestId, circleId, userId } });
+    if (!request || request.status !== 'PENDING_SETTLEMENT') throw new AppError('EXIT_NOT_PENDING', 'No pending exit request', 409);
+    if (action === 'COMPLETE') {
+      await assertNoUnsettledGoalFunds(tx, circleId);
+      await tx.circleMember.update({ where: { id: member.id }, data: { status: 'LEFT', leftAt: new Date() } });
+    }
+    const result = await tx.circleExitRequest.update({
+      where: { id: request.id }, data: { status: action === 'COMPLETE' ? 'COMPLETED' : 'CANCELLED', resolvedAt: new Date() },
+    });
+    await recordEvent(tx, circleId, action === 'COMPLETE' ? 'EXIT_COMPLETED' : 'EXIT_CANCELLED',
+      { type: 'USER', id: userId }, { exitRequestId: request.id });
+    return result;
+  }, TX_OPTIONS);
+}
+
 export async function setReminderPreference(userId: string, circleId: string, enabled: boolean): Promise<void> {
   const member = await requireMember(circleId, userId);
   await prisma.circleMember.update({ where: { id: member.id }, data: { reminders: enabled } });
