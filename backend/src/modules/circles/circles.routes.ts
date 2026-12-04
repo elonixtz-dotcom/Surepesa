@@ -135,7 +135,8 @@ circlesRouter.post('/invitations/:token/decline', async (req, res) => {
 circlesRouter.get('/:id', async (req, res) => {
   const circle = await getCircle(req.user!.id, String(req.params.id));
   res.json({
-    ...presentCircle(circle),
+    ...presentCircle(circle, { members: circle.members.length, contributions: 0 }),
+    myRole: circle.members.find((m) => m.userId === req.user!.id)?.role ?? 'MEMBER',
     members: circle.members.map(presentMember),
     goals: circle.goals.map((g) => ({
       id: g.id,
@@ -143,6 +144,8 @@ circlesRouter.get('/:id', async (req, res) => {
       targetAmountMinor: g.targetAmount.toString(),
       dueDate: g.dueDate,
       status: g.status,
+      funding: g.funding,
+      releasePolicy: g.releasePolicy,
       expectedPerMemberMinor: g.expectedPerMember?.toString() ?? null,
       frequency: g.frequency,
     })),
