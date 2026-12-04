@@ -81,6 +81,24 @@ class CirclesApi {
   }) => _api.post('/v1/circles/goals/${Uri.encodeComponent(goalId)}/contribute',
       {'amount': amountMinor, 'pin': pin}, headers: {'Idempotency-Key': idempotencyKey});
 
+  Future<Map<String, dynamic>> requestWithdrawal(String goalId, {
+    required String amountMinor, required String destination,
+    String? merchantCode, String? reason,
+  }) => _api.post('/v1/circles/goals/${Uri.encodeComponent(goalId)}/withdrawals', {
+    'amount': amountMinor, 'destination': destination,
+    if (merchantCode != null) 'merchantCode': merchantCode,
+    if (reason != null) 'reason': reason,
+  });
+
+  Future<Map<String, dynamic>> decideWithdrawal(String id, {required bool approve}) =>
+      _api.post('/v1/circles/withdrawals/${Uri.encodeComponent(id)}/${approve ? 'approve' : 'reject'}', const {});
+
+  Future<Map<String, dynamic>> executeWithdrawal(String id, {required String pin}) =>
+      _api.post('/v1/circles/withdrawals/${Uri.encodeComponent(id)}/execute', {'pin': pin});
+
+  Future<Map<String, dynamic>> cancelWithdrawal(String id) =>
+      _api.post('/v1/circles/withdrawals/${Uri.encodeComponent(id)}/cancel', const {});
+
   Future<void> addGoal(
     String id, {
     required String title,
