@@ -144,7 +144,7 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
 
   String _destination(Map<String, dynamic> w) {
     if (w['destination'] == 'MEMBER_WALLET') {
-      return "${_memberName(w['requesterId'])}'s personal wallet";
+      return w['requesterId'] == AppScope.read(context).me?.id ? 'Your personal wallet' : "${_memberName(w['requesterId'])}'s personal wallet";
     }
     final merchant = w['merchant'] as Map<String, dynamic>?;
     return merchant == null ? 'Merchant identity unavailable' :
@@ -251,6 +251,42 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
     }
   }
 
+  Future<void> _authorizeRelease(Map<String, dynamic> w) async {
+    if (_busy || _loading || _error != null || w['status'] != 'APPROVED') return;
+    final app = AppScope.read(context);
+    if (app.me?.id == null || app.me?.id != w['requesterId']) return;
+    if (!_members.any((m) => m['userId'] == app.me?.id && m['acceptedPolicy'] == true)) return;
+    final id = w['id'] as String;
+    setState(() => _busy = true);
+    var attempted = false;
+    try {
+      final result = await showPinSheet<Map<String, dynamic>>(context,
+        summary: "Authorize with your SUREPESA transaction PIN.\nRelease ${_money(w['amountMinor'])} from ${_funding!['title']} to ${_destination(w)}.\nSimulated internal wallet payment only.",
+        submit: (pin) async {
+          attempted = true;
+          // The backend uses a fixed release key bound to the withdrawal ID.
+          final response = await app.circles.executeWithdrawal(id, pin: pin);
+          return response;
+        },
+      );
+      if (!mounted) return;
+      if (result?['status'] == 'EXECUTED' && result?['transactionId'] != null) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Withdrawal confirmed')));
+        // A refresh failure must not misrepresent an already confirmed payment.
+        try { await app.paymentMade(); } catch (_) {}
+      } else if (attempted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Release not confirmed here. Refresh the request before taking further action.')));
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) {
+        await _load();
+        if (mounted) setState(() => _busy = false);
+      }
+    }
+  }
+
   Widget _withdrawalCard(Map<String, dynamic> w, String? userId, bool ready, bool accepted) {
     final own = userId != null && userId == w['requesterId'];
     final status = w['status']?.toString() ?? 'UNKNOWN';
@@ -277,8 +313,15 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
       ]),
       if (own && (status == 'PENDING_APPROVAL' || status == 'APPROVED'))
         TextButton(onPressed: ready ? () => _withdrawalDecision(w, 'cancel') : null, child: const Text('Cancel request')),
-      if (status == 'APPROVED')
-        const InfoNotice(text: 'Approved. Final payment authorization is not yet enabled in this build.'),
+      if (status == 'APPROVED') ...[
+        const InfoNotice(text: 'Approved. Only the requester can authorize the release using their SUREPESA transaction PIN.'),
+        if (own && accepted)
+          FilledButton.icon(
+            onPressed: ready && destinationKnown ? () => _authorizeRelease(w) : null,
+            icon: const Icon(Icons.lock_outline_rounded),
+            label: const Text('Authorize release'),
+          ),
+      ],
       if (status == 'EXECUTED' && w['transactionId'] != null)
         Text('Confirmed transaction: ${w['transactionId']}'),
     ]));
