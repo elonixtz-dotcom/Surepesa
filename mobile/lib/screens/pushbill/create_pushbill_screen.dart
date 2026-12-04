@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../state/app_state.dart';
+import '../../state/circle_models.dart';
 import '../../services/payments_api.dart';
 import '../../widgets/common.dart';
 import '../pay/pay_widgets.dart';
@@ -30,6 +31,40 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   String? _billerCode;
   Map<String, dynamic>? _inquiry;
   bool _lookingUp = false;
+  CircleMemberView? _circlePayer;
+  String? _payerCircleName;
+  bool _choosingPayer = false;
+
+  Future<void> _chooseCirclePayer() async {
+    if (_choosingPayer || _busy) return;
+    final app = AppScope.read(context);
+    setState(() => _choosingPayer = true);
+    try {
+      final circles = (await app.circles.list()).where((c) => c.status == 'ACTIVE').toList();
+      if (!mounted) return;
+      if (circles.isEmpty) {
+        showError(context, 'You have no active Circles yet. You can enter a phone number instead.');
+        return;
+      }
+      final circle = await showModalBottomSheet<CircleSummary>(context: context, builder: (context) => SafeArea(child: ListView(
+        shrinkWrap: true,
+        children: [const ListTile(title: Text('Choose a Circle')), ...circles.map((c) => ListTile(leading: const Icon(Icons.groups_outlined), title: Text(c.name), subtitle: Text('${c.memberCount} members'), onTap: () => Navigator.pop(context, c)))],
+      )));
+      if (!mounted || circle == null) return;
+      final detail = await app.circles.get(circle.id);
+      if (!mounted) return;
+      final members = detail.members.where((m) => m.userId != app.me?.id).toList();
+      final member = await showModalBottomSheet<CircleMemberView>(context: context, builder: (context) => SafeArea(child: ListView(
+        shrinkWrap: true,
+        children: [ListTile(title: Text(circle.name)), if (members.isEmpty) const ListTile(title: Text('No other active members')), ...members.map((m) => ListTile(leading: const CircleAvatar(child: Icon(Icons.person_outline)), title: Text(m.name ?? m.phone ?? 'Circle member'), subtitle: Text(m.role), onTap: () => Navigator.pop(context, m)))],
+      )));
+      if (mounted && member != null) setState(() { _circlePayer = member; _payerCircleName = circle.name; _payerPhone.clear(); });
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _choosingPayer = false);
+    }
+  }
   bool get _isBill => _kind == 'CONTROL_NUMBER';
   bool get _fixedBill => _isBill && _inquiry?['amountType'] == 'FIXED';
 
@@ -81,20 +116,21 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
 
   Future<void> _submit() async {
     if (!_form.currentState!.validate()) return;
-    if (_busy || _lookingUp) return;
+    if (_busy || _lookingUp || _choosingPayer) return;
     if (_isBill && _inquiry?['status'] != 'VERIFIED') {
       showError(context, 'Verify the bill before sending a request.');
       return;
     }
     final destination = _isBill ? _inquiry!['id'] as String : _destination.text.trim();
     final label = _isBill ? '${(_inquiry!["biller"] as Map)["name"]} · ${_inquiry!["reference"]} · ${_inquiry!["beneficiaryName"] ?? ""}' : _destination.text.trim();
+    final payerLabel = _circlePayer == null ? _payerPhone.text.trim() : '${_circlePayer!.name ?? _circlePayer!.phone ?? "Circle member"} ($_payerCircleName)';
     final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
       title: const Text('Review request'),
-      content: Text('$_mode PushBill\nDestination: $label\nAmount: TZS ${_amount.text.trim()}\nPayer: ${_payerPhone.text.trim()}\nThe server verifies the destination before sending.'),
+      content: Text('$_mode PushBill\nDestination: $label\nAmount: TZS ${_amount.text.trim()}\nPayer: $payerLabel\nThe server verifies the destination before sending.'),
       actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Edit')), FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Send request'))],
     ));
     if (!mounted || confirmed != true || _busy) return;
-    final fingerprint = [_mode, _kind, destination, _payerPhone.text.trim(), _amount.text.trim(), _note.text.trim()].join('|');
+    final fingerprint = [_mode, _kind, destination, _circlePayer?.userId ?? _payerPhone.text.trim(), _amount.text.trim(), _note.text.trim()].join('|');
     if (_requestFingerprint != fingerprint) {
       _requestFingerprint = fingerprint;
       _requestKey = newIdempotencyKey();
@@ -106,7 +142,8 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
             idempotencyKey: _requestKey,
             destinationKind: _kind,
             destination: destination,
-            payerPhone: _payerPhone.text.trim(),
+            payerPhone: _circlePayer == null ? _payerPhone.text.trim() : null,
+            payerUserId: _circlePayer?.userId,
             amount: _amount.text.trim(),
             note: _note.text.trim(),
           );
@@ -202,7 +239,12 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
                 },
               ),
               const SizedBox(height: 12),
-              TextFormField(
+              const Text('Who should pay?', style: TextStyle(fontWeight: FontWeight.bold)),
+              OutlinedButton.icon(onPressed: _busy || _choosingPayer ? null : _chooseCirclePayer, icon: const Icon(Icons.groups_outlined), label: Text(_choosingPayer ? 'Loading Circles…' : 'Choose from Circles')),
+              if (_circlePayer != null)
+                ListTile(leading: const CircleAvatar(child: Icon(Icons.person_outline)), title: Text(_circlePayer!.name ?? _circlePayer!.phone ?? 'Circle member'), subtitle: Text(_payerCircleName ?? ''), trailing: IconButton(icon: const Icon(Icons.close), onPressed: _busy ? null : () => setState(() { _circlePayer = null; _payerCircleName = null; })))
+              else TextFormField(
+                enabled: !_busy && !_choosingPayer,
                 controller: _payerPhone,
                 keyboardType: TextInputType.phone,
                 decoration: const InputDecoration(labelText: 'Payer phone (+2557…)', hintText: '+255712345678'),
