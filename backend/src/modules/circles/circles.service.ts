@@ -366,8 +366,8 @@ export async function removeMember(actorUserId: string, circleId: string, target
 }
 
 /** Exit is voluntary; neither an exit request nor a settlement preview moves money.
- * The conservative MVP completion rule requires the existing Circle-wide settlement
- * guard. Per-member settlement while other funds remain requires a separate agreed policy.
+ * Individual allocations may settle independently after ledger reconciliation;
+ * collectively controlled balances retain the Circle-wide settlement restriction.
  */
 async function exitMember(tx: Prisma.TransactionClient, circleId: string, userId: string) {
   const member = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId, userId } } });
@@ -397,6 +397,56 @@ export async function requestCircleExit(userId: string, circleId: string, reason
   }, TX_OPTIONS);
 }
 
+// Only individually allocated balances can be settled independently. The circle
+// lock shared with funding operations must already be held by the caller.
+async function assertMemberSettlement(tx: Prisma.TransactionClient, circleId: string, member: CircleMember) {
+  const goals = await tx.circleGoal.findMany({ where: { circleId, funding: 'FUNDED' }, include: { wallet: true } });
+  const ids = goals.map(g => g.id);
+  const walletIds = goals.flatMap(g => g.walletId ? [g.walletId] : []);
+  const unsettled = await tx.transaction.count({ where: {
+    type: { in: ['CIRCLE_CONTRIBUTION', 'CIRCLE_RELEASE'] },
+    OR: [{ sourceWalletId: { in: walletIds } }, { destinationWalletId: { in: walletIds } }],
+    status: { notIn: ['SUCCESS', 'FAILED'] },
+  } });
+  if (unsettled) throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'An unresolved financial transaction requires reconciliation', 409);
+  const pending = await tx.circleWithdrawal.count({ where: { goalId: { in: ids }, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } } });
+  if (pending) throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Resolve outstanding withdrawal requests before leaving', 409);
+  for (const goal of goals) {
+    if (!goal.wallet) throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Goal wallet requires reconciliation', 409);
+    if (goal.releasePolicy !== 'INDIVIDUAL_ALLOCATION') {
+      if (goal.wallet.balance !== 0n) throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Collectively controlled goals still hold funds', 409);
+      continue;
+    }
+    // Verify the entire individual-allocation goal, not just the exiting member:
+    // confirmed deposits less confirmed personal releases must equal the wallet.
+    const deposits = await tx.contributionRecord.groupBy({
+      by: ['memberId'], where: { goalId: goal.id, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true },
+    });
+    const members = await tx.circleMember.findMany({ where: { circleId }, select: { id: true, userId: true } });
+    const memberByUser = new Map(members.map(m => [m.userId, m.id]));
+    const net = new Map(deposits.map(d => [d.memberId, d._sum.amount ?? 0n]));
+    const releases = await tx.circleWithdrawal.findMany({
+      where: { goalId: goal.id, status: 'EXECUTED' }, include: { transaction: true },
+    });
+    for (const w of releases) {
+      const t = w.transaction;
+      const id = memberByUser.get(w.requesterId);
+      if (!id || w.destination !== 'MEMBER_WALLET' || !t || t.status !== 'SUCCESS' ||
+          t.type !== 'CIRCLE_RELEASE' || t.sourceWalletId !== goal.wallet.id ||
+          t.amount !== w.amount || t.initiatorUserId !== w.requesterId) {
+        throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'An earlier goal release requires reconciliation', 409);
+      }
+      net.set(id, (net.get(id) ?? 0n) - w.amount);
+    }
+    if ([...net.values()].some(v => v < 0n) || [...net.values()].reduce((a, b) => a + b, 0n) !== goal.wallet.balance) {
+      throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Individual goal balances require reconciliation', 409);
+    }
+    if ((net.get(member.id) ?? 0n) !== 0n) {
+      throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Withdraw your remaining individual allocation using the existing goal rules first', 409);
+    }
+  }
+}
+
 export async function getCircleExitSettlement(userId: string, circleId: string) {
   return prisma.$transaction(async tx => {
     const circle = await lockCircleLifecycle(tx, circleId);
@@ -413,11 +463,11 @@ export async function getCircleExitSettlement(userId: string, circleId: string) 
     });
     let canComplete = circle.status === 'ACTIVE' && request?.status === 'PENDING_SETTLEMENT';
     let blocker: string | null = null;
-    try { await assertNoUnsettledGoalFunds(tx, circleId); }
+    try { await assertMemberSettlement(tx, circleId, member); }
     catch (err) {
       if (!(err instanceof AppError) || err.code !== 'CIRCLE_SETTLEMENT_REQUIRED') throw err;
       canComplete = false;
-      blocker = 'Funded goals or payment requests remain unsettled.';
+      blocker = err.message;
     }
     return {
       request, currencyCode: circle.currencyCode, canComplete, blocker,
@@ -448,7 +498,7 @@ export async function resolveCircleExit(userId: string, circleId: string, reques
     const request = await tx.circleExitRequest.findFirst({ where: { id: requestId, circleId, userId } });
     if (!request || request.status !== 'PENDING_SETTLEMENT') throw new AppError('EXIT_NOT_PENDING', 'No pending exit request', 409);
     if (action === 'COMPLETE') {
-      await assertNoUnsettledGoalFunds(tx, circleId);
+      await assertMemberSettlement(tx, circleId, member);
       await tx.circleMember.update({ where: { id: member.id }, data: { status: 'LEFT', leftAt: new Date() } });
     }
     const result = await tx.circleExitRequest.update({
