@@ -137,6 +137,16 @@ class CirclesApi {
     return data['verification'] as String? ?? 'UNVERIFIED';
   }
 
+  Future<Map<String, dynamic>> exitSettlement(String id) =>
+      _api.get('/v1/circles/${Uri.encodeComponent(id)}/exit-settlement');
+
+  Future<Map<String, dynamic>> requestExit(String id, String reason) =>
+      _api.post('/v1/circles/${Uri.encodeComponent(id)}/exit-requests', {'reason': reason});
+
+  Future<Map<String, dynamic>> resolveExit(String id, String requestId, {required bool complete}) =>
+      _api.post('/v1/circles/${Uri.encodeComponent(id)}/exit-requests/${Uri.encodeComponent(requestId)}/resolve',
+        {'action': complete ? 'COMPLETE' : 'CANCEL'});
+
   Future<void> leave(String id) => _api.post('/v1/circles/${Uri.encodeComponent(id)}/leave', const {});
 
   Future<void> setMemberRole(String id, String userId, String role) =>
