@@ -1,7 +1,7 @@
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DEMO, hasSession, loadSession, MerchantSession, signOut } from './lib/api';
-import { Dashboard } from './pages/Dashboard';
+import { Portal } from './pages/Portal';
 import { Onboarding } from './pages/Onboarding';
 import { SignIn } from './pages/SignIn';
 import './styles.css';
@@ -42,7 +42,7 @@ function App() {
       )}
       {state.kind === 'out' && <SignIn onSignedIn={() => void route()} />}
       {state.kind === 'onboarding' && <Onboarding session={state.session} onDone={() => void route()} onSignOut={out} />}
-      {state.kind === 'ready' && <Dashboard onSignOut={out} />}
+      {state.kind === 'ready' && <Portal onSignOut={out} />}
     </>
   );
 }

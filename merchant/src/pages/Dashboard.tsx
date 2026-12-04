@@ -5,25 +5,26 @@ import type { MerchantOverview, Money, OnboardingStep, Receipt } from '../lib/ty
 import { RequestPaymentDialog } from '../components/RequestPaymentDialog';
 import { Brand } from '../components/Brand';
 
-export function Dashboard({ onSignOut }: { onSignOut: () => void }) {
+/** Overview. `embedded` renders it inside the portal shell (which has its own top bar). */
+export function Dashboard({ onSignOut, embedded = false, businessId }: { onSignOut: () => void; embedded?: boolean; businessId?: string }) {
   const [data, setData] = useState<MerchantOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
 
   const load = useCallback(() => {
-    loadOverview()
+    loadOverview(businessId)
       .then((d) => {
         setData(d);
         setError(null);
       })
       .catch((e) => (e?.status === 401 ? onSignOut() : setError(e instanceof Error ? e.message : 'Could not load your dashboard')));
-  }, [onSignOut]);
+  }, [onSignOut, businessId]);
   useEffect(load, [load]);
 
   if (error) {
     return (
-      <div className="shell">
-        <Topbar />
+      <div className={embedded ? '' : 'shell'}>
+        {!embedded && <Topbar />}
         <div className="card empty enter">
           <h3>We couldn't load your dashboard</h3>
           <p>{error}</p>
@@ -32,7 +33,7 @@ export function Dashboard({ onSignOut }: { onSignOut: () => void }) {
       </div>
     );
   }
-  if (!data) return <Loading />;
+  if (!data) return <Loading embedded={embedded} />;
 
   const { business, onboarding, stats } = data;
   const firstName = titleCase(data.owner.name).split(' ')[0];
@@ -48,8 +49,8 @@ export function Dashboard({ onSignOut }: { onSignOut: () => void }) {
           <a href="?">Seeded</a>
         </div>
       )}
-      <div className="shell">
-        <Topbar data={data} onSignOut={onSignOut} />
+      <div className={embedded ? '' : 'shell'}>
+        {!embedded && <Topbar data={data} onSignOut={onSignOut} />}
 
         <section className="hero enter" style={{ ['--i' as string]: 0 }}>
           <div>
@@ -267,10 +268,10 @@ function PaymentRow({ p }: { p: Receipt }) {
   );
 }
 
-function Loading() {
+function Loading({ embedded = false }: { embedded?: boolean }) {
   return (
-    <div className="shell" aria-busy="true">
-      <Topbar />
+    <div className={embedded ? '' : 'shell'} aria-busy="true">
+      {!embedded && <Topbar />}
       <div className="grid stats" style={{ marginTop: 92 }}>
         {[0, 1, 2, 3].map((i) => <div key={i} className="skeleton" />)}
       </div>

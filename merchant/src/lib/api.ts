@@ -91,7 +91,7 @@ async function accessToken(): Promise<string | null> {
   return token;
 }
 
-async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const token = await accessToken();
   if (!token) throw new ApiError('Please sign in', 401, 'SIGNED_OUT');
   const res = await fetch(path, {
@@ -99,9 +99,21 @@ async function api<T>(path: string, init: { method?: string; body?: unknown } = 
     headers: { authorization: `Bearer ${token}`, ...(init.body ? { 'content-type': 'application/json' } : {}) },
     body: init.body ? JSON.stringify(init.body) : undefined,
   });
-  const body = await res.json().catch(() => null);
+  const body = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(body?.error?.message ?? 'Something went wrong', res.status, body?.error?.code);
   return body as T;
+}
+
+/** Authenticated download (CSV reports): returns the file as a Blob. */
+export async function download(path: string): Promise<Blob> {
+  const token = await accessToken();
+  if (!token) throw new ApiError('Please sign in', 401, 'SIGNED_OUT');
+  const res = await fetch(path, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new ApiError(body?.error?.message ?? 'Could not download the report', res.status, body?.error?.code);
+  }
+  return res.blob();
 }
 
 export async function loadOverview(businessId?: string): Promise<MerchantOverview> {
