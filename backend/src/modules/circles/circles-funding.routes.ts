@@ -39,13 +39,14 @@ function idempotencyKey(req: Request): string {
   return key;
 }
 
-const presentWithdrawal = (w: CircleWithdrawal & { approvals?: { approverId: string; decision: string }[] }) => ({
+const presentWithdrawal = (w: CircleWithdrawal & { approvals?: { approverId: string; decision: string }[]; business?: { tradingName: string; merchantCode: string | null } | null }) => ({
   id: w.id,
   goalId: w.goalId,
   requesterId: w.requesterId,
   amountMinor: w.amount.toString(),
   currencyCode: w.currencyCode,
   destination: w.destination,
+  merchant: w.business ? { name: w.business.tradingName, code: w.business.merchantCode } : null,
   reason: w.reason,
   status: w.status,
   policy: w.policy,
