@@ -185,6 +185,8 @@ export async function createFundedGoal(userId: string, circleId: string, input: 
     const actor = await activeMember(circleId, userId, tx);
     if (actor.role === 'MEMBER') throw new AppError('CIRCLE_FORBIDDEN', 'Only organizers can create goals', 403);
     const currentMembers = await tx.circleMember.findMany({ where: { circleId, status: 'ACTIVE' }, select: { userId: true } });
+    const pendingExits = await tx.circleExitRequest.count({ where: { circleId, status: 'PENDING_SETTLEMENT' } });
+    if (pendingExits) throw new AppError('EXIT_SETTLEMENT_PENDING', 'Resolve pending member exits before creating a new funded goal', 409);
     const currentIds = new Set(currentMembers.map(m => m.userId));
     if (commitments.length && (commitments.length !== currentIds.size || commitments.some(c => !currentIds.has(c.userId)))) {
       throw new AppError('INVALID_COMMITMENTS', 'Membership changed. Refresh the contribution plan.', 409);
@@ -276,6 +278,10 @@ export async function contributeToGoal(
       }
       return existing;
     }
+    const pendingExit = await tx.circleExitRequest.findFirst({
+      where: { circleId: goal.circleId, userId, status: 'PENDING_SETTLEMENT' },
+    });
+    if (pendingExit) throw new AppError('EXIT_SETTLEMENT_PENDING', 'Cancel your exit request before making new funded contributions', 409);
     if (current.status !== 'ACTIVE') throw new AppError('GOAL_CLOSED', 'This goal is no longer taking contributions', 409);
     const circle = await tx.circle.findUniqueOrThrow({ where: { id: goal.circleId } });
     if (circle.status !== 'ACTIVE') throw new AppError('CIRCLE_ARCHIVED', 'This Circle is archived', 409);
