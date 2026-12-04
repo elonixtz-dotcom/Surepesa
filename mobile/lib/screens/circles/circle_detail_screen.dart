@@ -5,6 +5,7 @@ import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import '../../state/circle_models.dart';
 import '../../widgets/common.dart';
+import '../pushbill/create_pushbill_screen.dart';
 
 
 /// One Circle: goals with confirmed vs self-reported progress, members, and the
@@ -44,6 +45,26 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
     } catch (e) {
       if (mounted) setState(() => _error = e);
     }
+  }
+
+  Future<void> _memberActions(CircleMemberView member, String circleName) async {
+    if (member.userId == AppScope.read(context).me?.id) return;
+    final mode = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(leading: InitialsAvatar(name: member.name ?? 'Member'), title: Text(member.name ?? 'Circle member'), subtitle: Text(circleName)),
+          ListTile(leading: const Icon(Icons.schedule_rounded), title: const Text('Standard PushBill'), subtitle: const Text('Request payment for later'), onTap: () => Navigator.pop(ctx, 'STANDARD')),
+          ListTile(leading: const Icon(Icons.bolt_rounded), title: const Text('Live PushBill'), subtitle: const Text('Request payment now'), onTap: () => Navigator.pop(ctx, 'LIVE')),
+        ],
+      )),
+    );
+    if (!mounted || mode == null) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => CreatePushBillScreen(initialMode: mode, initialPayer: member, initialCircleName: circleName),
+    ));
+    if (mounted) await _load();
   }
 
   Future<void> _invite() async {
@@ -198,6 +219,27 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                   if (detail.summary.purpose?.isNotEmpty == true)
                     Text(detail.summary.purpose!, style: const TextStyle(color: SpColors.ink2)),
                   const SizedBox(height: 12),
+                  const SectionHeader(title: 'Members'),
+                  const SizedBox(height: 10),
+                  SizedBox(height: 110, child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: detail.members.length + (detail.summary.isOrganiser ? 1 : 0),
+                    separatorBuilder: (_, __) => const SizedBox(width: 12),
+                    itemBuilder: (context, index) {
+                      if (index == detail.members.length) {
+                        return SizedBox(width: 72, child: InkWell(onTap: _invite, child: const Column(children: [CircleAvatar(radius: 25, child: Icon(Icons.person_add_alt_1_rounded)), SizedBox(height: 8), Text('Invite')])));
+                      }
+                      final m = detail.members[index];
+                      final mine = m.userId == AppScope.read(context).me?.id;
+                      final name = mine ? 'You' : m.name ?? 'Member';
+                      return SizedBox(width: 76, child: InkWell(
+                        onTap: mine ? null : () => _memberActions(m, detail.summary.name),
+                        child: Column(children: [InitialsAvatar(name: name), const SizedBox(height: 8), Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center), if (!mine) const Icon(Icons.bolt_rounded, size: 14)]),
+                      ));
+                    },
+                  )),
+                  if (detail.summary.isOrganiser) OutlinedButton.icon(onPressed: _addGoal, icon: const Icon(Icons.flag_outlined), label: const Text('New goal')),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
@@ -205,7 +247,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text('Confirmed', style: TextStyle(color: SpColors.ink2, fontSize: 12)),
+                              const Text('Confirmed records', style: TextStyle(color: SpColors.ink2, fontSize: 12)),
                               Text(formatMinorUnits(progress.confirmedTotal, progress.currencyCode),
                                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
                             ],
@@ -218,7 +260,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text('Self-reported', style: TextStyle(color: SpColors.ink2, fontSize: 12)),
+                              const Text('Self-reported records', style: TextStyle(color: SpColors.ink2, fontSize: 12)),
                               Text(formatMinorUnits(progress.unverifiedTotal, progress.currencyCode),
                                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
                             ],
@@ -227,6 +269,8 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  const InfoNotice(text: 'These totals are contribution records, not available pooled balances. Funded goals will use a separate verified balance.'),
                   const SizedBox(height: 20),
                   Row(
                     children: [
@@ -277,21 +321,19 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      const Expanded(child: SectionHeader(title: 'Members')),
+                      const Expanded(child: SectionHeader(title: 'Member contribution records')),
                       if (detail.summary.isOrganiser)
                         TextButton.icon(onPressed: _invite, icon: const Icon(Icons.person_add_alt_1_rounded), label: const Text('Invite')),
                     ],
                   ),
-                  for (final m in progress.members)
+                  for (final m in detail.members)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: InitialsAvatar(name: m.role),
-                      title: Text(m.userId, style: const TextStyle(fontSize: 13)),
+                      leading: InitialsAvatar(name: m.name ?? 'Member'),
+                      title: Text(m.name ?? 'Circle member', style: const TextStyle(fontSize: 13)),
                       subtitle: Text(m.role.toLowerCase(), style: const TextStyle(fontSize: 11)),
-                      trailing: Text(
-                        formatMinorUnits(m.confirmed, progress.currencyCode),
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
+                      onTap: () => _memberActions(m, detail.summary.name),
+                      trailing: const Icon(Icons.chevron_right_rounded),
                     ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
