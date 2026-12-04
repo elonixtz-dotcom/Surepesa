@@ -106,16 +106,19 @@ async function transition(
   data?: Prisma.InputJsonValue,
 ): Promise<PushBillSession> {
   assertTransition(from, to, actor);
-  const [session] = await prisma.$transaction([
-    prisma.pushBillSession.updateMany({ where: { id: sessionId, state: from }, data: { state: to } }),
-    prisma.pushBillEvent.create({
+  return prisma.$transaction(async (tx) => {
+    const changed = await tx.pushBillSession.updateMany({
+      where: { id: sessionId, state: from, ...(to === 'PAYMENT_PROCESSING' ? { expiresAt: { gt: new Date() } } : {}) },
+      data: { state: to },
+    });
+    if (changed.count !== 1) {
+      throw new AppError('PUSHBILL_STATE_CHANGED', 'The PushBill request changed state or expired; refresh and try again', 409);
+    }
+    await tx.pushBillEvent.create({
       data: { sessionId, fromState: from, toState: to, actorType: actor === 'ADMIN' ? 'ADMIN' : actor === 'SYSTEM' || actor === 'VOICE_PROVIDER' ? 'SYSTEM' : 'USER', actorId, note, data },
-    }),
-  ]);
-  if (session.count !== 1) {
-    throw new AppError('PUSHBILL_STATE_CHANGED', 'The PushBill request changed state; refresh and try again', 409);
-  }
-  return prisma.pushBillSession.findUniqueOrThrow({ where: { id: sessionId } });
+    });
+    return tx.pushBillSession.findUniqueOrThrow({ where: { id: sessionId } });
+  }, TX_OPTIONS);
 }
 
 async function loadSession(id: string): Promise<PushBillSession> {
@@ -225,7 +228,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
 
   const now = new Date();
   const mode = input.mode ?? 'LIVE';
-  const callPolicy = callPolicyFor({
+  const callPolicy = mode === 'STANDARD' ? 'OPTIONAL' : callPolicyFor({
     knownContact: await isKnownContact(requester.id, payer.id),
     amount,
     thresholdMinor: BigInt(env.PUSHBILL_CALL_THRESHOLD_TZS) * 100n,
@@ -343,7 +346,7 @@ export async function listIncomingPushBills(payerId: string): Promise<PushBillSe
 export async function reviewPushBill(payerId: string, sessionId: string): Promise<PushBillSession> {
   const session = await expireIfNeeded(await loadSession(sessionId));
   if (session.payerId !== payerId) throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill request not found', 404);
-  if (session.callPolicy === 'REQUIRED') {
+  if (session.mode !== 'STANDARD' && session.callPolicy === 'REQUIRED') {
     throw new AppError('PUSHBILL_CALL_REQUIRED', 'This request needs a quick call with the requester before you can pay', 409);
   }
   return transition(session.id, session.state, 'AWAITING_PAYER_AUTH', 'PAYER', payerId, 'Payer reviewed the request in app');
@@ -469,6 +472,9 @@ export async function authorisePushBill(
 ): Promise<PushBillSession> {
   const session = await expireIfNeeded(await loadSession(sessionId));
   if (session.payerId !== payerId) throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill request not found', 404);
+  if (session.state !== 'AWAITING_PAYER_AUTH') {
+    throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'Review the request before authorising payment', 409);
+  }
   assertTermsUnchanged(session.termsHash!, termsOf(session));
   await verifyPin(payerId, pin);
 
