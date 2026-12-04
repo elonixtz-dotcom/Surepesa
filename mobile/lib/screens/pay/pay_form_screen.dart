@@ -17,9 +17,11 @@ void openPayFlow(BuildContext context, PayFlow flow) {
 /// Step 1 of every payment: who (phone, merchant code or linked account) and how much.
 /// Continue asks the server for a quote and opens the confirmation screen.
 class PayFormScreen extends StatefulWidget {
-  const PayFormScreen({super.key, required this.flow});
+  const PayFormScreen({super.key, required this.flow, this.initialRecipientPhone, this.initialRecipientName});
 
   final PayFlow flow;
+  final String? initialRecipientPhone;
+  final String? initialRecipientName;
 
   @override
   State<PayFormScreen> createState() => _PayFormScreenState();
@@ -41,6 +43,10 @@ class _PayFormScreenState extends State<PayFormScreen> {
   @override
   void initState() {
     super.initState();
+    if (flow == PayFlow.send && widget.initialRecipientPhone != null) {
+      final phone = toE164(widget.initialRecipientPhone!);
+      if (isTzMobile(phone)) _target.text = phone.substring(4);
+    }
     if (flow.usesLinkedAccount) _loadMethods();
   }
 
@@ -168,10 +174,13 @@ class _PayFormScreenState extends State<PayFormScreen> {
       case PayFlow.send:
       case PayFlow.mobileSend:
         return [
+          if (flow == PayFlow.send && widget.initialRecipientName != null)
+            InfoNotice(text: 'Selected Circle member: ${widget.initialRecipientName}. Check the registered recipient name on the payment review.'),
           _label(flow == PayFlow.mobileSend ? 'Recipient mobile money number' : 'Recipient SurePesa phone number'),
           TextFormField(
             controller: _target,
-            autofocus: true,
+            autofocus: widget.initialRecipientPhone == null,
+            readOnly: flow == PayFlow.send && widget.initialRecipientPhone != null && isTzMobile(toE164(widget.initialRecipientPhone!)),
             keyboardType: TextInputType.phone,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(12)],
             decoration: const InputDecoration(
