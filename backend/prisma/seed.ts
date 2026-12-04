@@ -75,6 +75,47 @@ async function main() {
     });
   }
 
+  // MVP V2 sandbox billers. Each biller is paid through a collection-account Business owned
+  // by a system user, so bill payments reuse the merchant-payment engine.
+  const billerOwner = await prisma.user.upsert({
+    where: { phoneNumber: '+255600000001' },
+    update: {},
+    create: { phoneNumber: '+255600000001', passwordHash: 'system-no-login', status: 'ACTIVE', kycStatus: 'APPROVED' },
+  });
+  const BILLERS = [
+    { code: 'LUKU', name: 'TANESCO LUKU', category: 'ELECTRICITY', referenceLabel: 'Meter number', referencePattern: '^[0-9]{11}$', merchantCode: 'SPBLUKU01' },
+    { code: 'GEPG', name: 'GePG Government Bills', category: 'GOVERNMENT', referenceLabel: 'Control number', referencePattern: '^99[0-9]{10}$', merchantCode: 'SPBGEPG01' },
+    { code: 'DSTV', name: 'DStv', category: 'TV', referenceLabel: 'Smartcard number', referencePattern: '^[0-9]{10}$', merchantCode: 'SPBDSTV01' },
+    { code: 'DAWASA', name: 'DAWASA Water', category: 'WATER', referenceLabel: 'Account number', referencePattern: '^[0-9]{6,12}$', merchantCode: 'SPBDAWA01' },
+    { code: 'SCHOOL_DEMO', name: 'Example Secondary School', category: 'SCHOOL', referenceLabel: 'Control number', referencePattern: '^99[0-9]{10}$', merchantCode: 'SPBSCHL01' },
+  ] as const;
+  for (const b of BILLERS) {
+    const business = await prisma.business.upsert({
+      where: { merchantCode: b.merchantCode },
+      update: {},
+      create: {
+        ownerId: billerOwner.id,
+        merchantCode: b.merchantCode,
+        legalName: `${b.name} (sandbox collection account)`,
+        tradingName: b.name,
+        category: 'BILLER',
+        kycStatus: 'APPROVED',
+      },
+    });
+    await prisma.biller.upsert({
+      where: { code: b.code },
+      update: { referencePattern: b.referencePattern, referenceLabel: b.referenceLabel },
+      create: {
+        code: b.code,
+        name: b.name,
+        category: b.category,
+        referenceLabel: b.referenceLabel,
+        referencePattern: b.referencePattern,
+        businessId: business.id,
+      },
+    });
+  }
+
   console.log('Seed complete');
 }
 

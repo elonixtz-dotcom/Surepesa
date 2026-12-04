@@ -2,18 +2,21 @@ import { createHash } from 'node:crypto';
 import { AppError } from '../../lib/errors';
 
 /**
- * PushBill ★ state machine (blueprint §6).
+ * PushBill ★ state machine (blueprint §6, revised by MVP V2.0 §3–§5 in docs/product).
  *
- * A requester at a merchant/agent asks another SurePesa user to pay. The flow REQUIRES an
- * ordinary cellular voice call between the parties before payment authorisation:
+ * A requester asks another SurePesa user to pay a verified merchant or biller directly.
+ * V2 makes the voice call OPTIONAL or risk-based: it is a trust aid, never authorisation.
  *
  *   CREATED -> DESTINATION_VERIFIED -> PAYER_SELECTED -> PAYER_NOTIFIED
- *     -> CALL_REQUESTED -> CALLING -> CALL_CONNECTED -> BOTH_PARTIES_CONFIRMED
- *     -> AWAITING_PAYER_AUTH -> PAYMENT_PROCESSING -> PAID
+ *     ├─ (call optional) payer reviews in app ──────────────────────────┐
+ *     └─ CALL_REQUESTED -> CALLING -> CALL_CONNECTED -> BOTH_PARTIES_CONFIRMED
+ *                                                                       ▼
+ *                                   AWAITING_PAYER_AUTH -> PAYMENT_PROCESSING -> PAID
  *
- * No answer / decline / mismatch / expiry means NO payment authorisation. An answered call
- * is not by itself consent: the payer must still explicitly authorise the exact payment
- * afterwards (app or a fresh USSD session). A PIN is never spoken or collected on the call.
+ * When risk rules set callPolicy REQUIRED (first-time pair above the threshold) only the call
+ * path is allowed; the service enforces that. Decline / cancel / expiry means NO payment. An
+ * answered call is not consent: the payer still authorises the exact payment with their PIN.
+ * A PIN is never spoken or collected on a call. A changed bill ends the request (MISMATCH).
  */
 export const PUSH_BILL_STATES = [
   'CREATED',
@@ -89,6 +92,8 @@ const TRANSITIONS: Readonly<Record<PushBillStateName, ReadonlyMap<PushBillStateN
     ['EXPIRED', ['SYSTEM']],
   ]),
   PAYER_NOTIFIED: new Map([
+    ['AWAITING_PAYER_AUTH', ['PAYER']], // V2: payer reviews in app; only when the call is optional
+    ['MISMATCH', ['SYSTEM']], // the verified bill changed before review
     ['CALL_REQUESTED', ['REQUESTER', 'PAYER', 'SYSTEM']],
     ['DECLINED', ['PAYER']],
     ['CANCELLED', ['REQUESTER']],
@@ -119,6 +124,8 @@ const TRANSITIONS: Readonly<Record<PushBillStateName, ReadonlyMap<PushBillStateN
   ]),
   AWAITING_PAYER_AUTH: new Map([
     ['PAYMENT_PROCESSING', ['PAYER']], // explicit PIN/biometric/USSD authorisation
+    ['CALL_REQUESTED', ['REQUESTER', 'PAYER']], // V2: an optional call can still be placed
+    ['MISMATCH', ['SYSTEM']], // the verified bill changed: fresh review and authorisation needed
     ['DECLINED', ['PAYER']],
     ['CANCELLED', ['REQUESTER']],
     ['EXPIRED', ['SYSTEM']],
@@ -213,4 +220,41 @@ export function assertTermsUnchanged(approvedTermsHash: string, current: PushBil
       409,
     );
   }
+}
+
+/** Open states a payer can still act on (the inbox). */
+export const PUSH_BILL_OPEN_STATES: ReadonlySet<PushBillStateName> = new Set([
+  'PAYER_NOTIFIED',
+  'CALL_REQUESTED',
+  'CALLING',
+  'CALL_CONNECTED',
+  'BOTH_PARTIES_CONFIRMED',
+  'AWAITING_PAYER_AUTH',
+]);
+
+/**
+ * V2 risk rule (PDF §05): a known, trusted contact may skip the call; a first-time or unusual
+ * request at or above the threshold must talk first. Pure, for unit tests.
+ */
+export function callPolicyFor(input: { knownContact: boolean; amount: bigint; thresholdMinor: bigint }): 'OPTIONAL' | 'REQUIRED' {
+  if (input.knownContact) return 'OPTIONAL';
+  return input.amount >= input.thresholdMinor ? 'REQUIRED' : 'OPTIONAL';
+}
+
+/** Expiry for a new request: Live is minutes, Standard is hours (max 48), never past the bill. */
+export function pushBillExpiry(input: {
+  mode: 'LIVE' | 'STANDARD';
+  now: Date;
+  liveTtlSeconds: number;
+  standardTtlHours: number;
+  requestedHours?: number;
+  billValidUntil?: Date | null;
+}): Date {
+  const ms =
+    input.mode === 'LIVE'
+      ? input.liveTtlSeconds * 1000
+      : Math.min(input.requestedHours ?? input.standardTtlHours, 48) * 3600_000;
+  let expires = new Date(input.now.getTime() + ms);
+  if (input.billValidUntil && input.billValidUntil < expires) expires = input.billValidUntil;
+  return expires;
 }

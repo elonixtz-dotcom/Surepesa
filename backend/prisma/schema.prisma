@@ -109,6 +109,7 @@ enum WalletKind {
   SYSTEM_FX // FX position for currency conversion
   CARD // prepaid balance of one virtual card
   ESCROW_HOLDING // dedicated per-deal escrow holding wallet; only the Escrow service may post to it
+  CIRCLE_GOAL // simulated funded Circle goal; only the Circles service may post to it
 }
 
 enum WalletStatus {
@@ -134,6 +135,9 @@ enum TransactionType {
   ESCROW_RELEASE // escrow holding wallet -> seller settlement
   ESCROW_REFUND // escrow holding wallet -> buyer refund
   ADJUSTMENT // manual finance correction (admin, audited)
+  MERCHANT_COLLECTION // external payer (no SurePesa account) -> merchant, via a collection rail
+  CIRCLE_CONTRIBUTION // member wallet -> funded Circle goal wallet
+  CIRCLE_RELEASE // funded Circle goal wallet -> member wallet or merchant, after approvals
 }
 
 enum TransactionStatus {
@@ -212,25 +216,34 @@ model User {
   wallets               Wallet[]
   kycSubmissions        KycSubmission[]
   paymentMethods        PaymentMethod[]
-  initiatedTransactions Transaction[]   @relation("TransactionInitiator")
+  initiatedTransactions Transaction[]                @relation("TransactionInitiator")
   notifications         Notification[]
   refreshTokens         RefreshToken[]
   supportCases          SupportCase[]
   virtualCards          VirtualCard[]
-  pushBillRequests      PushBillSession[]     @relation("PushBillRequester")
-  pushBillPayments      PushBillSession[]     @relation("PushBillPayer")
+  pushBillRequests      PushBillSession[]            @relation("PushBillRequester")
+  pushBillPayments      PushBillSession[]            @relation("PushBillPayer")
   pushBillConfirmations PushBillConfirmation[]
-  circlesOwned          Circle[]              @relation("CircleOwner")
+  circlesOwned          Circle[]                     @relation("CircleOwner")
   circleMemberships     CircleMember[]
-  circleInvitesSent     CircleInvitation[]    @relation("CircleInviter")
-  circleInvitesReceived CircleInvitation[]    @relation("CircleInvitee")
-  escrowBuying          EscrowCase[]          @relation("EscrowBuyer")
-  escrowSelling         EscrowCase[]          @relation("EscrowSeller")
+  circleInvitesSent     CircleInvitation[]           @relation("CircleInviter")
+  circleInvitesReceived CircleInvitation[]           @relation("CircleInvitee")
+  escrowBuying          EscrowCase[]                 @relation("EscrowBuyer")
+  escrowSelling         EscrowCase[]                 @relation("EscrowSeller")
   escrowEvidence        EscrowEvidence[]
-  escrowDisputesOpened  EscrowDispute[]       @relation("EscrowDisputeOpener")
+  escrowDisputesOpened  EscrowDispute[]              @relation("EscrowDisputeOpener")
   fxQuotes              FxQuote[]
-  crossBorderSent       CrossBorderTransfer[] @relation("CrossBorderSender")
-  crossBorderReceived   CrossBorderTransfer[] @relation("CrossBorderRecipient")
+  crossBorderSent       CrossBorderTransfer[]        @relation("CrossBorderSender")
+  crossBorderReceived   CrossBorderTransfer[]        @relation("CrossBorderRecipient")
+  billInquiries         BillInquiry[]
+  savedBills            SavedBill[]
+  billPayments          BillPayment[]
+  circleGoalApprovals   CircleGoalApprover[]
+  circleGoalAcceptances CircleGoalPolicyAcceptance[]
+  circleWithdrawals     CircleWithdrawal[]
+  circleWithdrawalVotes CircleWithdrawalApproval[]
+  merchantMemberships   MerchantMember[]
+  paymentAttempts       PaymentAttempt[]
 
   @@map("users")
 }
@@ -274,11 +287,20 @@ model Business {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  owner           User              @relation(fields: [ownerId], references: [id])
-  wallets         Wallet[]
-  qrCodes         QrCode[]
-  kycSubmissions  KycSubmission[]
-  pushBillSessions PushBillSession[]
+  owner             User               @relation(fields: [ownerId], references: [id])
+  wallets           Wallet[]
+  qrCodes           QrCode[]
+  kycSubmissions    KycSubmission[]
+  pushBillSessions  PushBillSession[]
+  biller            Biller?
+  circleWithdrawals CircleWithdrawal[]
+  members           MerchantMember[]
+  outlets           Outlet[]
+  posDevices        PosDevice[]
+  paymentIntents    PaymentIntent[]
+  paymentLinks      PaymentLink[]
+  apiKeys           MerchantApiKey[]
+  webhookEndpoints  WebhookEndpoint[]
 
   @@index([ownerId])
   @@map("businesses")
@@ -482,11 +504,12 @@ model Wallet {
   createdAt     DateTime     @default(now()) @map("created_at")
   updatedAt     DateTime     @updatedAt @map("updated_at")
 
-  user     User?        @relation(fields: [userId], references: [id])
-  business Business?    @relation(fields: [businessId], references: [id])
-  card     VirtualCard? @relation(fields: [cardId], references: [id])
-  currency Currency     @relation(fields: [currencyCode], references: [code])
+  user       User?        @relation(fields: [userId], references: [id])
+  business   Business?    @relation(fields: [businessId], references: [id])
+  card       VirtualCard? @relation(fields: [cardId], references: [id])
+  currency   Currency     @relation(fields: [currencyCode], references: [code])
   escrowCase EscrowCase?
+  circleGoal CircleGoal?  @relation("CircleGoalWallet")
 
   ledgerEntries        LedgerEntry[]
   outgoingTransactions Transaction[] @relation("SourceWallet")
@@ -557,14 +580,18 @@ model Transaction {
   refundedBy        Transaction[]   @relation("Refund")
   providerEvents    ProviderEvent[]
 
-  ledgerEntries LedgerEntry[]
-  events        TransactionEvent[]
-  supportCases  SupportCase[]
-  approvals     ApprovalRequest[]
-  pushBillSession PushBillSession?
+  ledgerEntries       LedgerEntry[]
+  events              TransactionEvent[]
+  supportCases        SupportCase[]
+  approvals           ApprovalRequest[]
+  pushBillSession     PushBillSession?
   contributionRecords ContributionRecord[]
-  escrowFundingCases EscrowCase[]
-  escrowPayouts EscrowPayout[]
+  escrowFundingCases  EscrowCase[]
+  escrowPayouts       EscrowPayout[]
+  billPayment         BillPayment?
+  circleWithdrawal    CircleWithdrawal?
+  paymentIntent       PaymentIntent?       @relation("IntentPayment")
+  paymentAttempt      PaymentAttempt?      @relation("AttemptPayment")
   crossBorderTransfer CrossBorderTransfer?
 
   // Same client retry => same transaction.
@@ -693,8 +720,8 @@ model QrCode {
   usedAt       DateTime?  @map("used_at") // DYNAMIC: single use
   createdAt    DateTime   @default(now()) @map("created_at")
 
-  business     Business          @relation(fields: [businessId], references: [id])
-  transactions Transaction[]
+  business         Business          @relation(fields: [businessId], references: [id])
+  transactions     Transaction[]
   pushBillSessions PushBillSession[]
 
   @@index([businessId])
@@ -862,6 +889,19 @@ enum PushBillDestinationKind {
   QR_CODE // scanned SurePesa/TANQR merchant QR
   MERCHANT_CODE // manually entered Lipa Namba / merchant code
   AGENT_NUMBER // manually entered agent number
+  CONTROL_NUMBER // verified bill (GePG control number, meter number ...) via BillInquiry
+}
+
+enum PushBillMode {
+  LIVE // at the till: short expiry, shared live session
+  STANDARD // asynchronous: secure inbox, 24 h default, up to 48 h
+}
+
+// V2: the call is a trust aid, not authorisation. REQUIRED is set by risk rules
+// (first-time pair above the threshold); otherwise the payer may skip it.
+enum PushBillCallPolicy {
+  OPTIONAL
+  REQUIRED
 }
 
 enum PushBillRole {
@@ -894,17 +934,20 @@ enum VoiceCallStatus {
 // One PushBill request and its whole lifecycle. The approved amount and destination are
 // pinned by termsHash at approval time; any mutation after payer approval is rejected.
 model PushBillSession {
-  id           String        @id @default(uuid()) @db.Uuid
-  reference    String        @unique // customer-facing id, e.g. PB-7K2M9QX4TB
-  requesterId  String        @map("requester_id") @db.Uuid
-  payerId      String?       @map("payer_id") @db.Uuid // null until PAYER_SELECTED
-  state        PushBillState @default(CREATED)
+  id            String             @id @default(uuid()) @db.Uuid
+  reference     String             @unique // customer-facing id, e.g. PB-7K2M9QX4TB
+  requesterId   String             @map("requester_id") @db.Uuid
+  payerId       String?            @map("payer_id") @db.Uuid // null until PAYER_SELECTED
+  state         PushBillState      @default(CREATED)
+  mode          PushBillMode       @default(LIVE)
+  callPolicy    PushBillCallPolicy @default(REQUIRED) @map("call_policy") // pre-V2 sessions always required the call
+  billInquiryId String?            @map("bill_inquiry_id") @db.Uuid // CONTROL_NUMBER destinations
 
-  destinationKind   PushBillDestinationKind @map("destination_kind")
-  destinationInput  String                  @map("destination_input") // what the requester typed / the scanned token
-  destinationLabel  String?                 @map("destination_label") // verified name shown to BOTH parties
-  businessId        String?                 @map("business_id") @db.Uuid // resolved merchant destination
-  qrCodeId          String?                 @map("qr_code_id") @db.Uuid
+  destinationKind  PushBillDestinationKind @map("destination_kind")
+  destinationInput String                  @map("destination_input") // what the requester typed / the scanned token
+  destinationLabel String?                 @map("destination_label") // verified name shown to BOTH parties
+  businessId       String?                 @map("business_id") @db.Uuid // resolved merchant destination
+  qrCodeId         String?                 @map("qr_code_id") @db.Uuid
 
   amount       BigInt // minor units
   currencyCode String  @default("TZS") @map("currency_code")
@@ -918,14 +961,16 @@ model PushBillSession {
   createdAt            DateTime @default(now()) @map("created_at")
   updatedAt            DateTime @updatedAt @map("updated_at")
 
-  requester         User                   @relation("PushBillRequester", fields: [requesterId], references: [id])
-  payer             User?                  @relation("PushBillPayer", fields: [payerId], references: [id])
-  business          Business?              @relation(fields: [businessId], references: [id])
-  qrCode            QrCode?                @relation(fields: [qrCodeId], references: [id])
-  paymentTransaction Transaction?          @relation(fields: [paymentTransactionId], references: [id])
-  confirmations     PushBillConfirmation[]
-  callAttempts      VoiceCallAttempt[]
-  events            PushBillEvent[]
+  requester          User                   @relation("PushBillRequester", fields: [requesterId], references: [id])
+  payer              User?                  @relation("PushBillPayer", fields: [payerId], references: [id])
+  business           Business?              @relation(fields: [businessId], references: [id])
+  qrCode             QrCode?                @relation(fields: [qrCodeId], references: [id])
+  billInquiry        BillInquiry?           @relation(fields: [billInquiryId], references: [id])
+  billPayment        BillPayment?
+  paymentTransaction Transaction?           @relation(fields: [paymentTransactionId], references: [id])
+  confirmations      PushBillConfirmation[]
+  callAttempts       VoiceCallAttempt[]
+  events             PushBillEvent[]
 
   @@unique([requesterId, idempotencyKey])
   @@index([requesterId, createdAt])
@@ -937,14 +982,14 @@ model PushBillSession {
 // One party's explicit confirmation of the details discussed on the call. The detailsHash
 // proves WHAT was confirmed, so "yes" to the wrong amount is a MISMATCH, not a consent.
 model PushBillConfirmation {
-  id          String                      @id @default(uuid()) @db.Uuid
-  sessionId   String                      @map("session_id") @db.Uuid
-  userId      String                      @map("user_id") @db.Uuid
+  id          String                     @id @default(uuid()) @db.Uuid
+  sessionId   String                     @map("session_id") @db.Uuid
+  userId      String                     @map("user_id") @db.Uuid
   role        PushBillRole
   method      PushBillConfirmationMethod
-  detailsHash String                      @map("details_hash") // hash of the details the party was shown
+  detailsHash String                     @map("details_hash") // hash of the details the party was shown
   result      PushBillConfirmationResult
-  createdAt   DateTime                    @default(now()) @map("created_at")
+  createdAt   DateTime                   @default(now()) @map("created_at")
 
   session PushBillSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   user    User            @relation(fields: [userId], references: [id])
@@ -956,18 +1001,18 @@ model PushBillConfirmation {
 // One bridged-call attempt through the voice provider. Call audio is NEVER stored.
 // An answered call is not consent: authorisation happens afterwards, in app or fresh USSD.
 model VoiceCallAttempt {
-  id             String         @id @default(uuid()) @db.Uuid
-  sessionId      String         @map("session_id") @db.Uuid
+  id             String          @id @default(uuid()) @db.Uuid
+  sessionId      String          @map("session_id") @db.Uuid
   provider       String // voice carrier name; webhook signature-verified
-  providerCallId String?        @map("provider_call_id") // the bridge/conference id
-  requesterLegId String?        @map("requester_leg_id")
-  payerLegId     String?        @map("payer_leg_id")
+  providerCallId String?         @map("provider_call_id") // the bridge/conference id
+  requesterLegId String?         @map("requester_leg_id")
+  payerLegId     String?         @map("payer_leg_id")
   status         VoiceCallStatus @default(REQUESTED)
-  failureCode    String?        @map("failure_code")
-  lastEventId    String?        @map("last_event_id") // last webhook event applied: redeliveries are no-ops
-  requestedAt    DateTime       @default(now()) @map("requested_at")
-  connectedAt    DateTime?      @map("connected_at")
-  endedAt        DateTime?      @map("ended_at")
+  failureCode    String?         @map("failure_code")
+  lastEventId    String?         @map("last_event_id") // last webhook event applied: redeliveries are no-ops
+  requestedAt    DateTime        @default(now()) @map("requested_at")
+  connectedAt    DateTime?       @map("connected_at")
+  endedAt        DateTime?       @map("ended_at")
 
   session PushBillSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
@@ -978,15 +1023,15 @@ model VoiceCallAttempt {
 
 // Append-only state/event history of a PushBill session.
 model PushBillEvent {
-  id         BigInt         @id @default(autoincrement())
-  sessionId  String         @map("session_id") @db.Uuid
-  fromState  PushBillState? @map("from_state")
-  toState    PushBillState  @map("to_state")
-  actorType  ActorType      @default(SYSTEM) @map("actor_type")
-  actorId    String?        @map("actor_id")
-  note       String?
-  data       Json?
-  createdAt  DateTime       @default(now()) @map("created_at")
+  id        BigInt         @id @default(autoincrement())
+  sessionId String         @map("session_id") @db.Uuid
+  fromState PushBillState? @map("from_state")
+  toState   PushBillState  @map("to_state")
+  actorType ActorType      @default(SYSTEM) @map("actor_type")
+  actorId   String?        @map("actor_id")
+  note      String?
+  data      Json?
+  createdAt DateTime       @default(now()) @map("created_at")
 
   session PushBillSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
@@ -1072,12 +1117,12 @@ model Circle {
   createdAt    DateTime     @default(now()) @map("created_at")
   updatedAt    DateTime     @updatedAt @map("updated_at")
 
-  owner        User                @relation("CircleOwner", fields: [ownerId], references: [id])
-  members      CircleMember[]
-  invitations  CircleInvitation[]
-  goals        CircleGoal[]
+  owner         User                 @relation("CircleOwner", fields: [ownerId], references: [id])
+  members       CircleMember[]
+  invitations   CircleInvitation[]
+  goals         CircleGoal[]
   contributions ContributionRecord[]
-  events       CircleEvent[]
+  events        CircleEvent[]
 
   @@index([ownerId, createdAt])
   @@index([status])
@@ -1096,8 +1141,8 @@ model CircleMember {
   joinedAt  DateTime           @default(now()) @map("joined_at")
   leftAt    DateTime?          @map("left_at")
 
-  circle        Circle                @relation(fields: [circleId], references: [id], onDelete: Cascade)
-  user          User                  @relation(fields: [userId], references: [id])
+  circle        Circle               @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  user          User                 @relation(fields: [userId], references: [id])
   contributions ContributionRecord[]
 
   @@unique([circleId, userId])
@@ -1108,20 +1153,20 @@ model CircleMember {
 // An invite to join a Circle, addressed to a SurePesa user (by phone or user id).
 // The token is the accept link; invites expire and can be revoked.
 model CircleInvitation {
-  id            String                 @id @default(uuid()) @db.Uuid
-  circleId      String                 @map("circle_id") @db.Uuid
-  inviterId     String                 @map("inviter_id") @db.Uuid
-  inviteeId     String?                @map("invitee_id") @db.Uuid
-  inviteePhone  String?                @map("invitee_phone") // E.164 snapshot, shown to the invitee
-  token         String                 @unique // opaque accept token
-  status        CircleInvitationStatus @default(PENDING)
-  expiresAt     DateTime               @map("expires_at")
-  respondedAt   DateTime?              @map("responded_at")
-  createdAt     DateTime               @default(now()) @map("created_at")
+  id           String                 @id @default(uuid()) @db.Uuid
+  circleId     String                 @map("circle_id") @db.Uuid
+  inviterId    String                 @map("inviter_id") @db.Uuid
+  inviteeId    String?                @map("invitee_id") @db.Uuid
+  inviteePhone String?                @map("invitee_phone") // E.164 snapshot, shown to the invitee
+  token        String                 @unique // opaque accept token
+  status       CircleInvitationStatus @default(PENDING)
+  expiresAt    DateTime               @map("expires_at")
+  respondedAt  DateTime?              @map("responded_at")
+  createdAt    DateTime               @default(now()) @map("created_at")
 
-  circle   Circle @relation(fields: [circleId], references: [id], onDelete: Cascade)
-  inviter  User   @relation("CircleInviter", fields: [inviterId], references: [id])
-  invitee  User?  @relation("CircleInvitee", fields: [inviteeId], references: [id])
+  circle  Circle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  inviter User   @relation("CircleInviter", fields: [inviterId], references: [id])
+  invitee User?  @relation("CircleInvitee", fields: [inviteeId], references: [id])
 
   @@index([circleId, status])
   @@index([inviteeId, status])
@@ -1131,18 +1176,26 @@ model CircleInvitation {
 // A defined goal inside a Circle, optionally with a contribution plan
 // (expected amount/frequency — a plan, never proof of money held).
 model CircleGoal {
-  id                 String                 @id @default(uuid()) @db.Uuid
-  circleId           String                 @map("circle_id") @db.Uuid
-  title              String
-  targetAmount       BigInt                 @map("target_amount") // minor units
-  dueDate            DateTime?              @map("due_date") @db.Date
-  status             CircleGoalStatus       @default(ACTIVE)
-  expectedPerMember  BigInt?                @map("expected_per_member") // plan: minor units each
-  frequency          ContributionFrequency? // plan cadence
-  createdAt          DateTime               @default(now()) @map("created_at")
+  id                String                 @id @default(uuid()) @db.Uuid
+  circleId          String                 @map("circle_id") @db.Uuid
+  title             String
+  targetAmount      BigInt                 @map("target_amount") // minor units
+  dueDate           DateTime?              @map("due_date") @db.Date
+  status            CircleGoalStatus       @default(ACTIVE)
+  expectedPerMember BigInt?                @map("expected_per_member") // plan: minor units each
+  frequency         ContributionFrequency? // plan cadence
+  funding           CircleGoalFunding      @default(TRACKING_ONLY)
+  releasePolicy     CircleReleasePolicy?   @map("release_policy") // FUNDED goals only
+  policyVersion     Int                    @default(1) @map("policy_version")
+  walletId          String?                @unique @map("wallet_id") @db.Uuid // FUNDED: CIRCLE_GOAL wallet
+  createdAt         DateTime               @default(now()) @map("created_at")
 
-  circle        Circle                @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  circle        Circle                       @relation(fields: [circleId], references: [id], onDelete: Cascade)
   contributions ContributionRecord[]
+  wallet        Wallet?                      @relation("CircleGoalWallet", fields: [walletId], references: [id])
+  approvers     CircleGoalApprover[]
+  acceptances   CircleGoalPolicyAcceptance[]
+  withdrawals   CircleWithdrawal[]
 
   @@index([circleId, status])
   @@map("circle_goals")
@@ -1151,18 +1204,18 @@ model CircleGoal {
 // One recorded contribution. PROVIDER_CONFIRMED requires transactionId pointing at a
 // SUCCESS transaction initiated by that member; otherwise the record stays UNVERIFIED.
 model ContributionRecord {
-  id             String                   @id @default(uuid()) @db.Uuid
-  circleId       String                   @map("circle_id") @db.Uuid
-  goalId         String?                  @map("goal_id") @db.Uuid
-  memberId       String                   @map("member_id") @db.Uuid
-  amount         BigInt // minor units
-  currencyCode   String                   @map("currency_code")
-  source         ContributionSource
-  verification   ContributionVerification
-  transactionId  String?                  @map("transaction_id") @db.Uuid
-  externalRef    String?                  @map("external_ref") // receipt/reference for self-reports
-  note           String?
-  recordedAt     DateTime                 @default(now()) @map("recorded_at")
+  id            String                   @id @default(uuid()) @db.Uuid
+  circleId      String                   @map("circle_id") @db.Uuid
+  goalId        String?                  @map("goal_id") @db.Uuid
+  memberId      String                   @map("member_id") @db.Uuid
+  amount        BigInt // minor units
+  currencyCode  String                   @map("currency_code")
+  source        ContributionSource
+  verification  ContributionVerification
+  transactionId String?                  @map("transaction_id") @db.Uuid
+  externalRef   String?                  @map("external_ref") // receipt/reference for self-reports
+  note          String?
+  recordedAt    DateTime                 @default(now()) @map("recorded_at")
 
   circle      Circle       @relation(fields: [circleId], references: [id], onDelete: Cascade)
   goal        CircleGoal?  @relation(fields: [goalId], references: [id])
@@ -1252,11 +1305,11 @@ enum EscrowPayoutStatus {
 // One protected deal. The exact terms both parties accepted are pinned by termsHash.
 // No automatic release: the release/inspection deadline is explicit in the terms.
 model EscrowCase {
-  id          String       @id @default(uuid()) @db.Uuid
-  reference   String       @unique // customer-facing id, e.g. ESC-7K2M9QX4TB
-  buyerId     String       @map("buyer_id") @db.Uuid
-  sellerId    String       @map("seller_id") @db.Uuid
-  status      EscrowStatus @default(DRAFT)
+  id        String       @id @default(uuid()) @db.Uuid
+  reference String       @unique // customer-facing id, e.g. ESC-7K2M9QX4TB
+  buyerId   String       @map("buyer_id") @db.Uuid
+  sellerId  String       @map("seller_id") @db.Uuid
+  status    EscrowStatus @default(DRAFT)
 
   itemDescription String @map("item_description")
   amount          BigInt // minor units; the held principal
@@ -1264,13 +1317,13 @@ model EscrowCase {
   feeAmount       BigInt @default(0) @map("fee_amount") // disclosed service fee, charged on release
   termsHash       String @map("terms_hash") // sha256 over the exact accepted terms
 
-  fundingDeadline DateTime @map("funding_deadline")
+  fundingDeadline  DateTime  @map("funding_deadline")
   deliveryDeadline DateTime? @map("delivery_deadline")
   inspectionDays   Int       @default(3) @map("inspection_days") // buyer's acceptance window after delivery
 
-  escrowWalletId String?  @unique @map("escrow_wallet_id") @db.Uuid // the dedicated holding wallet
+  escrowWalletId       String? @unique @map("escrow_wallet_id") @db.Uuid // the dedicated holding wallet
   fundingTransactionId String? @unique @map("funding_transaction_id") @db.Uuid
-  idempotencyKey String?  @map("idempotency_key")
+  idempotencyKey       String? @map("idempotency_key")
 
   fundedAt    DateTime? @map("funded_at")
   deliveredAt DateTime? @map("delivered_at")
@@ -1280,14 +1333,14 @@ model EscrowCase {
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
-  buyer        User             @relation("EscrowBuyer", fields: [buyerId], references: [id])
-  seller       User             @relation("EscrowSeller", fields: [sellerId], references: [id])
-  escrowWallet Wallet?          @relation(fields: [escrowWalletId], references: [id])
-  fundingTransaction Transaction? @relation(fields: [fundingTransactionId], references: [id])
-  evidence     EscrowEvidence[]
-  disputes     EscrowDispute[]
-  payouts      EscrowPayout[]
-  events       EscrowEvent[]
+  buyer              User             @relation("EscrowBuyer", fields: [buyerId], references: [id])
+  seller             User             @relation("EscrowSeller", fields: [sellerId], references: [id])
+  escrowWallet       Wallet?          @relation(fields: [escrowWalletId], references: [id])
+  fundingTransaction Transaction?     @relation(fields: [fundingTransactionId], references: [id])
+  evidence           EscrowEvidence[]
+  disputes           EscrowDispute[]
+  payouts            EscrowPayout[]
+  events             EscrowEvent[]
 
   @@unique([buyerId, idempotencyKey])
   @@index([buyerId, createdAt])
@@ -1299,37 +1352,37 @@ model EscrowCase {
 // Delivery/fulfilment evidence. The file itself lives in private object storage;
 // only its key + checksum are stored here.
 model EscrowEvidence {
-  id         String             @id @default(uuid()) @db.Uuid
-  caseId     String             @map("case_id") @db.Uuid
-  submittedBy String            @map("submitted_by") @db.Uuid
-  type       EscrowEvidenceType
-  storageKey String?            @map("storage_key") // private object key, never a public URL
-  checksum   String? // sha256 of the file, when a file was uploaded
-  note       String?
-  createdAt  DateTime           @default(now()) @map("created_at")
+  id          String             @id @default(uuid()) @db.Uuid
+  caseId      String             @map("case_id") @db.Uuid
+  submittedBy String             @map("submitted_by") @db.Uuid
+  type        EscrowEvidenceType
+  storageKey  String?            @map("storage_key") // private object key, never a public URL
+  checksum    String? // sha256 of the file, when a file was uploaded
+  note        String?
+  createdAt   DateTime           @default(now()) @map("created_at")
 
-  case       EscrowCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
-  submittedByUser User @relation(fields: [submittedBy], references: [id])
+  case            EscrowCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  submittedByUser User       @relation(fields: [submittedBy], references: [id])
 
   @@index([caseId, createdAt])
   @@map("escrow_evidence")
 }
 
 model EscrowDispute {
-  id               String               @id @default(uuid()) @db.Uuid
-  caseId           String               @map("case_id") @db.Uuid
-  openedById       String               @map("opened_by_id") @db.Uuid
+  id               String                @id @default(uuid()) @db.Uuid
+  caseId           String                @map("case_id") @db.Uuid
+  openedById       String                @map("opened_by_id") @db.Uuid
   reason           String
-  requestedOutcome EscrowDisputeOutcome @map("requested_outcome")
-  status           EscrowDisputeStatus  @default(OPEN)
+  requestedOutcome EscrowDisputeOutcome  @map("requested_outcome")
+  status           EscrowDisputeStatus   @default(OPEN)
   resolution       EscrowDisputeOutcome?
-  resolvedById     String?              @map("resolved_by_id") @db.Uuid // admin
-  resolutionNote   String?              @map("resolution_note")
-  resolvedAt       DateTime?            @map("resolved_at")
-  createdAt        DateTime             @default(now()) @map("created_at")
+  resolvedById     String?               @map("resolved_by_id") @db.Uuid // admin
+  resolutionNote   String?               @map("resolution_note")
+  resolvedAt       DateTime?             @map("resolved_at")
+  createdAt        DateTime              @default(now()) @map("created_at")
 
-  case      EscrowCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
-  openedBy  User       @relation("EscrowDisputeOpener", fields: [openedById], references: [id])
+  case     EscrowCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  openedBy User       @relation("EscrowDisputeOpener", fields: [openedById], references: [id])
 
   @@index([caseId, status])
   @@index([status, createdAt])
@@ -1339,16 +1392,16 @@ model EscrowDispute {
 // A release/refund payout instruction out of the escrow wallet. Exactly one SUCCESS
 // payout per case; the idempotency key makes retries safe.
 model EscrowPayout {
-  id             String            @id @default(uuid()) @db.Uuid
-  caseId         String            @map("case_id") @db.Uuid
-  kind           EscrowPayoutKind
-  amount         BigInt // minor units credited to the destination
-  feeAmount      BigInt            @default(0) @map("fee_amount")
-  destinationUserId String         @map("destination_user_id") @db.Uuid
-  transactionId  String?           @unique @map("transaction_id") @db.Uuid
-  idempotencyKey String            @map("idempotency_key")
-  status         EscrowPayoutStatus @default(PENDING)
-  createdAt      DateTime          @default(now()) @map("created_at")
+  id                String             @id @default(uuid()) @db.Uuid
+  caseId            String             @map("case_id") @db.Uuid
+  kind              EscrowPayoutKind
+  amount            BigInt // minor units credited to the destination
+  feeAmount         BigInt             @default(0) @map("fee_amount")
+  destinationUserId String             @map("destination_user_id") @db.Uuid
+  transactionId     String?            @unique @map("transaction_id") @db.Uuid
+  idempotencyKey    String             @map("idempotency_key")
+  status            EscrowPayoutStatus @default(PENDING)
+  createdAt         DateTime           @default(now()) @map("created_at")
 
   case        EscrowCase   @relation(fields: [caseId], references: [id], onDelete: Cascade)
   transaction Transaction? @relation(fields: [transactionId], references: [id])
@@ -1360,16 +1413,16 @@ model EscrowPayout {
 
 // Append-only event history of an escrow case.
 model EscrowEvent {
-  id        BigInt       @id @default(autoincrement())
-  caseId    String       @map("case_id") @db.Uuid
+  id         BigInt        @id @default(autoincrement())
+  caseId     String        @map("case_id") @db.Uuid
   fromStatus EscrowStatus? @map("from_status")
-  toStatus  EscrowStatus? @map("to_status")
-  actorType ActorType    @default(SYSTEM) @map("actor_type")
-  actorId   String?      @map("actor_id")
-  action    String
-  note      String?
-  data      Json?
-  createdAt DateTime     @default(now()) @map("created_at")
+  toStatus   EscrowStatus? @map("to_status")
+  actorType  ActorType     @default(SYSTEM) @map("actor_type")
+  actorId    String?       @map("actor_id")
+  action     String
+  note       String?
+  data       Json?
+  createdAt  DateTime      @default(now()) @map("created_at")
 
   case EscrowCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
 
@@ -1394,14 +1447,14 @@ model EscrowCustodyAccount {
 
 // Periodic reconciliation of internal escrow liabilities against custody statements.
 model EscrowReconciliation {
-  id                String   @id @default(uuid()) @db.Uuid
-  custodyAccountId  String   @map("custody_account_id") @db.Uuid
-  statementTotal    BigInt   @map("statement_total") // per the custody statement, minor units
-  internalHeldTotal BigInt   @map("internal_held_total") // SUM of escrow wallet balances
+  id                String    @id @default(uuid()) @db.Uuid
+  custodyAccountId  String    @map("custody_account_id") @db.Uuid
+  statementTotal    BigInt    @map("statement_total") // per the custody statement, minor units
+  internalHeldTotal BigInt    @map("internal_held_total") // SUM of escrow wallet balances
   difference        BigInt // statementTotal - internalHeldTotal; must be 0
-  reviewedById      String?  @map("reviewed_by_id") @db.Uuid
+  reviewedById      String?   @map("reviewed_by_id") @db.Uuid
   reviewedAt        DateTime? @map("reviewed_at")
-  createdAt         DateTime @default(now()) @map("created_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
 
   custodyAccount EscrowCustodyAccount @relation(fields: [custodyAccountId], references: [id])
 
@@ -1482,10 +1535,10 @@ model FxQuote {
   acceptedAt          DateTime?     @map("accepted_at")
   createdAt           DateTime      @default(now()) @map("created_at")
 
-  user      User                   @relation(fields: [userId], references: [id])
-  corridor  PaymentCorridor        @relation(fields: [corridorId], references: [id])
-  exchangeRateRef ExchangeRate     @relation(fields: [exchangeRateId], references: [id])
-  transfer  CrossBorderTransfer?
+  user            User                 @relation(fields: [userId], references: [id])
+  corridor        PaymentCorridor      @relation(fields: [corridorId], references: [id])
+  exchangeRateRef ExchangeRate         @relation(fields: [exchangeRateId], references: [id])
+  transfer        CrossBorderTransfer?
 
   @@index([userId, createdAt])
   @@map("fx_quotes")
@@ -1510,11 +1563,11 @@ model CrossBorderTransfer {
   createdAt        DateTime          @default(now()) @map("created_at")
   updatedAt        DateTime          @updatedAt @map("updated_at")
 
-  sender      User                @relation("CrossBorderSender", fields: [senderId], references: [id])
-  recipient   User?               @relation("CrossBorderRecipient", fields: [recipientId], references: [id])
-  corridor    PaymentCorridor     @relation(fields: [corridorId], references: [id])
-  quote       FxQuote             @relation(fields: [quoteId], references: [id])
-  transaction Transaction?        @relation(fields: [transactionId], references: [id])
+  sender      User                 @relation("CrossBorderSender", fields: [senderId], references: [id])
+  recipient   User?                @relation("CrossBorderRecipient", fields: [recipientId], references: [id])
+  corridor    PaymentCorridor      @relation(fields: [corridorId], references: [id])
+  quote       FxQuote              @relation(fields: [quoteId], references: [id])
+  transaction Transaction?         @relation(fields: [transactionId], references: [id])
   settlements ProviderSettlement[]
 
   @@unique([senderId, idempotencyKey])
@@ -1540,4 +1593,492 @@ model ProviderSettlement {
   @@unique([providerName, reference])
   @@index([transferId])
   @@map("provider_settlements")
+}
+
+// ════════════════════════════ MVP V2.0 (docs/product) ════════════════════════════
+//
+// Three channels on one payment core: Online Gateway, Physical POS and Local Payments.
+// Everything here is sandbox-only: billers, POS and external payers are simulated.
+
+// ──────────────────────────── Bills: automatic inquiry ────────────────────────────
+
+enum BillerCategory {
+  ELECTRICITY
+  GOVERNMENT
+  TV
+  WATER
+  SCHOOL
+  OTHER
+}
+
+enum BillAmountType {
+  FIXED // the biller sets the exact amount
+  VARIABLE // the payer chooses within [minAmount, maxAmount] (e.g. LUKU tokens)
+}
+
+enum BillInquiryStatus {
+  VERIFIED // biller confirmed the reference; fields are read-only from here
+  REJECTED // invalid reference
+  EXPIRED // the bill itself is no longer payable
+}
+
+// A biller is paid through its collection account: a Business with a SurePesa wallet, so bill
+// payments reuse the merchant-payment engine (ledger, fees, receipts, refunds).
+model Biller {
+  id               String         @id @default(uuid()) @db.Uuid
+  code             String         @unique // LUKU, GEPG, DSTV, DAWASA, SCHOOL_DEMO ...
+  name             String
+  category         BillerCategory
+  referenceLabel   String         @map("reference_label") // "Control number", "Meter number"
+  referencePattern String         @map("reference_pattern") // regex the reference must match
+  businessId       String         @unique @map("business_id") @db.Uuid // collection account
+  isActive         Boolean        @default(true) @map("is_active")
+  createdAt        DateTime       @default(now()) @map("created_at")
+
+  business   Business      @relation(fields: [businessId], references: [id])
+  inquiries  BillInquiry[]
+  savedBills SavedBill[]
+  payments   BillPayment[]
+
+  @@map("billers")
+}
+
+// One provider lookup of a bill. The verified fields are what the payer sees and pays; nobody
+// can overwrite them. A stale inquiry is re-run before payment.
+model BillInquiry {
+  id              String            @id @default(uuid()) @db.Uuid
+  billerId        String            @map("biller_id") @db.Uuid
+  userId          String            @map("user_id") @db.Uuid // who looked it up
+  reference       String // control / meter / account number
+  status          BillInquiryStatus
+  beneficiaryName String?           @map("beneficiary_name")
+  description     String?
+  amountType      BillAmountType    @map("amount_type")
+  amount          BigInt? // FIXED: amount due (minor units)
+  minAmount       BigInt?           @map("min_amount")
+  maxAmount       BigInt?           @map("max_amount")
+  currencyCode    String            @default("TZS") @map("currency_code")
+  validUntil      DateTime?         @map("valid_until")
+  providerRef     String?           @map("provider_ref")
+  failureReason   String?           @map("failure_reason")
+  // sha256 of the verified fields; a re-inquiry with a different fingerprint means the bill changed.
+  fingerprint     String?
+  createdAt       DateTime          @default(now()) @map("created_at")
+
+  biller    Biller            @relation(fields: [billerId], references: [id])
+  user      User              @relation(fields: [userId], references: [id])
+  payments  BillPayment[]
+  pushBills PushBillSession[]
+
+  @@index([userId, createdAt])
+  @@index([billerId, reference])
+  @@map("bill_inquiries")
+}
+
+model SavedBill {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  billerId    String   @map("biller_id") @db.Uuid
+  reference   String
+  nickname    String?
+  reminderDay Int?     @map("reminder_day") // 1–28: monthly reminder; null = no reminder
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user   User   @relation(fields: [userId], references: [id])
+  biller Biller @relation(fields: [billerId], references: [id])
+
+  @@unique([userId, billerId, reference])
+  @@map("saved_bills")
+}
+
+// Links a verified inquiry to the payment that settled it.
+model BillPayment {
+  id                String   @id @default(uuid()) @db.Uuid
+  inquiryId         String   @map("inquiry_id") @db.Uuid
+  billerId          String   @map("biller_id") @db.Uuid
+  payerId           String   @map("payer_id") @db.Uuid
+  reference         String
+  amount            BigInt
+  transactionId     String   @unique @map("transaction_id") @db.Uuid
+  pushBillSessionId String?  @unique @map("pushbill_session_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  inquiry     BillInquiry      @relation(fields: [inquiryId], references: [id])
+  biller      Biller           @relation(fields: [billerId], references: [id])
+  payer       User             @relation(fields: [payerId], references: [id])
+  transaction Transaction      @relation(fields: [transactionId], references: [id])
+  pushBill    PushBillSession? @relation(fields: [pushBillSessionId], references: [id])
+
+  @@index([payerId, createdAt])
+  @@map("bill_payments")
+}
+
+// ──────────────────────────── Circles: funded goals ────────────────────────────
+
+enum CircleGoalFunding {
+  TRACKING_ONLY // commitments and self-reports only; no money held
+  FUNDED // simulated: contributions move into a dedicated CIRCLE_GOAL wallet
+}
+
+enum CircleReleasePolicy {
+  INDIVIDUAL_ALLOCATION // a member withdraws up to their own confirmed contributions
+  JOINT_APPROVAL // every designated approver (other than the requester) approves
+  MAJORITY_APPROVAL // a majority of active members approves (requester counts once)
+  DIRECT_PAYMENT // majority approval, and funds may only go to a verified merchant
+}
+
+enum CircleWithdrawalStatus {
+  PENDING_APPROVAL
+  APPROVED // approvals satisfied; the requester still authorises with their PIN
+  REJECTED
+  EXECUTED
+  FAILED
+  CANCELLED
+}
+
+enum CircleWithdrawalDestination {
+  MEMBER_WALLET // the requester's own wallet
+  MERCHANT // a verified merchant (Lipa Namba)
+}
+
+enum CircleApprovalDecision {
+  APPROVE
+  REJECT
+}
+
+model CircleGoalApprover {
+  id     String @id @default(uuid()) @db.Uuid
+  goalId String @map("goal_id") @db.Uuid
+  userId String @map("user_id") @db.Uuid
+
+  goal CircleGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  user User       @relation(fields: [userId], references: [id])
+
+  @@unique([goalId, userId])
+  @@map("circle_goal_approvers")
+}
+
+// A member's acceptance of one version of a funded goal's rules. No contribution is taken
+// before the member accepted the current version.
+model CircleGoalPolicyAcceptance {
+  id            String   @id @default(uuid()) @db.Uuid
+  goalId        String   @map("goal_id") @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  policyVersion Int      @map("policy_version")
+  acceptedAt    DateTime @default(now()) @map("accepted_at")
+
+  goal CircleGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  user User       @relation(fields: [userId], references: [id])
+
+  @@unique([goalId, userId, policyVersion])
+  @@map("circle_goal_policy_acceptances")
+}
+
+model CircleWithdrawal {
+  id                String                      @id @default(uuid()) @db.Uuid
+  goalId            String                      @map("goal_id") @db.Uuid
+  requesterId       String                      @map("requester_id") @db.Uuid
+  amount            BigInt
+  currencyCode      String                      @default("TZS") @map("currency_code")
+  destination       CircleWithdrawalDestination
+  businessId        String?                     @map("business_id") @db.Uuid
+  reason            String?
+  status            CircleWithdrawalStatus      @default(PENDING_APPROVAL)
+  policy            CircleReleasePolicy // snapshot at request time
+  approvalsRequired Int                         @map("approvals_required")
+  transactionId     String?                     @unique @map("transaction_id") @db.Uuid
+  createdAt         DateTime                    @default(now()) @map("created_at")
+  decidedAt         DateTime?                   @map("decided_at")
+  executedAt        DateTime?                   @map("executed_at")
+
+  goal        CircleGoal                 @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  requester   User                       @relation(fields: [requesterId], references: [id])
+  business    Business?                  @relation(fields: [businessId], references: [id])
+  transaction Transaction?               @relation(fields: [transactionId], references: [id])
+  approvals   CircleWithdrawalApproval[]
+
+  @@index([goalId, createdAt])
+  @@map("circle_withdrawals")
+}
+
+model CircleWithdrawalApproval {
+  id           String                 @id @default(uuid()) @db.Uuid
+  withdrawalId String                 @map("withdrawal_id") @db.Uuid
+  approverId   String                 @map("approver_id") @db.Uuid
+  decision     CircleApprovalDecision
+  createdAt    DateTime               @default(now()) @map("created_at")
+
+  withdrawal CircleWithdrawal @relation(fields: [withdrawalId], references: [id], onDelete: Cascade)
+  approver   User             @relation(fields: [approverId], references: [id])
+
+  @@unique([withdrawalId, approverId])
+  @@map("circle_withdrawal_approvals")
+}
+
+// ──────────────────────────── Merchant workspace: team, outlets, POS ────────────────────────────
+
+enum MerchantRole {
+  OWNER
+  FINANCE // transactions, settlements, reports, permitted refunds
+  CASHIER // payment requests and POS/QR acceptance at assigned outlets
+  DEVELOPER // sandbox API keys and webhooks
+}
+
+enum PosDeviceKind {
+  TERMINAL // dedicated POS terminal (simulated)
+  SMARTPHONE // smartphone POS app
+  PRINTED_QR // static sticker at the till
+}
+
+enum PosDeviceStatus {
+  ACTIVE
+  SUSPENDED
+  RETIRED
+}
+
+model MerchantMember {
+  id          String       @id @default(uuid()) @db.Uuid
+  businessId  String       @map("business_id") @db.Uuid
+  userId      String       @map("user_id") @db.Uuid
+  role        MerchantRole
+  outletId    String?      @map("outlet_id") @db.Uuid // cashiers: the outlet they work at
+  isActive    Boolean      @default(true) @map("is_active")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  createdById String?      @map("created_by_id") @db.Uuid
+
+  business Business @relation(fields: [businessId], references: [id])
+  user     User     @relation(fields: [userId], references: [id])
+  outlet   Outlet?  @relation(fields: [outletId], references: [id])
+
+  @@unique([businessId, userId])
+  @@index([userId])
+  @@map("merchant_members")
+}
+
+model Outlet {
+  id         String   @id @default(uuid()) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  name       String
+  region     String?
+  address    String?
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  business Business         @relation(fields: [businessId], references: [id])
+  devices  PosDevice[]
+  members  MerchantMember[]
+  intents  PaymentIntent[]
+
+  @@index([businessId])
+  @@map("outlets")
+}
+
+model PosDevice {
+  id         String          @id @default(uuid()) @db.Uuid
+  businessId String          @map("business_id") @db.Uuid
+  outletId   String          @map("outlet_id") @db.Uuid
+  kind       PosDeviceKind
+  label      String
+  serial     String          @unique // simulated terminal serial / device id
+  status     PosDeviceStatus @default(ACTIVE)
+  lastSeenAt DateTime?       @map("last_seen_at")
+  createdAt  DateTime        @default(now()) @map("created_at")
+
+  business Business        @relation(fields: [businessId], references: [id])
+  outlet   Outlet          @relation(fields: [outletId], references: [id])
+  intents  PaymentIntent[]
+
+  @@index([businessId])
+  @@map("pos_devices")
+}
+
+// ──────────────────────────── Online gateway ────────────────────────────
+
+enum PaymentIntentStatus {
+  CREATED // waiting for the payer
+  PENDING // a payment attempt is in flight; outcome not yet confirmed
+  SUCCEEDED // confirmed by the ledger / provider
+  FAILED
+  EXPIRED
+  CANCELLED
+}
+
+enum PaymentIntentChannel {
+  API // created by the merchant's server with an API key
+  DASHBOARD // created by staff in the business portal
+  PAYMENT_LINK
+  POS // created at a till / terminal
+}
+
+enum PaymentAttemptMethod {
+  WALLET // payer signed in to SurePesa and paid from their wallet
+  MOBILE_MONEY // external payer, no SurePesa account (simulated collection)
+}
+
+enum PaymentAttemptStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+model PaymentIntent {
+  id                String               @id @default(uuid()) @db.Uuid
+  reference         String               @unique // PI-XXXXXXXX
+  businessId        String               @map("business_id") @db.Uuid
+  outletId          String?              @map("outlet_id") @db.Uuid
+  posDeviceId       String?              @map("pos_device_id") @db.Uuid
+  paymentLinkId     String?              @map("payment_link_id") @db.Uuid
+  apiKeyId          String?              @map("api_key_id") @db.Uuid
+  createdByUserId   String?              @map("created_by_user_id") @db.Uuid
+  channel           PaymentIntentChannel
+  amount            BigInt
+  currencyCode      String               @default("TZS") @map("currency_code")
+  description       String?
+  merchantReference String?              @map("merchant_reference") // the merchant's order id
+  status            PaymentIntentStatus  @default(CREATED)
+  checkoutToken     String               @unique @map("checkout_token") // hosted checkout URL token
+  idempotencyKey    String?              @map("idempotency_key")
+  transactionId     String?              @unique @map("transaction_id") @db.Uuid // the successful payment
+  expiresAt         DateTime             @map("expires_at")
+  succeededAt       DateTime?            @map("succeeded_at")
+  metadata          Json?
+  createdAt         DateTime             @default(now()) @map("created_at")
+  updatedAt         DateTime             @updatedAt @map("updated_at")
+
+  business    Business         @relation(fields: [businessId], references: [id])
+  outlet      Outlet?          @relation(fields: [outletId], references: [id])
+  posDevice   PosDevice?       @relation(fields: [posDeviceId], references: [id])
+  paymentLink PaymentLink?     @relation(fields: [paymentLinkId], references: [id])
+  apiKey      MerchantApiKey?  @relation(fields: [apiKeyId], references: [id])
+  transaction Transaction?     @relation("IntentPayment", fields: [transactionId], references: [id])
+  attempts    PaymentAttempt[]
+
+  @@unique([businessId, idempotencyKey])
+  @@index([businessId, createdAt])
+  @@index([status, expiresAt])
+  @@map("payment_intents")
+}
+
+model PaymentAttempt {
+  id            String               @id @default(uuid()) @db.Uuid
+  intentId      String               @map("intent_id") @db.Uuid
+  method        PaymentAttemptMethod
+  payerUserId   String?              @map("payer_user_id") @db.Uuid
+  payerPhone    String?              @map("payer_phone") // masked in responses
+  transactionId String?              @unique @map("transaction_id") @db.Uuid
+  status        PaymentAttemptStatus @default(PENDING)
+  failureCode   String?              @map("failure_code")
+  failureReason String?              @map("failure_reason")
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+
+  intent      PaymentIntent @relation(fields: [intentId], references: [id], onDelete: Cascade)
+  payer       User?         @relation(fields: [payerUserId], references: [id])
+  transaction Transaction?  @relation("AttemptPayment", fields: [transactionId], references: [id])
+
+  @@index([intentId, createdAt])
+  @@map("payment_attempts")
+}
+
+model PaymentLink {
+  id              String    @id @default(uuid()) @db.Uuid
+  businessId      String    @map("business_id") @db.Uuid
+  token           String    @unique
+  title           String
+  amount          BigInt? // null: payer enters the amount
+  currencyCode    String    @default("TZS") @map("currency_code")
+  singleUse       Boolean   @default(false) @map("single_use")
+  isActive        Boolean   @default(true) @map("is_active")
+  expiresAt       DateTime? @map("expires_at")
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  business Business        @relation(fields: [businessId], references: [id])
+  intents  PaymentIntent[]
+
+  @@index([businessId, createdAt])
+  @@map("payment_links")
+}
+
+// Merchant API key. Only a hash of the secret is stored; the full key is shown once.
+model MerchantApiKey {
+  id              String    @id @default(uuid()) @db.Uuid
+  businessId      String    @map("business_id") @db.Uuid
+  name            String
+  prefix          String    @unique // public part, e.g. spk_test_7K2M9QX4
+  secretHash      String    @map("secret_hash") // sha256 of the full key
+  scopes          String[] // payment_intents:write, payment_intents:read, refunds:write ...
+  environment     String    @default("SANDBOX")
+  lastUsedAt      DateTime? @map("last_used_at")
+  revokedAt       DateTime? @map("revoked_at")
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  business Business        @relation(fields: [businessId], references: [id])
+  intents  PaymentIntent[]
+
+  @@index([businessId])
+  @@map("merchant_api_keys")
+}
+
+enum WebhookDeliveryStatus {
+  PENDING
+  SUCCEEDED
+  DEAD // gave up after the last retry
+}
+
+model WebhookEndpoint {
+  id               String   @id @default(uuid()) @db.Uuid
+  businessId       String   @map("business_id") @db.Uuid
+  url              String // HTTPS only
+  // Signing secret, AES-256-GCM encrypted at rest (it must be recoverable to sign deliveries).
+  secretCiphertext String   @map("secret_ciphertext")
+  events           String[] // payment_intent.succeeded, payment_intent.failed ...
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  business   Business          @relation(fields: [businessId], references: [id])
+  deliveries WebhookDelivery[]
+
+  @@index([businessId])
+  @@map("webhook_endpoints")
+}
+
+// Outbox row for one event to one endpoint. Written in the same DB transaction as the state
+// change that caused it; a worker delivers it with backoff.
+model WebhookDelivery {
+  id             String                @id @default(uuid()) @db.Uuid
+  endpointId     String                @map("endpoint_id") @db.Uuid
+  eventId        String                @map("event_id") // stable per event: receivers dedupe on it
+  eventType      String                @map("event_type")
+  payload        Json
+  status         WebhookDeliveryStatus @default(PENDING)
+  attempts       Int                   @default(0)
+  nextAttemptAt  DateTime              @default(now()) @map("next_attempt_at")
+  lastStatusCode Int?                  @map("last_status_code")
+  lastError      String?               @map("last_error")
+  deliveredAt    DateTime?             @map("delivered_at")
+  createdAt      DateTime              @default(now()) @map("created_at")
+
+  endpoint WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@unique([endpointId, eventId])
+  @@index([status, nextAttemptAt])
+  @@map("webhook_deliveries")
+}
+
+// ──────────────────────────── USSD (simulated) ────────────────────────────
+
+model UssdSession {
+  id          String    @id @default(uuid()) @db.Uuid
+  sessionId   String    @unique @map("session_id") // the gateway's session id
+  phoneNumber String    @map("phone_number")
+  userId      String?   @map("user_id") @db.Uuid
+  lastInput   String?   @map("last_input") // never stores PINs
+  endedAt     DateTime? @map("ended_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([phoneNumber, createdAt])
+  @@map("ussd_sessions")
 }

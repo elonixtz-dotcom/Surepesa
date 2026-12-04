@@ -29,7 +29,7 @@ export async function syncRails(limit = 50): Promise<SyncSummary> {
   const due = await prisma.transaction.findMany({
     where: {
       status: 'PROCESSING',
-      type: { in: ['DEPOSIT', 'WITHDRAWAL', 'AIRTIME_PURCHASE'] },
+      type: { in: ['DEPOSIT', 'WITHDRAWAL', 'AIRTIME_PURCHASE', 'MERCHANT_COLLECTION'] },
       escalatedAt: null,
       OR: [
         { nextRailCheckAt: { lte: now } },
@@ -68,18 +68,18 @@ export async function syncRails(limit = 50): Promise<SyncSummary> {
 export async function checkRailNow(
   txn: Transaction & { paymentMethod: { accountNumber: string; provider: string } | null },
 ): Promise<RailOutcome> {
-  const metadata = txn.metadata as { phone?: string; recipientPhone?: string } | null;
-  if (txn.type !== 'AIRTIME_PURCHASE' && !txn.paymentMethod && !metadata?.recipientPhone) throw new Error(`Transaction ${txn.reference} has no payment method`);
+  const metadata = txn.metadata as { phone?: string; recipientPhone?: string; payerPhone?: string } | null;
+  if (txn.type !== 'AIRTIME_PURCHASE' && !txn.paymentMethod && !metadata?.recipientPhone && !metadata?.payerPhone) throw new Error(`Transaction ${txn.reference} has no payment method`);
   const providerName = txn.providerName ?? txn.paymentMethod?.provider;
   if (!providerName) throw new Error(`Transaction ${txn.reference} has no provider`);
   const provider = txn.type === 'AIRTIME_PURCHASE' ? getAirtimeProvider() : getProvider(providerName);
   let result: ProviderResult;
   try {
     result = await provider.queryStatus({
-      kind: txn.type === 'AIRTIME_PURCHASE' ? 'AIRTIME' : txn.type === 'DEPOSIT' ? 'COLLECTION' : 'PAYOUT',
+      kind: txn.type === 'AIRTIME_PURCHASE' ? 'AIRTIME' : txn.type === 'DEPOSIT' || txn.type === 'MERCHANT_COLLECTION' ? 'COLLECTION' : 'PAYOUT',
       reference: txn.reference,
       providerReference: txn.providerReference,
-      accountNumber: txn.paymentMethod?.accountNumber ?? metadata?.phone ?? metadata?.recipientPhone ?? '',
+      accountNumber: txn.paymentMethod?.accountNumber ?? metadata?.phone ?? metadata?.recipientPhone ?? metadata?.payerPhone ?? '',
     });
   } catch (err) {
     result = { status: 'AMBIGUOUS', failureReason: err instanceof Error ? err.message : 'Status query failed' };

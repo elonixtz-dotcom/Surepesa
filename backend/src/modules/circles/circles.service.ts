@@ -372,6 +372,9 @@ export async function recordContribution(
     goal = await prisma.circleGoal.findUnique({ where: { id: input.goalId } });
     if (!goal || goal.circleId !== circleId) throw new AppError('GOAL_NOT_FOUND', 'Goal not found in this Circle', 404);
     if (goal.status !== 'ACTIVE') throw new AppError('GOAL_CLOSED', 'This goal is no longer active', 409);
+    if (goal.funding === 'FUNDED') {
+      throw new AppError('USE_FUNDED_CONTRIBUTION', 'Contribute to this goal from your wallet; self-reports are for tracking-only goals', 409);
+    }
   }
 
   // Verification: a contribution is provider-confirmed ONLY when it points at a real,

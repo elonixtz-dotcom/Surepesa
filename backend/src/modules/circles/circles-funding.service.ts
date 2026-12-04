@@ -1,0 +1,502 @@
+import { CircleGoal, CircleMember, CircleWithdrawal, Prisma, Transaction } from '@prisma/client';
+import { prisma, TX_OPTIONS } from '../../lib/prisma';
+import { AppError, PaymentRejectedError } from '../../lib/errors';
+import { verifyPin } from '../../services/pin.service';
+import { getOrCreateBusinessWallet, getOrCreateUserWallet } from '../../services/wallet.service';
+import { Actor, assertCanSend, openTransaction, run, settle, transferLines } from '../../services/payment.service';
+
+/**
+ * Funded Circle goals (MVP V2.0 §4, PDF §06–§07). SIMULATED custody only.
+ *
+ * A FUNDED goal owns a dedicated CIRCLE_GOAL wallet in the central ledger. Members move money
+ * into it with their PIN after accepting the goal's rules; money leaves it only through a
+ * withdrawal that satisfies the agreed release policy and is then authorised with the
+ * requester's PIN. Nobody — including the creator — can withdraw unilaterally, and no member
+ * ever sees or touches another member's personal wallet.
+ *
+ * Real pooled funds need an NBC arrangement and regulatory approval before production.
+ */
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+export type ReleasePolicy = 'INDIVIDUAL_ALLOCATION' | 'JOINT_APPROVAL' | 'MAJORITY_APPROVAL' | 'DIRECT_PAYMENT';
+
+const goalWalletCode = (goalId: string, currency: string) => `CIRCLE_GOAL_${goalId}_${currency}`;
+
+/** Milestones the dashboard shows (PDF §06): 25 / 50 / 75 / 100 %. */
+export const MILESTONES = [25, 50, 75, 100] as const;
+
+// ─────────────────────── pure rules (unit-tested) ───────────────────────
+
+/**
+ * Approvals needed besides the requester:
+ * - INDIVIDUAL_ALLOCATION: none (the member takes back their own confirmed money).
+ * - JOINT_APPROVAL: every designated approver other than the requester.
+ * - MAJORITY_APPROVAL / DIRECT_PAYMENT: a strict majority of active members, with the
+ *   requester's request counting as one vote.
+ */
+export function approvalsRequired(policy: ReleasePolicy, activeMembers: number, otherDesignatedApprovers: number): number {
+  switch (policy) {
+    case 'INDIVIDUAL_ALLOCATION':
+      return 0;
+    case 'JOINT_APPROVAL':
+      return otherDesignatedApprovers;
+    case 'MAJORITY_APPROVAL':
+    case 'DIRECT_PAYMENT':
+      return Math.max(0, Math.floor(activeMembers / 2) + 1 - 1);
+  }
+}
+
+/** Highest milestone reached by `confirmed` out of `target`. */
+export function milestoneReached(confirmed: bigint, target: bigint): number {
+  if (target <= 0n) return 0;
+  const pct = Number((confirmed * 100n) / target);
+  return [...MILESTONES].reverse().find((m) => pct >= m) ?? 0;
+}
+
+/** Plan periods elapsed since `start` (the current one included). */
+export function periodsElapsed(frequency: 'ONCE' | 'WEEKLY' | 'MONTHLY' | null, start: Date, now: Date): number {
+  if (!frequency || frequency === 'ONCE') return 1;
+  if (frequency === 'WEEKLY') return Math.floor((now.getTime() - start.getTime()) / (7 * 86_400_000)) + 1;
+  return (now.getUTCFullYear() - start.getUTCFullYear()) * 12 + (now.getUTCMonth() - start.getUTCMonth()) + 1;
+}
+
+// ─────────────────────── helpers ───────────────────────
+
+async function event(db: Db, circleId: string, action: string, actorId: string | null, data?: Prisma.InputJsonValue) {
+  await db.circleEvent.create({ data: { circleId, action, actorType: actorId ? 'USER' : 'SYSTEM', actorId, data } });
+}
+
+async function activeMember(circleId: string, userId: string): Promise<CircleMember> {
+  const m = await prisma.circleMember.findUnique({ where: { circleId_userId: { circleId, userId } } });
+  if (!m || m.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
+  return m;
+}
+
+async function loadFundedGoal(goalId: string) {
+  const goal = await prisma.circleGoal.findUnique({ where: { id: goalId }, include: { circle: true, wallet: true } });
+  if (!goal) throw new AppError('GOAL_NOT_FOUND', 'Goal not found', 404);
+  if (goal.funding !== 'FUNDED' || !goal.wallet || !goal.releasePolicy) {
+    throw new AppError('GOAL_NOT_FUNDED', 'This goal only tracks commitments; it does not hold money', 409);
+  }
+  return goal as typeof goal & { wallet: NonNullable<typeof goal.wallet>; releasePolicy: ReleasePolicy };
+}
+
+async function hasAcceptedCurrentPolicy(goal: CircleGoal, userId: string): Promise<boolean> {
+  const a = await prisma.circleGoalPolicyAcceptance.findUnique({
+    where: { goalId_userId_policyVersion: { goalId: goal.id, userId, policyVersion: goal.policyVersion } },
+  });
+  return Boolean(a);
+}
+
+/** Money in the goal wallet not already promised to a pending or approved withdrawal. */
+async function unreservedBalance(goalId: string, walletBalance: bigint, excludeId?: string): Promise<bigint> {
+  const reserved = await prisma.circleWithdrawal.aggregate({
+    where: { goalId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] }, ...(excludeId ? { id: { not: excludeId } } : {}) },
+    _sum: { amount: true },
+  });
+  return walletBalance - (reserved._sum.amount ?? 0n);
+}
+
+/** A member's own confirmed money in the goal, net of what they already took out. */
+export async function memberAllocation(goalId: string, memberId: string, userId: string): Promise<bigint> {
+  const [paidIn, takenOut] = await Promise.all([
+    prisma.contributionRecord.aggregate({ where: { goalId, memberId, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true } }),
+    prisma.circleWithdrawal.aggregate({
+      where: { goalId, requesterId: userId, status: { in: ['PENDING_APPROVAL', 'APPROVED', 'EXECUTED'] } },
+      _sum: { amount: true },
+    }),
+  ]);
+  return (paidIn._sum.amount ?? 0n) - (takenOut._sum.amount ?? 0n);
+}
+
+// ─────────────────────── goal setup ───────────────────────
+
+export interface CreateFundedGoalInput {
+  title: string;
+  targetAmount: bigint;
+  dueDate?: Date;
+  expectedPerMember?: bigint;
+  frequency?: 'ONCE' | 'WEEKLY' | 'MONTHLY';
+  releasePolicy: ReleasePolicy;
+  /** JOINT_APPROVAL: the members who must approve releases. */
+  approverUserIds?: string[];
+}
+
+export async function createFundedGoal(userId: string, circleId: string, input: CreateFundedGoalInput): Promise<CircleGoal> {
+  const circle = await prisma.circle.findUnique({ where: { id: circleId } });
+  if (!circle) throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
+  if (circle.status !== 'ACTIVE') throw new AppError('CIRCLE_ARCHIVED', 'This Circle is archived and read-only', 409);
+  const member = await activeMember(circleId, userId);
+  if (member.role === 'MEMBER') throw new AppError('CIRCLE_FORBIDDEN', 'Only the Circle owner or an admin can create goals', 403);
+  if (input.targetAmount <= 0n) throw new AppError('INVALID_AMOUNT', 'The goal target must be greater than zero', 400);
+
+  const approverIds = [...new Set(input.approverUserIds ?? [])];
+  if (input.releasePolicy === 'JOINT_APPROVAL') {
+    if (approverIds.length < 2) {
+      throw new AppError('APPROVERS_REQUIRED', 'Joint approval needs at least two designated approvers', 400);
+    }
+    const valid = await prisma.circleMember.count({ where: { circleId, userId: { in: approverIds }, status: 'ACTIVE' } });
+    if (valid !== approverIds.length) throw new AppError('APPROVER_NOT_MEMBER', 'Every approver must be an active member', 400);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const goal = await tx.circleGoal.create({
+      data: {
+        circleId,
+        title: input.title,
+        targetAmount: input.targetAmount,
+        dueDate: input.dueDate,
+        expectedPerMember: input.expectedPerMember,
+        frequency: input.frequency,
+        funding: 'FUNDED',
+        releasePolicy: input.releasePolicy,
+      },
+    });
+    const wallet = await tx.wallet.create({
+      data: { kind: 'CIRCLE_GOAL', systemCode: goalWalletCode(goal.id, circle.currencyCode), currencyCode: circle.currencyCode },
+    });
+    if (input.releasePolicy === 'JOINT_APPROVAL') {
+      await tx.circleGoalApprover.createMany({ data: approverIds.map((id) => ({ goalId: goal.id, userId: id })) });
+    }
+    // Creating the goal is the creator's acceptance of its rules; everyone else accepts explicitly.
+    await tx.circleGoalPolicyAcceptance.create({ data: { goalId: goal.id, userId, policyVersion: 1 } });
+    await event(tx, circleId, 'FUNDED_GOAL_CREATED', userId, { goalId: goal.id, releasePolicy: input.releasePolicy });
+    return tx.circleGoal.update({ where: { id: goal.id }, data: { walletId: wallet.id } });
+  }, TX_OPTIONS);
+}
+
+/** A member accepts the goal's current rules; required before contributing or withdrawing. */
+export async function acceptGoalPolicy(userId: string, goalId: string): Promise<void> {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  await prisma.circleGoalPolicyAcceptance.upsert({
+    where: { goalId_userId_policyVersion: { goalId, userId, policyVersion: goal.policyVersion } },
+    update: {},
+    create: { goalId, userId, policyVersion: goal.policyVersion },
+  });
+  await event(prisma, goal.circleId, 'GOAL_POLICY_ACCEPTED', userId, { goalId, policyVersion: goal.policyVersion });
+}
+
+// ─────────────────────── contributions ───────────────────────
+
+/**
+ * Moves money from the member's wallet into the goal wallet (CIRCLE_CONTRIBUTION). Progress
+ * counts only this confirmed money; commitments and self-reports are never mixed in.
+ */
+export async function contributeToGoal(
+  userId: string,
+  goalId: string,
+  amount: bigint,
+  pin: string,
+  idempotencyKey: string,
+): Promise<Transaction> {
+  if (amount <= 0n) throw new AppError('INVALID_AMOUNT', 'Enter an amount greater than zero', 400);
+  const goal = await loadFundedGoal(goalId);
+  if (goal.status !== 'ACTIVE') throw new AppError('GOAL_CLOSED', 'This goal is no longer taking contributions', 409);
+  const member = await activeMember(goal.circleId, userId);
+  if (!(await hasAcceptedCurrentPolicy(goal, userId))) {
+    throw new AppError('GOAL_POLICY_NOT_ACCEPTED', "Accept the goal's withdrawal rules before contributing", 409);
+  }
+  await verifyPin(userId, pin);
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+  assertCanSend(user);
+
+  const source = await getOrCreateUserWallet(prisma, userId, goal.wallet.currencyCode);
+  const actor: Actor = { type: 'USER', id: userId };
+  const opened = await openTransaction(
+    {
+      type: 'CIRCLE_CONTRIBUTION',
+      initiatorUserId: userId,
+      idempotencyKey: `circle-contribution:${goal.id}:${idempotencyKey}`,
+      sourceWalletId: source.id,
+      destinationWalletId: goal.wallet.id,
+      amount,
+      currencyCode: goal.wallet.currencyCode,
+      fee: 0n,
+      description: `${goal.circle.name}: ${goal.title}`,
+      metadata: { circleId: goal.circleId, goalId: goal.id },
+    },
+    actor,
+  );
+
+  const txn = await run(opened, (t) => settle(t, async () => transferLines(source.id, goal.wallet.id, t.amount, 0n, goal.wallet.id), actor));
+  if (txn.status !== 'SUCCESS' || opened.replayed) return txn;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.contributionRecord.create({
+      data: {
+        circleId: goal.circleId,
+        goalId: goal.id,
+        memberId: member.id,
+        amount,
+        currencyCode: goal.wallet.currencyCode,
+        source: 'PAYMENT_TRANSACTION',
+        verification: 'PROVIDER_CONFIRMED',
+        transactionId: txn.id,
+      },
+    });
+    const total = await tx.contributionRecord.aggregate({
+      where: { goalId: goal.id, verification: 'PROVIDER_CONFIRMED' },
+      _sum: { amount: true },
+    });
+    const after = total._sum.amount ?? 0n;
+    const before = milestoneReached(after - amount, goal.targetAmount);
+    const now = milestoneReached(after, goal.targetAmount);
+    await event(tx, goal.circleId, 'CONTRIBUTION_CONFIRMED', userId, { goalId: goal.id, transactionId: txn.id });
+    if (now > before) await event(tx, goal.circleId, 'MILESTONE_REACHED', null, { goalId: goal.id, milestone: now });
+    if (now === 100) await tx.circleGoal.update({ where: { id: goal.id }, data: { status: 'ACHIEVED' } });
+  }, TX_OPTIONS);
+  return txn;
+}
+
+// ─────────────────────── withdrawals ───────────────────────
+
+export interface RequestWithdrawalInput {
+  amount: bigint;
+  destination: 'MEMBER_WALLET' | 'MERCHANT';
+  merchantCode?: string;
+  reason?: string;
+}
+
+export async function requestWithdrawal(userId: string, goalId: string, input: RequestWithdrawalInput): Promise<CircleWithdrawal> {
+  if (input.amount <= 0n) throw new AppError('INVALID_AMOUNT', 'Enter an amount greater than zero', 400);
+  const goal = await loadFundedGoal(goalId);
+  const member = await activeMember(goal.circleId, userId);
+  if (!(await hasAcceptedCurrentPolicy(goal, userId))) {
+    throw new AppError('GOAL_POLICY_NOT_ACCEPTED', "Accept the goal's withdrawal rules first", 409);
+  }
+  const policy = goal.releasePolicy;
+
+  if (policy === 'DIRECT_PAYMENT' && input.destination !== 'MERCHANT') {
+    throw new AppError('DIRECT_PAYMENT_ONLY', 'This goal only pays merchants directly', 400);
+  }
+  if (policy === 'INDIVIDUAL_ALLOCATION' && input.destination !== 'MEMBER_WALLET') {
+    throw new AppError('OWN_WALLET_ONLY', 'Withdraw your allocation to your own wallet', 400);
+  }
+
+  let businessId: string | undefined;
+  if (input.destination === 'MERCHANT') {
+    const business = input.merchantCode
+      ? await prisma.business.findUnique({ where: { merchantCode: input.merchantCode.toUpperCase() } })
+      : null;
+    if (!business || !business.isActive) throw new AppError('DESTINATION_NOT_FOUND', 'No active merchant uses this Lipa Namba', 404);
+    businessId = business.id;
+  }
+
+  if ((await unreservedBalance(goal.id, goal.wallet.balance)) < input.amount) {
+    throw new AppError('GOAL_FUNDS_INSUFFICIENT', 'The goal does not have enough unreserved funds', 422);
+  }
+  if (policy === 'INDIVIDUAL_ALLOCATION' && (await memberAllocation(goal.id, member.id, userId)) < input.amount) {
+    throw new AppError('ALLOCATION_EXCEEDED', 'You can only withdraw your own confirmed contributions', 422);
+  }
+
+  const [activeMembers, otherApprovers] = await Promise.all([
+    prisma.circleMember.count({ where: { circleId: goal.circleId, status: 'ACTIVE' } }),
+    prisma.circleGoalApprover.count({ where: { goalId: goal.id, userId: { not: userId } } }),
+  ]);
+  const required = approvalsRequired(policy, activeMembers, otherApprovers);
+  if (policy === 'JOINT_APPROVAL' && required === 0) {
+    throw new AppError('NO_APPROVER', 'No other designated approver can approve this request', 409);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const w = await tx.circleWithdrawal.create({
+      data: {
+        goalId: goal.id,
+        requesterId: userId,
+        amount: input.amount,
+        currencyCode: goal.wallet.currencyCode,
+        destination: input.destination,
+        businessId,
+        reason: input.reason,
+        policy,
+        approvalsRequired: required,
+        status: required === 0 ? 'APPROVED' : 'PENDING_APPROVAL',
+        decidedAt: required === 0 ? new Date() : null,
+      },
+    });
+    await event(tx, goal.circleId, 'WITHDRAWAL_REQUESTED', userId, { goalId: goal.id, withdrawalId: w.id, approvalsRequired: required });
+    if (required > 0) {
+      const voters =
+        policy === 'JOINT_APPROVAL'
+          ? await tx.circleGoalApprover.findMany({ where: { goalId: goal.id, userId: { not: userId } }, select: { userId: true } })
+          : await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE', userId: { not: userId } }, select: { userId: true } });
+      await tx.notification.createMany({
+        data: voters.map((v) => ({
+          userId: v.userId,
+          channel: 'IN_APP' as const,
+          title: `${goal.circle.name}: approval needed`,
+          body: `A member asked to release funds from "${goal.title}". Open SurePesa to approve or reject.`,
+          data: { circleId: goal.circleId, goalId: goal.id, withdrawalId: w.id },
+        })),
+      });
+    }
+    return w;
+  }, TX_OPTIONS);
+}
+
+/** An eligible member approves or rejects a pending withdrawal. One vote each; never your own. */
+export async function decideWithdrawal(userId: string, withdrawalId: string, decision: 'APPROVE' | 'REJECT'): Promise<CircleWithdrawal> {
+  const w = await prisma.circleWithdrawal.findUnique({ where: { id: withdrawalId }, include: { goal: true } });
+  if (!w) throw new AppError('WITHDRAWAL_NOT_FOUND', 'Withdrawal request not found', 404);
+  await activeMember(w.goal.circleId, userId);
+  if (w.requesterId === userId) throw new AppError('SELF_APPROVAL', 'You cannot approve your own request', 403);
+  if (w.status !== 'PENDING_APPROVAL') throw new AppError('WITHDRAWAL_NOT_PENDING', 'This request is no longer awaiting approval', 409);
+
+  if (w.policy === 'JOINT_APPROVAL') {
+    const designated = await prisma.circleGoalApprover.findUnique({ where: { goalId_userId: { goalId: w.goalId, userId } } });
+    if (!designated) throw new AppError('NOT_AN_APPROVER', 'Only designated approvers can decide this request', 403);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    try {
+      await tx.circleWithdrawalApproval.create({ data: { withdrawalId, approverId: userId, decision } });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new AppError('ALREADY_VOTED', 'You already decided this request', 409);
+      }
+      throw err;
+    }
+    const votes = await tx.circleWithdrawalApproval.groupBy({ by: ['decision'], where: { withdrawalId }, _count: true });
+    const approvals = votes.find((v) => v.decision === 'APPROVE')?._count ?? 0;
+    const rejections = votes.find((v) => v.decision === 'REJECT')?._count ?? 0;
+
+    const eligible =
+      w.policy === 'JOINT_APPROVAL'
+        ? await tx.circleGoalApprover.count({ where: { goalId: w.goalId, userId: { not: w.requesterId } } })
+        : await tx.circleMember.count({ where: { circleId: w.goal.circleId, status: 'ACTIVE', userId: { not: w.requesterId } } });
+
+    let status: CircleWithdrawal['status'] = 'PENDING_APPROVAL';
+    if (approvals >= w.approvalsRequired) status = 'APPROVED';
+    else if (w.policy === 'JOINT_APPROVAL' ? rejections > 0 : eligible - rejections < w.approvalsRequired) status = 'REJECTED';
+
+    // Guarded update: two racing votes cannot both flip the status.
+    const { count } = await tx.circleWithdrawal.updateMany({
+      where: { id: withdrawalId, status: 'PENDING_APPROVAL' },
+      data: { status, decidedAt: status === 'PENDING_APPROVAL' ? null : new Date() },
+    });
+    if (count !== 1) throw new AppError('WITHDRAWAL_NOT_PENDING', 'This request changed; refresh and try again', 409);
+    await event(tx, w.goal.circleId, `WITHDRAWAL_${decision === 'APPROVE' ? 'APPROVED_BY' : 'REJECTED_BY'}`, userId, { withdrawalId });
+    if (status !== 'PENDING_APPROVAL') {
+      await event(tx, w.goal.circleId, `WITHDRAWAL_${status}`, null, { withdrawalId });
+      await tx.notification.create({
+        data: {
+          userId: w.requesterId,
+          channel: 'IN_APP',
+          title: status === 'APPROVED' ? 'Withdrawal approved' : 'Withdrawal rejected',
+          body:
+            status === 'APPROVED'
+              ? `Your request from "${w.goal.title}" was approved. Authorise it with your PIN to release the funds.`
+              : `Your request from "${w.goal.title}" was not approved.`,
+          data: { withdrawalId },
+        },
+      });
+    }
+    return tx.circleWithdrawal.findUniqueOrThrow({ where: { id: withdrawalId } });
+  }, TX_OPTIONS);
+}
+
+/**
+ * Releases an APPROVED withdrawal. Approval never bypasses payment authorisation: the
+ * requester still enters their PIN. The idempotency key is fixed per withdrawal, so a
+ * double tap or retry can never release twice.
+ */
+export async function executeWithdrawal(userId: string, withdrawalId: string, pin: string): Promise<CircleWithdrawal> {
+  const w = await prisma.circleWithdrawal.findUnique({ where: { id: withdrawalId } });
+  if (!w || w.requesterId !== userId) throw new AppError('WITHDRAWAL_NOT_FOUND', 'Withdrawal request not found', 404);
+  if (w.status === 'EXECUTED') return w;
+  if (w.status !== 'APPROVED') throw new AppError('WITHDRAWAL_NOT_APPROVED', 'This request has not been approved', 409);
+  await verifyPin(userId, pin);
+
+  const goal = await loadFundedGoal(w.goalId);
+  await activeMember(goal.circleId, userId);
+  const destination =
+    w.destination === 'MERCHANT'
+      ? await getOrCreateBusinessWallet(prisma, w.businessId!, w.currencyCode)
+      : await getOrCreateUserWallet(prisma, userId, w.currencyCode);
+  const actor: Actor = { type: 'USER', id: userId };
+
+  const opened = await openTransaction(
+    {
+      type: 'CIRCLE_RELEASE',
+      initiatorUserId: userId,
+      idempotencyKey: `circle-release:${w.id}`,
+      sourceWalletId: goal.wallet.id,
+      destinationWalletId: destination.id,
+      amount: w.amount,
+      currencyCode: w.currencyCode,
+      fee: 0n,
+      description: `${goal.circle.name}: release from ${goal.title}`,
+      metadata: { circleId: goal.circleId, goalId: goal.id, withdrawalId: w.id },
+    },
+    actor,
+  );
+  const txn = await run(opened, (t) => settle(t, async () => transferLines(goal.wallet.id, destination.id, t.amount, 0n, destination.id), actor));
+  if (txn.status !== 'SUCCESS') {
+    throw new PaymentRejectedError(txn.failureCode ?? 'RELEASE_FAILED', txn.failureReason ?? 'The release could not be completed');
+  }
+  return prisma.$transaction(async (tx) => {
+    const done = await tx.circleWithdrawal.update({
+      where: { id: w.id },
+      data: { status: 'EXECUTED', transactionId: txn.id, executedAt: new Date() },
+    });
+    await event(tx, goal.circleId, 'WITHDRAWAL_EXECUTED', userId, { withdrawalId: w.id, transactionId: txn.id });
+    return done;
+  }, TX_OPTIONS);
+}
+
+export async function cancelWithdrawal(userId: string, withdrawalId: string): Promise<CircleWithdrawal> {
+  const w = await prisma.circleWithdrawal.findUnique({ where: { id: withdrawalId }, include: { goal: true } });
+  if (!w || w.requesterId !== userId) throw new AppError('WITHDRAWAL_NOT_FOUND', 'Withdrawal request not found', 404);
+  const { count } = await prisma.circleWithdrawal.updateMany({
+    where: { id: withdrawalId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } },
+    data: { status: 'CANCELLED', decidedAt: new Date() },
+  });
+  if (count !== 1) throw new AppError('WITHDRAWAL_NOT_CANCELLABLE', 'This request can no longer be cancelled', 409);
+  await event(prisma, w.goal.circleId, 'WITHDRAWAL_CANCELLED', userId, { withdrawalId });
+  return prisma.circleWithdrawal.findUniqueOrThrow({ where: { id: withdrawalId } });
+}
+
+// ─────────────────────── dashboard ───────────────────────
+
+/** Goal dashboard: confirmed balance, milestones, paid / due / missed per member, withdrawals. */
+export async function getGoalFunding(userId: string, goalId: string) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  const [members, contributions, withdrawals, approvers, accepted] = await Promise.all([
+    prisma.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, include: { user: { include: { profile: true } } } }),
+    prisma.contributionRecord.groupBy({ by: ['memberId'], where: { goalId, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true } }),
+    prisma.circleWithdrawal.findMany({ where: { goalId }, orderBy: { createdAt: 'desc' }, include: { approvals: true } }),
+    prisma.circleGoalApprover.findMany({ where: { goalId }, select: { userId: true } }),
+    prisma.circleGoalPolicyAcceptance.findMany({ where: { goalId, policyVersion: goal.policyVersion }, select: { userId: true } }),
+  ]);
+  const paidBy = new Map(contributions.map((c) => [c.memberId, c._sum.amount ?? 0n]));
+  const confirmed = [...paidBy.values()].reduce((a, b) => a + b, 0n);
+  const now = new Date();
+  const periods = periodsElapsed(goal.frequency, goal.createdAt, now);
+  const acceptedSet = new Set(accepted.map((a) => a.userId));
+
+  return {
+    goal,
+    balance: goal.wallet.balance,
+    confirmedContributions: confirmed,
+    remaining: goal.targetAmount > confirmed ? goal.targetAmount - confirmed : 0n,
+    milestone: milestoneReached(confirmed, goal.targetAmount),
+    approverUserIds: approvers.map((a) => a.userId),
+    members: members.map((m) => {
+      const paid = paidBy.get(m.id) ?? 0n;
+      const expectedToDate = goal.expectedPerMember ? goal.expectedPerMember * BigInt(periods) : null;
+      const expectedBeforeThisPeriod = goal.expectedPerMember ? goal.expectedPerMember * BigInt(Math.max(0, periods - 1)) : null;
+      return {
+        userId: m.userId,
+        name: m.user.profile ? `${m.user.profile.firstName} ${m.user.profile.lastName}`.trim() : null,
+        acceptedPolicy: acceptedSet.has(m.userId),
+        paid,
+        due: expectedToDate != null && expectedToDate > paid ? expectedToDate - paid : 0n,
+        missed: expectedBeforeThisPeriod != null && expectedBeforeThisPeriod > paid ? expectedBeforeThisPeriod - paid : 0n,
+      };
+    }),
+    withdrawals,
+  };
+}

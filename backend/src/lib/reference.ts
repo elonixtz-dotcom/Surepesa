@@ -32,3 +32,18 @@ export const newEscrowReference = () => `ESC-${randomCode(8)}`;
 
 /** Customer-facing cross-border transfer id, e.g. XBT-7K2M9QX4. */
 export const newCrossBorderReference = () => `XBT-${randomCode(8)}`;
+
+/** Customer-facing payment intent id, e.g. PI-7K2M9QX4. */
+export const newPaymentIntentReference = () => `PI-${randomCode(10)}`;
+
+/** Opaque hosted-checkout / payment-link token (32^24 ≈ 1.3e36). */
+export const newCheckoutToken = () => randomCode(24);
+
+/** Public part of a merchant API key. */
+export const newApiKeyPrefix = () => `spk_test_${randomCode(10)}`;
+
+/** Secret part of a merchant API key (shown once). */
+export const newApiKeySecret = () => randomCode(32);
+
+/** Simulated POS terminal serial. */
+export const newPosSerial = () => `POS-${randomCode(8)}`;

@@ -44,7 +44,8 @@ export async function merchantOverview(userId: string, businessId?: string) {
   const now = Date.now();
   const since30 = new Date(now - 30 * DAY_MS);
   const since60 = new Date(now - 60 * DAY_MS);
-  const payments = { destinationWalletId: wallet.id, type: 'MERCHANT_PAYMENT' as const };
+  // Wallet payments and V2 external-payer collections (hosted checkout) both count as sales.
+  const payments = { destinationWalletId: wallet.id, type: { in: ['MERCHANT_PAYMENT', 'MERCHANT_COLLECTION'] as ('MERCHANT_PAYMENT' | 'MERCHANT_COLLECTION')[] } };
 
   const [last30, prev30, failed30, customers, daily, recent, openRequests] = await Promise.all([
     prisma.transaction.aggregate({ where: { ...payments, status: { in: [...SUCCEEDED] }, createdAt: { gte: since30 } }, _sum: { amount: true }, _count: { _all: true } }),
@@ -55,7 +56,7 @@ export async function merchantOverview(userId: string, businessId?: string) {
       SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'Africa/Dar_es_Salaam'), 'YYYY-MM-DD') AS day,
              COALESCE(SUM(amount), 0)::bigint AS volume, count(*)::int AS count
       FROM transactions
-      WHERE destination_wallet_id = ${wallet.id}::uuid AND type = 'MERCHANT_PAYMENT'
+      WHERE destination_wallet_id = ${wallet.id}::uuid AND type IN ('MERCHANT_PAYMENT', 'MERCHANT_COLLECTION')
         AND status IN ('SUCCESS', 'REVERSED') AND created_at >= now() - interval '14 days'
       GROUP BY 1 ORDER BY 1`,
     prisma.transaction.findMany({
