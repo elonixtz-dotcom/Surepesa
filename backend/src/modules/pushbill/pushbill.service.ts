@@ -5,12 +5,17 @@ import { newPushBillReference } from '../../lib/reference';
 import { verifyPin } from '../../services/pin.service';
 import { payMerchant } from '../../services/payment.service';
 import { getVoiceCarrier, simulatedVoiceCarrier } from '../../providers';
+import { env } from '../../config/env';
+import { assertBillStillValid, loadInquiry, payBill, resolveBillAmount } from '../bills/bills.service';
 import { VoiceCallEvent, VoiceCarrier } from '../../providers/voice-carrier';
 import {
   assertTermsUnchanged,
   assertTransition,
   computeTermsHash,
   PUSH_BILL_EXPIRABLE_STATES,
+  PUSH_BILL_OPEN_STATES,
+  callPolicyFor,
+  pushBillExpiry,
   PushBillActor,
   PushBillTerms,
 } from './pushbill.state-machine';
@@ -24,17 +29,25 @@ import {
  * confirmations, and the payer's PIN. Money-in-flight states never expire silently and an
  * unknown provider outcome is reconciled, not retried.
  */
-export const PUSH_BILL_SESSION_TTL_MS = 30 * 60_000;
-
 export interface CreatePushBillInput {
   requesterId: string;
-  destinationKind: 'QR_CODE' | 'MERCHANT_CODE' | 'AGENT_NUMBER';
-  /** Scanned QR token, or the manually entered Lipa Namba / merchant code / agent number. */
+  destinationKind: 'QR_CODE' | 'MERCHANT_CODE' | 'AGENT_NUMBER' | 'CONTROL_NUMBER';
+  /**
+   * Scanned QR token, the manually entered Lipa Namba / merchant code / agent number, or —
+   * for CONTROL_NUMBER — the id of a VERIFIED bill inquiry the requester ran first.
+   */
   destination: string;
-  payerPhone: string; // E.164 +255...
-  amount: bigint; // minor units
+  /** Payer by phone (E.164 +255...) or by user id (must share an active Circle). */
+  payerPhone?: string;
+  payerUserId?: string;
+  /** Minor units. For a fixed-amount bill it may be omitted: the biller's amount is used. */
+  amount?: bigint;
   note?: string;
   idempotencyKey: string;
+  /** V2: LIVE (at the till, minutes) or STANDARD (inbox, hours). Default LIVE. */
+  mode?: 'LIVE' | 'STANDARD';
+  /** STANDARD only: requested validity in hours (max 48). */
+  validityHours?: number;
 }
 
 interface ResolvedDestination {
@@ -55,7 +68,7 @@ function termsOf(session: PushBillSession): PushBillTerms {
 }
 
 async function resolveDestination(
-  kind: CreatePushBillInput['destinationKind'],
+  kind: Exclude<CreatePushBillInput['destinationKind'], 'CONTROL_NUMBER'>,
   input: string,
 ): Promise<ResolvedDestination> {
   if (kind === 'QR_CODE') {
@@ -124,6 +137,45 @@ async function expireIfNeeded(session: PushBillSession): Promise<PushBillSession
   return session;
 }
 
+/** Payer by phone, or by user id when both are active members of a shared Circle. */
+async function resolvePayer(requesterId: string, input: CreatePushBillInput) {
+  if (input.payerUserId) {
+    const shared = await prisma.circleMember.findFirst({
+      where: {
+        userId: input.payerUserId,
+        status: 'ACTIVE',
+        circle: { status: 'ACTIVE', members: { some: { userId: requesterId, status: 'ACTIVE' } } },
+      },
+      include: { user: true },
+    });
+    if (!shared || shared.user.status !== 'ACTIVE') {
+      throw new AppError('PAYER_NOT_FOUND', 'Choose a payer from one of your Circles', 404);
+    }
+    return shared.user;
+  }
+  if (!input.payerPhone) throw new AppError('PAYER_REQUIRED', 'Choose who should pay', 400);
+  const payer = await prisma.user.findUnique({ where: { phoneNumber: input.payerPhone } });
+  if (!payer || payer.status !== 'ACTIVE') {
+    throw new AppError('PAYER_NOT_FOUND', 'No active SurePesa account uses this number', 404);
+  }
+  return payer;
+}
+
+/** Trusted contact: a previous PAID PushBill between the pair, or a shared active Circle. */
+async function isKnownContact(a: string, b: string): Promise<boolean> {
+  const [paid, circle] = await Promise.all([
+    prisma.pushBillSession.findFirst({
+      where: { state: 'PAID', OR: [{ requesterId: a, payerId: b }, { requesterId: b, payerId: a }] },
+      select: { id: true },
+    }),
+    prisma.circleMember.findFirst({
+      where: { userId: a, status: 'ACTIVE', circle: { status: 'ACTIVE', members: { some: { userId: b, status: 'ACTIVE' } } } },
+      select: { id: true },
+    }),
+  ]);
+  return Boolean(paid || circle);
+}
+
 // ─────────────────────── lifecycle ───────────────────────
 
 /**
@@ -140,34 +192,71 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
   });
   if (existing) return existing;
 
-  const destination = await resolveDestination(input.destinationKind, input.destination);
-
-  const payer = await prisma.user.findUnique({ where: { phoneNumber: input.payerPhone } });
-  if (!payer || payer.status !== 'ACTIVE') {
-    throw new AppError('PAYER_NOT_FOUND', 'No active SurePesa account uses this number', 404);
+  // Destination: a verified merchant/agent, or a verified bill (requester cannot alter its fields).
+  let destination: ResolvedDestination;
+  let amount: bigint;
+  let billInquiryId: string | undefined;
+  let billValidUntil: Date | null = null;
+  if (input.destinationKind === 'CONTROL_NUMBER') {
+    const inquiry = await loadInquiry(input.destination).catch(() => null);
+    if (!inquiry || inquiry.userId !== requester.id) {
+      throw new AppError('BILL_INQUIRY_NOT_FOUND', 'Look up the bill before requesting payment', 404);
+    }
+    await assertBillStillValid(inquiry);
+    amount = resolveBillAmount(inquiry, input.amount);
+    destination = {
+      businessId: inquiry.biller.businessId,
+      label: `${inquiry.biller.name}${inquiry.beneficiaryName ? ` — ${inquiry.beneficiaryName}` : ''} (${inquiry.reference})`,
+    };
+    billInquiryId = inquiry.id;
+    billValidUntil = inquiry.validUntil;
+  } else {
+    if (input.amount === undefined || input.amount <= 0n) {
+      throw new AppError('INVALID_AMOUNT', 'Enter a valid amount greater than zero', 400);
+    }
+    amount = input.amount;
+    destination = await resolveDestination(input.destinationKind, input.destination);
   }
+
+  const payer = await resolvePayer(requester.id, input);
   if (payer.id === requester.id) throw new AppError('SELF_PUSHBILL', 'You cannot ask yourself to pay', 422);
   if (!payer.phoneNumber) throw new AppError('PAYER_NOT_REACHABLE', 'The payer has no verified phone number', 422);
   if (!requester.phoneNumber) throw new AppError('REQUESTER_NOT_REACHABLE', 'Verify your phone number first', 422);
 
   const now = new Date();
+  const mode = input.mode ?? 'LIVE';
+  const callPolicy = callPolicyFor({
+    knownContact: await isKnownContact(requester.id, payer.id),
+    amount,
+    thresholdMinor: BigInt(env.PUSHBILL_CALL_THRESHOLD_TZS) * 100n,
+  });
   const base = {
     requesterId: requester.id,
     payerId: payer.id,
+    mode,
+    callPolicy,
+    billInquiryId,
     destinationKind: input.destinationKind,
     destinationInput: input.destination,
     destinationLabel: destination.label,
     businessId: destination.businessId,
     qrCodeId: destination.qrCodeId,
-    amount: input.amount,
+    amount,
     note: input.note,
     idempotencyKey: input.idempotencyKey,
-    expiresAt: new Date(now.getTime() + PUSH_BILL_SESSION_TTL_MS),
+    expiresAt: pushBillExpiry({
+      mode,
+      now,
+      liveTtlSeconds: env.PUSHBILL_LIVE_TTL_SECONDS,
+      standardTtlHours: env.PUSHBILL_STANDARD_TTL_HOURS,
+      requestedHours: input.validityHours,
+      billValidUntil,
+    }),
   };
   const termsHash = computeTermsHash({
     destinationKind: input.destinationKind,
     destination: destination.businessId,
-    amount: input.amount,
+    amount,
     currencyCode: 'TZS',
   });
 
@@ -193,9 +282,13 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
         data: {
           userId: payer.id,
           channel: 'IN_APP',
-          title: 'Payment request',
-          body: `${requester.phoneNumber} asks you to pay ${destination.label}. You will confirm on a normal phone call first.`,
-          data: { pushBillSessionId: session.id, reference: session.reference },
+          title: mode === 'LIVE' ? 'Live payment request' : 'Payment request',
+          body:
+            `${requester.phoneNumber} asks you to pay ${destination.label} directly. ` +
+            (callPolicy === 'REQUIRED'
+              ? 'You will talk on a normal phone call first. Never share your PIN on the call.'
+              : 'Open SurePesa to review and authorise. Never share your PIN.'),
+          data: { pushBillSessionId: session.id, reference: session.reference, mode, priority: mode === 'LIVE' ? 'high' : 'normal' },
         },
       });
       return updated;
@@ -226,6 +319,34 @@ export async function getPushBill(userId: string, id: string): Promise<PushBillS
   const session = await loadSession(id);
   assertParticipant(session, userId);
   return expireIfNeeded(session);
+}
+
+/** Payer's inbox: open requests addressed to them, newest first (Standard and Live). */
+export async function listIncomingPushBills(payerId: string): Promise<PushBillSession[]> {
+  const sessions = await prisma.pushBillSession.findMany({
+    where: { payerId, state: { in: [...PUSH_BILL_OPEN_STATES] as PushBillState[] } },
+    orderBy: { createdAt: 'desc' },
+    take: 50,
+  });
+  const live: PushBillSession[] = [];
+  for (const s of sessions) {
+    const current = await expireIfNeeded(s);
+    if (PUSH_BILL_OPEN_STATES.has(current.state)) live.push(current);
+  }
+  return live;
+}
+
+/**
+ * V2: the payer reviews the verified details in the authenticated app and moves straight to
+ * authorisation — allowed only when risk rules made the call optional.
+ */
+export async function reviewPushBill(payerId: string, sessionId: string): Promise<PushBillSession> {
+  const session = await expireIfNeeded(await loadSession(sessionId));
+  if (session.payerId !== payerId) throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill request not found', 404);
+  if (session.callPolicy === 'REQUIRED') {
+    throw new AppError('PUSHBILL_CALL_REQUIRED', 'This request needs a quick call with the requester before you can pay', 409);
+  }
+  return transition(session.id, session.state, 'AWAITING_PAYER_AUTH', 'PAYER', payerId, 'Payer reviewed the request in app');
 }
 
 /** Payer agrees to proceed: the request moves to CALL_REQUESTED, ready for the bridge. */
@@ -351,17 +472,45 @@ export async function authorisePushBill(
   assertTermsUnchanged(session.termsHash!, termsOf(session));
   await verifyPin(payerId, pin);
 
-  const processing = await transition(session.id, session.state, 'PAYMENT_PROCESSING', 'PAYER', payerId, 'Payer authorised');
+  // A bill must still be the bill the payer reviewed; otherwise end the request (no payment).
+  if (session.billInquiryId) {
+    try {
+      await assertBillStillValid(await loadInquiry(session.billInquiryId));
+    } catch (err) {
+      if (err instanceof AppError && session.state === 'AWAITING_PAYER_AUTH') {
+        await transition(session.id, session.state, 'MISMATCH', 'SYSTEM', null, err.message).catch(() => null);
+      }
+      throw err;
+    }
+  }
+
+  await transition(session.id, session.state, 'PAYMENT_PROCESSING', 'PAYER', payerId, 'Payer authorised');
 
   try {
-    const txn = await payMerchant({
-      payerUserId: payerId,
-      businessId: session.businessId!,
-      amount: session.amount,
-      idempotencyKey: `pushbill:${session.id}:${idempotencyKey}`,
-      qrCodeId: session.qrCodeId ?? undefined,
-      description: `PushBill ${session.reference}${session.note ? ` — ${session.note}` : ''}`,
-    });
+    const txn = session.billInquiryId
+      ? (
+          await payBill({
+            payerId,
+            inquiryId: session.billInquiryId,
+            amount: session.amount,
+            pin,
+            idempotencyKey: `pushbill:${session.id}:${idempotencyKey}`,
+            pushBillSessionId: session.id,
+            preAuthorised: true,
+            alreadyValidated: true,
+          })
+        ).transaction
+      : await payMerchant({
+          payerUserId: payerId,
+          businessId: session.businessId!,
+          amount: session.amount,
+          idempotencyKey: `pushbill:${session.id}:${idempotencyKey}`,
+          qrCodeId: session.qrCodeId ?? undefined,
+          description: `PushBill ${session.reference}${session.note ? ` — ${session.note}` : ''}`,
+        });
+    if (txn.status !== 'SUCCESS') {
+      throw new PaymentRejectedError(txn.failureCode ?? 'PAYMENT_FAILED', txn.failureReason ?? 'The payment did not go through');
+    }
     await transition(session.id, 'PAYMENT_PROCESSING', 'PAID', 'SYSTEM', null, `Payment verified: ${txn.reference}`);
     return prisma.pushBillSession.update({
       where: { id: session.id },

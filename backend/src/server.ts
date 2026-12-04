@@ -2,6 +2,7 @@ import { env } from './config/env';
 import { createApp } from './app';
 import { prisma } from './lib/prisma';
 import { syncRails } from './services/rail-sync.service';
+import { deliverDueWebhooks, sweepIntents } from './modules/gateway/gateway.service';
 
 const server = createApp().listen(env.PORT, () => {
   console.log(`SurePesa API listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
@@ -18,6 +19,12 @@ const railSyncTimer =
         try {
           const s = await syncRails();
           if (s.checked) console.log(`rail-sync: checked ${s.checked}, settled ${s.applied}, waiting ${s.waiting}, escalated ${s.escalated}, errors ${s.errors}`);
+          // V2 gateway: settle intents whose rail answered, expire unpaid ones, deliver webhooks.
+          const i = await sweepIntents();
+          const w = await deliverDueWebhooks();
+          if (i.expired || i.settled || w.delivered || w.retried || w.dead) {
+            console.log(`gateway: intents expired ${i.expired}, settled ${i.settled}; webhooks delivered ${w.delivered}, retried ${w.retried}, dead ${w.dead}`);
+          }
         } catch (err) {
           console.error('rail-sync pass failed', err);
         } finally {

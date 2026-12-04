@@ -5,6 +5,8 @@ import { syncRails } from '../services/rail-sync.service';
 import { expireOverdueSessions } from '../modules/pushbill/pushbill.service';
 import { expireOverdueCases } from '../modules/escrow/escrow.service';
 import { expireOverdueQuotes } from '../modules/borderless/borderless.service';
+import { deliverDueWebhooks, sweepIntents } from '../modules/gateway/gateway.service';
+import { sendBillReminders } from '../modules/bills/bills.service';
 
 /**
  * Scheduled jobs, for hosts without a long-running process (Vercel Cron, or any external
@@ -41,10 +43,25 @@ cronRouter.get('/sweep-expiry', async (req, res) => {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Bad cron credentials' } });
     return;
   }
-  const [pushBills, escrowCases, fxQuotes] = await Promise.all([
+  const [pushBills, escrowCases, fxQuotes, paymentIntents] = await Promise.all([
     expireOverdueSessions(),
     expireOverdueCases(),
     expireOverdueQuotes(),
+    sweepIntents(),
   ]);
-  res.json({ pushBills, escrowCases, fxQuotes });
+  res.json({ pushBills, escrowCases, fxQuotes, paymentIntents });
+});
+
+/** V2: deliver merchant webhooks (outbox) and send saved-bill reminders. */
+cronRouter.get('/deliver', async (req, res) => {
+  if (!env.CRON_SECRET) {
+    res.status(503).json({ error: { code: 'CRON_DISABLED', message: 'Set CRON_SECRET to enable scheduled jobs' } });
+    return;
+  }
+  if (!authorised(req.header('authorization'))) {
+    res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Bad cron credentials' } });
+    return;
+  }
+  const [webhooks, billReminders] = await Promise.all([deliverDueWebhooks(200), sendBillReminders()]);
+  res.json({ webhooks, billReminders });
 });

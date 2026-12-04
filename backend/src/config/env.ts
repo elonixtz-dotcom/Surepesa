@@ -47,6 +47,18 @@ const schema = z.object({
   FIREBASE_PROJECT_ID: z.string().optional(), FIREBASE_CLIENT_EMAIL: z.string().optional(), FIREBASE_PRIVATE_KEY: z.string().optional(),
   KYC_ENV: z.enum(['mock', 'sandbox', 'production']).default('mock'), KYC_PROVIDER: z.string().default('MOCK'),
   SETTLEMENT_ENV: z.enum(['mock', 'production']).default('mock'),
+  // MVP V2.0 puts FX/international, virtual cards (and, pending a decision, escrow) out of
+  // scope. Their code stays, but the routes are only mounted when explicitly switched on.
+  FEATURE_BORDERLESS: z.enum(['true', 'false']).default('false'),
+  FEATURE_CARDS: z.enum(['true', 'false']).default('false'),
+  FEATURE_ESCROW: z.enum(['true', 'false']).default('false'),
+  // PushBill V2 (docs/product): Live requests are time-critical, Standard ones wait in an inbox.
+  PUSHBILL_LIVE_TTL_SECONDS: z.coerce.number().int().min(60).max(1800).default(300),
+  PUSHBILL_STANDARD_TTL_HOURS: z.coerce.number().int().min(1).max(48).default(24),
+  // A first-time requester/payer pair at or above this amount (major TZS) must talk on a call first.
+  PUSHBILL_CALL_THRESHOLD_TZS: z.coerce.number().int().min(0).default(100_000),
+  // Hosted checkout links shown to external payers and in API responses.
+  CHECKOUT_BASE_URL: z.string().url().default('http://localhost:4000/checkout'),
 });
 
 const parsed = schema.safeParse(process.env);

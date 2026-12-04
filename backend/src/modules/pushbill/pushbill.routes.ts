@@ -14,16 +14,18 @@ import {
   createPushBill,
   declinePushBill,
   getPushBill,
+  listIncomingPushBills,
   listPushBills,
   requestCall,
+  reviewPushBill,
 } from './pushbill.service';
 
 /**
  * PushBill ★ (blueprint §6): /v1/pushbills
  *
- * A requester asks another SurePesa user to pay a merchant/agent. The payment is authorised
- * only after a bridged cellular call and both parties' explicit confirmations. Session money
- * never moves outside authorise(); every endpoint returns the session, never a raw balance.
+ * A requester asks another SurePesa user to pay a verified merchant, agent or bill directly.
+ * MVP V2: LIVE (minutes, at the till) or STANDARD (inbox, up to 48 h); the call is optional
+ * unless risk rules require it. Money moves only in authorise(), with the payer's PIN.
  */
 export const pushBillRouter = Router();
 pushBillRouter.use(requireAuth);
@@ -47,6 +49,9 @@ async function present(session: PushBillSession, viewerId: string) {
     reference: session.reference,
     state: session.state,
     role: session.requesterId === viewerId ? 'REQUESTER' : 'PAYER',
+    mode: session.mode,
+    callPolicy: session.callPolicy,
+    canReviewWithoutCall: session.callPolicy === 'OPTIONAL' && session.state === 'PAYER_NOTIFIED',
     destination: {
       kind: session.destinationKind,
       label: session.destinationLabel,
@@ -64,22 +69,30 @@ async function present(session: PushBillSession, viewerId: string) {
 pushBillRouter.post('/', async (req, res) => {
   const input = z
     .object({
-      destinationKind: z.enum(['QR_CODE', 'MERCHANT_CODE', 'AGENT_NUMBER']),
+      destinationKind: z.enum(['QR_CODE', 'MERCHANT_CODE', 'AGENT_NUMBER', 'CONTROL_NUMBER']),
+      // CONTROL_NUMBER: the id of the verified bill inquiry (POST /v1/bills/inquiries).
       destination: z.string().trim().min(3).max(64),
-      payerPhone: phone,
-      amount: z.string().trim().min(1).max(20),
+      payerPhone: phone.optional(),
+      payerUserId: z.string().uuid().optional(), // a member of one of your Circles
+      amount: z.string().trim().min(1).max(20).optional(), // optional for fixed-amount bills
       note: z.string().trim().max(140).optional(),
+      mode: z.enum(['LIVE', 'STANDARD']).default('LIVE'),
+      validityHours: z.number().int().min(1).max(48).optional(),
     })
+    .refine((v) => v.payerPhone || v.payerUserId, { message: 'Choose a payer by phone or from a Circle' })
     .parse(req.body);
-  const minor = toMinorUnits(input.amount, await minorUnitsOf('TZS'));
-  if (minor <= 0n) throw new AppError('INVALID_AMOUNT', 'Enter a valid amount greater than zero', 400);
+  const minor = input.amount ? toMinorUnits(input.amount, await minorUnitsOf('TZS')) : undefined;
+  if (minor !== undefined && minor <= 0n) throw new AppError('INVALID_AMOUNT', 'Enter a valid amount greater than zero', 400);
   const session = await createPushBill({
     requesterId: req.user!.id,
     destinationKind: input.destinationKind,
     destination: input.destination,
     payerPhone: input.payerPhone,
+    payerUserId: input.payerUserId,
     amount: minor,
     note: input.note,
+    mode: input.mode,
+    validityHours: input.mode === 'STANDARD' ? input.validityHours : undefined,
     idempotencyKey: idempotencyKey(req),
   });
   res.status(201).json(await present(session, req.user!.id));
@@ -96,9 +109,20 @@ pushBillRouter.get('/', async (req, res) => {
   });
 });
 
+/** The payer's inbox of open requests (Standard and Live). */
+pushBillRouter.get('/incoming', async (req, res) => {
+  const items = await listIncomingPushBills(req.user!.id);
+  res.json({ items: await Promise.all(items.map((s) => present(s, req.user!.id))) });
+});
+
 pushBillRouter.get('/:id', async (req, res) => {
   const session = await getPushBill(req.user!.id, String(req.params.id));
   res.json(await present(session, req.user!.id));
+});
+
+/** V2: payer reviews the verified details in app and proceeds to authorisation (call optional). */
+pushBillRouter.post('/:id/review', async (req, res) => {
+  res.json(await present(await reviewPushBill(req.user!.id, String(req.params.id)), req.user!.id));
 });
 
 /** Payer agrees to proceed to the call. */

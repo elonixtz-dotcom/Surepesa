@@ -612,7 +612,9 @@ async function callRail(call: () => Promise<ProviderResult>): Promise<ProviderRe
 
 export type RailOutcome = 'APPLIED' | 'ALREADY_FINAL' | 'NOT_FINAL' | 'ESCALATED';
 
-const RAIL_TYPES: TransactionType[] = ['DEPOSIT', 'WITHDRAWAL', 'AIRTIME_PURCHASE'];
+// MERCHANT_COLLECTION (V2 hosted checkout, external payer) credits like a deposit: nothing
+// reaches the merchant until the rail confirms the payer's money arrived.
+const RAIL_TYPES: TransactionType[] = ['DEPOSIT', 'WITHDRAWAL', 'AIRTIME_PURCHASE', 'MERCHANT_COLLECTION'];
 
 /**
  * Applies a rail's answer to a deposit or withdrawal. Safe to call any number of times and
@@ -672,7 +674,7 @@ export async function applyRailOutcome(
         return { txn: failed, outcome: 'APPLIED' as const };
       }
 
-      if (txn.type === 'DEPOSIT') {
+      if (txn.type === 'DEPOSIT' || txn.type === 'MERCHANT_COLLECTION') {
         const feeWallet = await getSystemWallet(tx, systemWalletCode.fees(txn.currencyCode));
         await postLedgerLines(tx, txn.id, transferLines(txn.sourceWalletId!, txn.destinationWalletId!, txn.amount, txn.fee, feeWallet.id));
       }

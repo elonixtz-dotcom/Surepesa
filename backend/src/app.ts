@@ -22,6 +22,11 @@ import { pushBillRouter } from './modules/pushbill/pushbill.routes';
 import { circlesRouter } from './modules/circles/circles.routes';
 import { escrowRouter } from './modules/escrow/escrow.routes';
 import { borderlessRouter } from './modules/borderless/borderless.routes';
+import { billsRouter } from './modules/bills/bills.routes';
+import { businessRouter } from './modules/gateway/business.routes';
+import { gatewayApiRouter } from './modules/gateway/gateway-api.routes';
+import { checkoutRouter } from './modules/gateway/checkout.routes';
+import { ussdRouter } from './modules/ussd/ussd.routes';
 
 export function createApp() {
   const app = express();
@@ -37,7 +42,7 @@ export function createApp() {
   // Voice-carrier events likewise need the raw body (PushBill call state).
   app.use('/v1/webhooks/voice', voiceWebhooksRouter);
   // Card-issuer events (authorisations, reversals, refunds) need the raw body too.
-  app.use('/v1/webhooks/cards', cardWebhooksRouter);
+  if (env.FEATURE_CARDS === 'true') app.use('/v1/webhooks/cards', cardWebhooksRouter);
   // Neon Auth for the web portals, before the JSON parser so bodies pass through untouched.
   app.use('/auth', authProxyRouter);
   app.use(express.json({ limit: '100kb' }));
@@ -48,12 +53,20 @@ export function createApp() {
   app.use('/v1/kyc', kycRouter);
   app.use('/v1/merchants', qrRouter); // static QR is public: must come before paymentsRouter's auth
   app.use('/v1/merchant', merchantRouter);
-  app.use('/v1/cards', cardsRouter);
-  app.use('/v1/online-services', onlineServicesRouter);
+  if (env.FEATURE_CARDS === 'true') {
+    app.use('/v1/cards', cardsRouter);
+    app.use('/v1/online-services', onlineServicesRouter);
+  }
   app.use('/v1/pushbills', pushBillRouter);
   app.use('/v1/circles', circlesRouter);
-  app.use('/v1/escrow', escrowRouter);
-  app.use('/v1/borderless', borderlessRouter);
+  if (env.FEATURE_ESCROW === 'true') app.use('/v1/escrow', escrowRouter);
+  if (env.FEATURE_BORDERLESS === 'true') app.use('/v1/borderless', borderlessRouter);
+  // MVP V2.0: bills, merchant workspace, online gateway, hosted checkout and USSD.
+  app.use('/v1/bills', billsRouter);
+  app.use('/v1/business', businessRouter);
+  app.use('/v1/gateway', gatewayApiRouter); // merchant server-to-server API (API keys)
+  app.use('/v1/checkout', checkoutRouter); // public hosted checkout for external payers
+  app.use('/v1/ussd', ussdRouter);
   app.use('/v1', paymentsRouter);
   app.use('/admin/v1', adminRouter);
 
