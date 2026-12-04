@@ -131,6 +131,159 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
     }
   }
 
+  List<Map<String, dynamic>> get _withdrawals =>
+      (_funding?['withdrawals'] as List? ?? []).cast<Map<String, dynamic>>();
+
+  String _memberName(Object? id) {
+    if (id == AppScope.read(context).me?.id) return 'You';
+    for (final m in _members) {
+      if (m['userId'] == id) return m['name']?.toString() ?? 'Circle member';
+    }
+    return 'Former or unavailable member';
+  }
+
+  String _destination(Map<String, dynamic> w) {
+    if (w['destination'] == 'MEMBER_WALLET') {
+      return "${_memberName(w['requesterId'])}'s personal wallet";
+    }
+    final merchant = w['merchant'] as Map<String, dynamic>?;
+    return merchant == null ? 'Merchant identity unavailable' :
+      "${merchant['name']} · ${merchant['code'] ?? ''}";
+  }
+
+  Future<void> _requestRelease() async {
+    if (_busy || _loading || _error != null) return;
+    final policy = _funding?['releasePolicy'];
+    final amount = TextEditingController();
+    final code = TextEditingController();
+    final reason = TextEditingController();
+    var destination = policy == 'DIRECT_PAYMENT' ? 'MERCHANT' : 'MEMBER_WALLET';
+    setState(() => _busy = true);
+    try {
+      final input = await showDialog<Map<String, String>>(context: context,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, update) => AlertDialog(
+          title: const Text('Request a withdrawal'),
+          content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('Goal: ${_funding!['title']}'),
+            Text('Wallet balance: ${_money(_funding!['balanceMinor'])}'),
+            const Text('Existing requests may reserve part of this balance.'),
+            TextField(controller: amount, keyboardType: TextInputType.number,
+              decoration: InputDecoration(labelText: 'Amount ($_currency)')),
+            if (policy != 'DIRECT_PAYMENT' && policy != 'INDIVIDUAL_ALLOCATION')
+              DropdownButtonFormField<String>(value: destination, isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Destination'),
+                items: const [
+                  DropdownMenuItem(value: 'MEMBER_WALLET', child: Text('My wallet')),
+                  DropdownMenuItem(value: 'MERCHANT', child: Text('Merchant')),
+                ],
+                onChanged: (v) => update(() => destination = v!)),
+            if (destination == 'MERCHANT')
+              TextField(controller: code, maxLength: 20,
+                decoration: const InputDecoration(labelText: 'Merchant code (Lipa Namba)'))
+            else const Text('Destination: your personal wallet'),
+            TextField(controller: reason, maxLength: 240,
+              decoration: const InputDecoration(labelText: 'Purpose of withdrawal')),
+            const Text('Submitting creates a request, not a payment.'),
+          ])),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(onPressed: () {
+              final minor = toMinorUnitsString(amount.text);
+              if (minor == null || minor.length > 18 ||
+                  BigInt.parse(minor) % BigInt.from(100) != BigInt.zero ||
+                  (destination == 'MERCHANT' && code.text.trim().length < 3) ||
+                  reason.text.trim().isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter a valid amount, destination and purpose.')));
+                return;
+              }
+              Navigator.pop(ctx, {'amount': minor, 'destination': destination,
+                'code': code.text.trim(), 'reason': reason.text.trim()});
+            }, child: const Text('Review')),
+          ],
+        )));
+      if (!mounted || input == null) return;
+      final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('Confirm withdrawal request'),
+        content: Text("${_money(input['amount'])}\nDestination: ${input['destination'] == 'MERCHANT' ? 'Merchant code ' + input['code']! : 'Your wallet'}\nPurpose: ${input['reason']}\n\n$_rules\nNo money will be released yet."),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Submit request')),
+        ],
+      ));
+      if (!mounted || yes != true) return;
+      await AppScope.read(context).circles.requestWithdrawal(widget.goalId,
+        amountMinor: input['amount']!, destination: input['destination']!,
+        merchantCode: input['destination'] == 'MERCHANT' ? input['code'] : null,
+        reason: input['reason']);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Withdrawal request submitted. No funds released.')));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      amount.dispose(); code.dispose(); reason.dispose();
+      if (mounted) { await _load(); if (mounted) setState(() => _busy = false); }
+    }
+  }
+
+  Future<void> _withdrawalDecision(Map<String, dynamic> w, String action) async {
+    if (_busy || _loading || _error != null) return;
+    setState(() => _busy = true);
+    try {
+      final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: Text(action == 'cancel' ? 'Cancel withdrawal?' : action == 'approve' ? 'Approve withdrawal?' : 'Reject withdrawal?'),
+        content: Text("Requester: ${_memberName(w['requesterId'])}\nAmount: ${_money(w['amountMinor'])}\nDestination: ${_destination(w)}\nPurpose: ${w['reason'] ?? 'Not specified'}\n\nThis records your decision; it does not release funds."),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Back')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm')),
+        ],
+      ));
+      if (!mounted || yes != true) return;
+      final api = AppScope.read(context).circles;
+      if (action == 'cancel') {
+        await api.cancelWithdrawal(w['id'] as String);
+      } else {
+        await api.decideWithdrawal(w['id'] as String, approve: action == 'approve');
+      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Decision recorded')));
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) { await _load(); if (mounted) setState(() => _busy = false); }
+    }
+  }
+
+  Widget _withdrawalCard(Map<String, dynamic> w, String? userId, bool ready, bool accepted) {
+    final own = userId != null && userId == w['requesterId'];
+    final status = w['status']?.toString() ?? 'UNKNOWN';
+    final votes = (w['votes'] as List? ?? []).cast<Map<String, dynamic>>();
+    final approved = votes.where((v) => v['decision'] == 'APPROVE').length;
+    final voted = votes.any((v) => v['userId'] == userId);
+    final designated = (_funding?['approverUserIds'] as List? ?? []).contains(userId);
+    final policy = w['policy'];
+    final canVote = accepted && !own && !voted && userId != null && status == 'PENDING_APPROVAL' &&
+      ((policy == 'JOINT_APPROVAL' && designated) || policy == 'MAJORITY_APPROVAL' || policy == 'DIRECT_PAYMENT');
+    final destinationKnown = w['destination'] == 'MEMBER_WALLET' ||
+      (w['destination'] == 'MERCHANT' && w['merchant'] != null);
+    return SpCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(_money(w['amountMinor']), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      Text('Status: ${status.replaceAll('_', ' ').toLowerCase()}'),
+      Text('Requested by: ${_memberName(w['requesterId'])}'),
+      Text('Destination: ${_destination(w)}'),
+      Text('Purpose: ${w['reason'] ?? 'Not specified'}'),
+      Text('Additional approvals: $approved / ${w['approvalsRequired']}'),
+      for (final v in votes) Text("${_memberName(v['userId'])}: ${v['decision']}"),
+      if (canVote) Wrap(spacing: 8, children: [
+        FilledButton(onPressed: ready && destinationKnown ? () => _withdrawalDecision(w, 'approve') : null, child: const Text('Approve')),
+        OutlinedButton(onPressed: ready ? () => _withdrawalDecision(w, 'reject') : null, child: const Text('Reject')),
+      ]),
+      if (own && (status == 'PENDING_APPROVAL' || status == 'APPROVED'))
+        TextButton(onPressed: ready ? () => _withdrawalDecision(w, 'cancel') : null, child: const Text('Cancel request')),
+      if (status == 'APPROVED')
+        const InfoNotice(text: 'Approved. Final payment authorization is not yet enabled in this build.'),
+      if (status == 'EXECUTED' && w['transactionId'] != null)
+        Text('Confirmed transaction: ${w['transactionId']}'),
+    ]));
+  }
+
   @override
   Widget build(BuildContext context) {
     final f = _funding;
@@ -170,6 +323,16 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
             else if (accepted && (f['status'] == 'ACTIVE' || _pendingKey != null))
               FilledButton(onPressed: ready ? _contribute : null, child: Text(_pendingKey == null ? 'Contribute' : 'Resume contribution')),
             if (_pendingKey != null) const InfoNotice(text: 'An earlier payment attempt is unresolved. Resume the same attempt; do not start another.'),
+            const SizedBox(height: 16),
+            const Text('Withdrawals', style: TextStyle(fontWeight: FontWeight.bold)),
+            if (accepted)
+              OutlinedButton.icon(onPressed: ready && balance > BigInt.zero ? _requestRelease : null,
+                icon: const Icon(Icons.outbox_outlined), label: const Text('Request withdrawal')),
+            if (_withdrawals.isEmpty) const Text('No withdrawal requests yet'),
+            for (final w in _withdrawals) ...[
+              _withdrawalCard(w, userId, ready, accepted),
+              const SizedBox(height: 8),
+            ],
             const SizedBox(height: 16),
             const Text('Member commitments', style: TextStyle(fontWeight: FontWeight.bold)),
             for (final m in _members)
