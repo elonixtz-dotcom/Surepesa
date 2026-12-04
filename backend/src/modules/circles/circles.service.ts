@@ -173,7 +173,11 @@ export async function updateCircle(userId: string, circleId: string, input: Upda
     const actor = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId, userId } } });
     if (!actor || actor.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
     requireOrganiser(actor);
-    if (input.archive) await assertNoUnsettledGoalFunds(tx, circleId);
+    if (input.archive) {
+      await assertNoUnsettledGoalFunds(tx, circleId);
+      const pending = await tx.circleExitRequest.count({ where: { circleId, status: 'PENDING_SETTLEMENT' } });
+      if (pending) throw new AppError('EXIT_SETTLEMENT_PENDING', 'Resolve pending member exit requests before archiving', 409);
+    }
     const row = await tx.circle.update({
       where: { id: circle.id },
       data: {
@@ -275,6 +279,8 @@ export async function acceptInvitation(userId: string, token: string): Promise<C
       data: { status: 'ACCEPTED', respondedAt: new Date() },
     });
     if (claimed.count !== 1) throw new AppError('INVITATION_USED', 'Invitation no longer available', 409);
+    const existing = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId: inv.circleId, userId } } });
+    if (existing?.status === 'ACTIVE') throw new AppError('ALREADY_MEMBER', 'You are already an active member', 409);
     const member = await tx.circleMember.upsert({
       where: { circleId_userId: { circleId: inv.circleId, userId } },
       create: { circleId: inv.circleId, userId, role: 'MEMBER', status: 'ACTIVE' },
@@ -324,9 +330,12 @@ export async function leaveCircle(userId: string, circleId: string): Promise<voi
   }
   await prisma.$transaction(async (tx) => {
     await lockCircleLifecycle(tx, circleId);
+    const current = await exitMember(tx, circleId, userId);
+    const pending = await tx.circleExitRequest.findFirst({ where: { circleId, userId, status: 'PENDING_SETTLEMENT' } });
+    if (pending) throw new AppError('EXIT_SETTLEMENT_PENDING', 'Complete your pending exit using Exit & settlement', 409);
     await assertNoUnsettledGoalFunds(tx, circleId);
     await tx.circleMember.update({
-      where: { id: member.id },
+      where: { id: current.id },
       data: { status: 'LEFT', leftAt: new Date() },
     });
     await recordEvent(tx, circleId, 'MEMBER_LEFT', { type: 'USER', id: userId });
@@ -349,7 +358,9 @@ export async function removeMember(actorUserId: string, circleId: string, target
     if (!currentActor || currentActor.status !== 'ACTIVE' || !currentTarget || currentTarget.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Membership unavailable', 404);
     requireOrganiser(currentActor);
     if (currentTarget.role === 'OWNER' || (currentTarget.role === 'ADMIN' && currentActor.role !== 'OWNER')) throw new AppError('CIRCLE_FORBIDDEN', 'Cannot remove this member', 403);
-    await tx.circleMember.update({ where: { id: target.id }, data: { status: 'REMOVED', leftAt: new Date() } });
+    const pending = await tx.circleExitRequest.findFirst({ where: { circleId, userId: targetUserId, status: 'PENDING_SETTLEMENT' } });
+    if (pending) throw new AppError('EXIT_SETTLEMENT_PENDING', 'The member has a pending voluntary exit. Resolve it before removal.', 409);
+    await tx.circleMember.update({ where: { id: currentTarget.id }, data: { status: 'REMOVED', leftAt: new Date() } });
     await recordEvent(tx, circleId, 'MEMBER_REMOVED', { type: 'USER', id: actorUserId }, { targetUserId });
   }, TX_OPTIONS);
 }
