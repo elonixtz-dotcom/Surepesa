@@ -6,6 +6,7 @@ import '../../state/app_state.dart';
 import '../../state/circle_models.dart';
 import '../../widgets/common.dart';
 import '../pushbill/create_pushbill_screen.dart';
+import 'goal_planner_screen.dart';
 
 
 /// One Circle: goals with confirmed vs self-reported progress, members, and the
@@ -97,44 +98,19 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
   }
 
   Future<void> _addGoal() async {
-    final title = TextEditingController();
-    final target = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('New goal'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(controller: title, decoration: const InputDecoration(labelText: 'Goal')),
-            TextField(
-              controller: target,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(labelText: 'Target (TZS)'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add')),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    final minor = toMinorUnitsString(target.text);
-    if (title.text.trim().length < 2 || minor == null) {
-      if (mounted) showError(context, 'Enter a goal and a valid target amount');
-      return;
-    }
-    try {
-      await AppScope.read(context).circles.addGoal(widget.circleId, title: title.text.trim(), targetAmountMinor: minor);
-      await _load();
-    } catch (e) {
-      if (mounted) showError(context, e);
-    }
+    final detail = _detail;
+    if (detail == null || !detail.summary.isOrganiser || detail.summary.status != 'ACTIVE') return;
+    await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => GoalPlannerScreen(circle: detail),
+    ));
+    if (mounted) await _load();
   }
 
   Future<void> _contribute(CircleGoal? goal) async {
+    if (goal?.isFunded == true) {
+      showError(context, 'Funded goals require wallet authorization. Recording contributions here is disabled.');
+      return;
+    }
     final amount = TextEditingController();
     final note = TextEditingController();
     final ok = await showDialog<bool>(
@@ -238,7 +214,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                       ));
                     },
                   )),
-                  if (detail.summary.isOrganiser) OutlinedButton.icon(onPressed: _addGoal, icon: const Icon(Icons.flag_outlined), label: const Text('New goal')),
+                  if (detail.summary.isOrganiser && detail.summary.status == 'ACTIVE') OutlinedButton.icon(onPressed: _addGoal, icon: const Icon(Icons.flag_outlined), label: const Text('New goal')),
                   const SizedBox(height: 12),
                   Row(
                     children: [
@@ -275,7 +251,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                   Row(
                     children: [
                       const Expanded(child: SectionHeader(title: 'Goals')),
-                      if (detail.summary.isOrganiser)
+                      if (detail.summary.isOrganiser && detail.summary.status == 'ACTIVE')
                         TextButton.icon(onPressed: _addGoal, icon: const Icon(Icons.add_rounded), label: const Text('Goal')),
                     ],
                   ),
@@ -322,7 +298,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                   Row(
                     children: [
                       const Expanded(child: SectionHeader(title: 'Member contribution records')),
-                      if (detail.summary.isOrganiser)
+                      if (detail.summary.isOrganiser && detail.summary.status == 'ACTIVE')
                         TextButton.icon(onPressed: _invite, icon: const Icon(Icons.person_add_alt_1_rounded), label: const Text('Invite')),
                     ],
                   ),
