@@ -6,6 +6,8 @@ import '../../state/app_state.dart';
 import '../../state/circle_models.dart';
 import '../../widgets/common.dart';
 import '../pushbill/create_pushbill_screen.dart';
+import '../../state/payment_models.dart';
+import '../pay/pay_form_screen.dart';
 import 'goal_planner_screen.dart';
 import 'funded_goal_screen.dart';
 
@@ -51,21 +53,37 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
 
   Future<void> _memberActions(CircleMemberView member, String circleName) async {
     if (member.userId == AppScope.read(context).me?.id) return;
+    final phone = member.phone;
+    final canSend = phone != null && isTzMobile(toE164(phone));
     final mode = await showModalBottomSheet<String>(
       context: context,
       builder: (ctx) => SafeArea(child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           ListTile(leading: InitialsAvatar(name: member.name ?? 'Member'), title: Text(member.name ?? 'Circle member'), subtitle: Text(circleName)),
+          ListTile(
+            leading: const Icon(Icons.send_rounded),
+            title: const Text('Send Money'),
+            subtitle: Text(canSend ? 'Transfer to this member’s SUREPESA wallet' : 'Member payment number unavailable'),
+            enabled: canSend,
+            onTap: canSend ? () => Navigator.pop(ctx, 'SEND') : null,
+          ),
           ListTile(leading: const Icon(Icons.schedule_rounded), title: const Text('Standard PushBill'), subtitle: const Text('Request payment for later'), onTap: () => Navigator.pop(ctx, 'STANDARD')),
           ListTile(leading: const Icon(Icons.bolt_rounded), title: const Text('Live PushBill'), subtitle: const Text('Request payment now'), onTap: () => Navigator.pop(ctx, 'LIVE')),
         ],
       )),
     );
     if (!mounted || mode == null) return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => CreatePushBillScreen(initialMode: mode, initialPayer: member, initialCircleName: circleName),
-    ));
+    if (mode == 'SEND') {
+      if (!canSend || phone == null) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => PayFormScreen(flow: PayFlow.send, initialRecipientPhone: phone, initialRecipientName: member.name ?? 'Circle member'),
+      ));
+    } else if (mode == 'STANDARD' || mode == 'LIVE') {
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => CreatePushBillScreen(initialMode: mode, initialPayer: member, initialCircleName: circleName),
+      ));
+    }
     if (mounted) await _load();
   }
 
