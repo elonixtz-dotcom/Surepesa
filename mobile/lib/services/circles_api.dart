@@ -52,6 +52,35 @@ class CirclesApi {
   Future<void> invite(String id, String inviteePhone) =>
       _api.post('/v1/circles/${Uri.encodeComponent(id)}/invitations', {'inviteePhone': inviteePhone});
 
+  Future<Map<String, dynamic>> createFundedGoal(String id, {
+    required String title,
+    required String targetAmountMinor,
+    required String dueDate,
+    required String expectedPerMemberMinor,
+    required String releasePolicy,
+    List<String> approverUserIds = const [],
+  }) => _api.post('/v1/circles/${Uri.encodeComponent(id)}/funded-goals', {
+    'title': title,
+    'targetAmount': targetAmountMinor,
+    'dueDate': dueDate,
+    'expectedPerMember': expectedPerMemberMinor,
+    'frequency': 'MONTHLY',
+    'releasePolicy': releasePolicy,
+    if (approverUserIds.isNotEmpty) 'approverUserIds': approverUserIds,
+  });
+
+  Future<Map<String, dynamic>> goalFunding(String goalId) =>
+      _api.get('/v1/circles/goals/${Uri.encodeComponent(goalId)}/funding');
+
+  Future<void> acceptGoalPolicy(String goalId) async {
+    await _api.post('/v1/circles/goals/${Uri.encodeComponent(goalId)}/accept-policy', const {});
+  }
+
+  Future<Map<String, dynamic>> fundGoal(String goalId, {
+    required String amountMinor, required String pin, required String idempotencyKey,
+  }) => _api.post('/v1/circles/goals/${Uri.encodeComponent(goalId)}/contribute',
+      {'amount': amountMinor, 'pin': pin}, headers: {'Idempotency-Key': idempotencyKey});
+
   Future<void> addGoal(
     String id, {
     required String title,
