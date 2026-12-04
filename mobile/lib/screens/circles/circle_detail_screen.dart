@@ -7,6 +7,7 @@ import '../../state/circle_models.dart';
 import '../../widgets/common.dart';
 import '../pushbill/create_pushbill_screen.dart';
 import 'goal_planner_screen.dart';
+import 'funded_goal_screen.dart';
 
 
 /// One Circle: goals with confirmed vs self-reported progress, members, and the
@@ -246,7 +247,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  const InfoNotice(text: 'These totals are contribution records, not available pooled balances. Funded goals will use a separate verified balance.'),
+                  const InfoNotice(text: 'These totals are contribution records, not available pooled balances. Open each funded goal to view its separate verified wallet balance.'),
                   const SizedBox(height: 20),
                   Row(
                     children: [
@@ -255,13 +256,34 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                         TextButton.icon(onPressed: _addGoal, icon: const Icon(Icons.add_rounded), label: const Text('Goal')),
                     ],
                   ),
-                  if (progress.goals.isEmpty)
+                  for (final goal in detail.goals.where((g) => g.isFunded)) ...[
+                    SpCard(
+                      onTap: () async {
+                        await Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => FundedGoalScreen(goalId: goal.id),
+                        ));
+                        if (mounted) await _load();
+                      },
+                      child: Row(children: [
+                        const Icon(Icons.savings_outlined),
+                        const SizedBox(width: 12),
+                        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(goal.title, style: const TextStyle(fontWeight: FontWeight.bold)),
+                          Text('Funded goal · Target ${formatMinorUnits(goal.targetAmountMinor, progress.currencyCode)}'),
+                          const Text('Open verified wallet balance'),
+                        ])),
+                        const Icon(Icons.chevron_right_rounded),
+                      ]),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (detail.goals.isEmpty)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
                       child: Text('No goals yet', style: TextStyle(color: SpColors.ink2)),
                     )
                   else
-                    for (final g in progress.goals) ...[
+                    for (final g in progress.goals.where((g) => detail.goals.any((d) => d.id == g.goalId && !d.isFunded))) ...[
                       SpCard(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
