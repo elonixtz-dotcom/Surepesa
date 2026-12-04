@@ -65,6 +65,33 @@ function assertActive(circle: Circle): void {
   }
 }
 
+// Lifecycle changes must not strand pooled funds or silently alter an approval electorate.
+async function lockCircleLifecycle(tx: Prisma.TransactionClient, circleId: string) {
+  await tx.$queryRawUnsafe('SELECT id FROM circles WHERE id = $1::uuid FOR UPDATE', circleId);
+  return tx.circle.findUniqueOrThrow({ where: { id: circleId } });
+}
+
+async function assertNoUnsettledGoalFunds(tx: Prisma.TransactionClient, circleId: string) {
+  const goals = await tx.circleGoal.findMany({
+    where: { circleId, funding: 'FUNDED' },
+    select: { id: true, walletId: true },
+  });
+  const ids = goals.map(g => g.id);
+  const walletIds = goals.flatMap(g => g.walletId ? [g.walletId] : []);
+  const [funded, pending, unresolved] = await Promise.all([
+    tx.wallet.count({ where: { id: { in: walletIds }, balance: { not: 0n } } }),
+    tx.circleWithdrawal.count({ where: { goalId: { in: ids }, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } } }),
+    tx.transaction.count({ where: {
+      type: { in: ['CIRCLE_CONTRIBUTION', 'CIRCLE_RELEASE'] },
+      OR: [{ sourceWalletId: { in: walletIds } }, { destinationWalletId: { in: walletIds } }],
+      status: { notIn: ['SUCCESS', 'FAILED'] },
+    } }),
+  ]);
+  if (funded || pending || unresolved || goals.some(g => !g.walletId)) {
+    throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Settle funded goal balances and unresolved requests before changing membership or archiving. No funds have been moved.', 409);
+  }
+}
+
 // ─────────────────────── lifecycle ───────────────────────
 
 export interface CreateCircleInput {
@@ -141,6 +168,12 @@ export async function updateCircle(userId: string, circleId: string, input: Upda
   requireOrganiser(member);
 
   const updated = await prisma.$transaction(async (tx) => {
+    const current = await lockCircleLifecycle(tx, circleId);
+    assertActive(current);
+    const actor = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId, userId } } });
+    if (!actor || actor.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
+    requireOrganiser(actor);
+    if (input.archive) await assertNoUnsettledGoalFunds(tx, circleId);
     const row = await tx.circle.update({
       where: { id: circle.id },
       data: {
@@ -235,10 +268,13 @@ async function loadPendingInvitation(token: string, userId: string): Promise<Cir
 export async function acceptInvitation(userId: string, token: string): Promise<CircleMember> {
   const inv = await loadPendingInvitation(token, userId);
   return prisma.$transaction(async (tx) => {
-    await tx.circleInvitation.update({
-      where: { id: inv.id },
+    assertActive(await lockCircleLifecycle(tx, inv.circleId));
+    await assertNoUnsettledGoalFunds(tx, inv.circleId);
+    const claimed = await tx.circleInvitation.updateMany({
+      where: { id: inv.id, inviteeId: userId, status: 'PENDING', expiresAt: { gt: new Date() } },
       data: { status: 'ACCEPTED', respondedAt: new Date() },
     });
+    if (claimed.count !== 1) throw new AppError('INVITATION_USED', 'Invitation no longer available', 409);
     const member = await tx.circleMember.upsert({
       where: { circleId_userId: { circleId: inv.circleId, userId } },
       create: { circleId: inv.circleId, userId, role: 'MEMBER', status: 'ACTIVE' },
@@ -287,6 +323,8 @@ export async function leaveCircle(userId: string, circleId: string): Promise<voi
     throw new AppError('OWNER_CANNOT_LEAVE', 'Transfer ownership or archive the Circle first', 409);
   }
   await prisma.$transaction(async (tx) => {
+    await lockCircleLifecycle(tx, circleId);
+    await assertNoUnsettledGoalFunds(tx, circleId);
     await tx.circleMember.update({
       where: { id: member.id },
       data: { status: 'LEFT', leftAt: new Date() },
@@ -304,6 +342,13 @@ export async function removeMember(actorUserId: string, circleId: string, target
     throw new AppError('CIRCLE_FORBIDDEN', 'Only the owner can remove an admin', 403);
   }
   await prisma.$transaction(async (tx) => {
+    assertActive(await lockCircleLifecycle(tx, circleId));
+    await assertNoUnsettledGoalFunds(tx, circleId);
+    const currentActor = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId, userId: actorUserId } } });
+    const currentTarget = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId, userId: targetUserId } } });
+    if (!currentActor || currentActor.status !== 'ACTIVE' || !currentTarget || currentTarget.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Membership unavailable', 404);
+    requireOrganiser(currentActor);
+    if (currentTarget.role === 'OWNER' || (currentTarget.role === 'ADMIN' && currentActor.role !== 'OWNER')) throw new AppError('CIRCLE_FORBIDDEN', 'Cannot remove this member', 403);
     await tx.circleMember.update({ where: { id: target.id }, data: { status: 'REMOVED', leftAt: new Date() } });
     await recordEvent(tx, circleId, 'MEMBER_REMOVED', { type: 'USER', id: actorUserId }, { targetUserId });
   }, TX_OPTIONS);
