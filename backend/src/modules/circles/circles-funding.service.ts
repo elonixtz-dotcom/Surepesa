@@ -69,8 +69,14 @@ async function event(db: Db, circleId: string, action: string, actorId: string |
   await db.circleEvent.create({ data: { circleId, action, actorType: actorId ? 'USER' : 'SYSTEM', actorId, data } });
 }
 
-async function activeMember(circleId: string, userId: string): Promise<CircleMember> {
-  const m = await prisma.circleMember.findUnique({ where: { circleId_userId: { circleId, userId } } });
+// Match the lifecycle service's lock order: circle first, then goal/request/wallet.
+async function lockActiveCircle(tx: Prisma.TransactionClient, circleId: string) {
+  await tx.$queryRawUnsafe('SELECT id FROM circles WHERE id = $1::uuid FOR UPDATE', circleId);
+  const circle = await tx.circle.findUniqueOrThrow({ where: { id: circleId } });
+  if (circle.status !== 'ACTIVE') throw new AppError('CIRCLE_ARCHIVED', 'This Circle is archived and read-only', 409);
+}
+async function activeMember(circleId: string, userId: string, db: Db = prisma): Promise<CircleMember> {
+  const m = await db.circleMember.findUnique({ where: { circleId_userId: { circleId, userId } } });
   if (!m || m.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
   return m;
 }
@@ -175,6 +181,15 @@ export async function createFundedGoal(userId: string, circleId: string, input: 
   }
 
   return prisma.$transaction(async (tx) => {
+    await lockActiveCircle(tx, circleId);
+    const actor = await activeMember(circleId, userId, tx);
+    if (actor.role === 'MEMBER') throw new AppError('CIRCLE_FORBIDDEN', 'Only organizers can create goals', 403);
+    const currentMembers = await tx.circleMember.findMany({ where: { circleId, status: 'ACTIVE' }, select: { userId: true } });
+    const currentIds = new Set(currentMembers.map(m => m.userId));
+    if (commitments.length && (commitments.length !== currentIds.size || commitments.some(c => !currentIds.has(c.userId)))) {
+      throw new AppError('INVALID_COMMITMENTS', 'Membership changed. Refresh the contribution plan.', 409);
+    }
+    if (approverIds.some(id => !currentIds.has(id))) throw new AppError('APPROVER_NOT_MEMBER', 'Approver membership changed', 409);
     const goal = await tx.circleGoal.create({
       data: {
         circleId,
@@ -240,6 +255,7 @@ export async function contributeToGoal(
   // Ledger posting, contribution attribution, goal progress and audit records commit together.
   // Serialize contributions for this goal, including retries after reaching the target.
   return prisma.$transaction(async (tx) => {
+    await lockActiveCircle(tx, goal.circleId);
     await tx.$queryRawUnsafe('SELECT id FROM circle_goals WHERE id = $1::uuid FOR UPDATE', goal.id);
     const current = await tx.circleGoal.findUniqueOrThrow({ where: { id: goal.id } });
     const existing = await tx.transaction.findUnique({
@@ -324,15 +340,27 @@ export async function requestWithdrawal(userId: string, goalId: string, input: R
     if (!business || !business.isActive) throw new AppError('DESTINATION_NOT_FOUND', 'No active merchant uses this Lipa Namba', 404);
     businessId = business.id;
   }
-  const [activeMembers, otherApprovers] = await Promise.all([
-    prisma.circleMember.count({ where: { circleId: goal.circleId, status: 'ACTIVE' } }),
-    prisma.circleGoalApprover.count({ where: { goalId: goal.id, userId: { not: userId } } }),
-  ]);
-  const required = approvalsRequired(policy, activeMembers, otherApprovers);
-  if (policy === 'JOINT_APPROVAL' && required === 0) throw new AppError('NO_APPROVER', 'No other designated approver can approve this request', 409);
-
-  // Serialize reservations on the goal wallet row to prevent two requests reserving the same funds.
+  // Serialize membership and reservation decisions before computing the electorate.
   return prisma.$transaction(async (tx) => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const currentGoal = await tx.circleGoal.findUniqueOrThrow({ where: { id: goal.id } });
+    if (currentGoal.policyVersion !== goal.policyVersion || currentGoal.releasePolicy !== policy) {
+      throw new AppError('GOAL_POLICY_CHANGED', 'Review the current goal rules', 409);
+    }
+    const active = await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, select: { userId: true } });
+    const designated = await tx.circleGoalApprover.findMany({ where: { goalId: goal.id, userId: { not: userId } } });
+    const accepted = await tx.circleGoalPolicyAcceptance.findMany({ where: { goalId: goal.id, policyVersion: goal.policyVersion } });
+    const acceptedIds = new Set(accepted.map(m => m.userId));
+    const activeIds = new Set(active.map(m => m.userId));
+    if (!acceptedIds.has(userId)) throw new AppError('GOAL_POLICY_NOT_ACCEPTED', 'Accept the current rules first', 409);
+    const required = approvalsRequired(policy, active.length, designated.length);
+    const eligible = policy === 'JOINT_APPROVAL'
+      ? designated.filter(m => activeIds.has(m.userId) && acceptedIds.has(m.userId))
+      : active.filter(m => m.userId !== userId && acceptedIds.has(m.userId));
+    if ((policy === 'JOINT_APPROVAL' && required === 0) || eligible.length < required) {
+      throw new AppError('APPROVERS_UNAVAILABLE', 'Required active members must accept the goal rules before requesting this release', 409);
+    }
     const locked = await tx.$queryRawUnsafe<{ id: string; balance: bigint }[]>(
       'SELECT id::text AS "id", balance FROM wallets WHERE id = $1::uuid FOR UPDATE', goal.wallet.id,
     );
@@ -365,18 +393,23 @@ export async function requestWithdrawal(userId: string, goalId: string, input: R
 
 /** An eligible member approves or rejects a pending withdrawal. One vote each; never your own. */
 export async function decideWithdrawal(userId: string, withdrawalId: string, decision: 'APPROVE' | 'REJECT'): Promise<CircleWithdrawal> {
-  const w = await prisma.circleWithdrawal.findUnique({ where: { id: withdrawalId }, include: { goal: true } });
-  if (!w) throw new AppError('WITHDRAWAL_NOT_FOUND', 'Withdrawal request not found', 404);
-  await activeMember(w.goal.circleId, userId);
-  if (w.requesterId === userId) throw new AppError('SELF_APPROVAL', 'You cannot approve your own request', 403);
-  if (w.status !== 'PENDING_APPROVAL') throw new AppError('WITHDRAWAL_NOT_PENDING', 'This request is no longer awaiting approval', 409);
-
-  if (w.policy === 'JOINT_APPROVAL') {
-    const designated = await prisma.circleGoalApprover.findUnique({ where: { goalId_userId: { goalId: w.goalId, userId } } });
-    if (!designated) throw new AppError('NOT_AN_APPROVER', 'Only designated approvers can decide this request', 403);
-  }
-
+  const found = await prisma.circleWithdrawal.findUnique({ where: { id: withdrawalId }, include: { goal: true } });
+  if (!found) throw new AppError('WITHDRAWAL_NOT_FOUND', 'Withdrawal request not found', 404);
+  await activeMember(found.goal.circleId, userId);
   return prisma.$transaction(async (tx) => {
+    await lockActiveCircle(tx, found.goal.circleId);
+    const w = await tx.circleWithdrawal.findUniqueOrThrow({ where: { id: withdrawalId }, include: { goal: true } });
+    await activeMember(w.goal.circleId, userId, tx);
+    if (w.requesterId === userId) throw new AppError('SELF_APPROVAL', 'You cannot approve your own request', 403);
+    if (w.status !== 'PENDING_APPROVAL') throw new AppError('WITHDRAWAL_NOT_PENDING', 'This request is no longer awaiting approval', 409);
+    const acceptance = await tx.circleGoalPolicyAcceptance.findUnique({
+      where: { goalId_userId_policyVersion: { goalId: w.goalId, userId, policyVersion: w.goal.policyVersion } },
+    });
+    if (!acceptance) throw new AppError('GOAL_POLICY_NOT_ACCEPTED', 'Accept the current goal rules before voting', 409);
+    if (w.policy === 'JOINT_APPROVAL') {
+      const designated = await tx.circleGoalApprover.findUnique({ where: { goalId_userId: { goalId: w.goalId, userId } } });
+      if (!designated) throw new AppError('NOT_AN_APPROVER', 'Only designated approvers can decide this request', 403);
+    }
     try {
       await tx.circleWithdrawalApproval.create({ data: { withdrawalId, approverId: userId, decision } });
     } catch (err) {
@@ -453,6 +486,7 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
   const idempotencyKey = 'circle-release:' + w.id;
 
   return prisma.$transaction(async (tx) => {
+    await lockActiveCircle(tx, goal.circleId);
     // Competing execution/cancellation requests serialize on this conditional row update.
     const claim = await tx.circleWithdrawal.updateMany({
       where: { id: w.id, requesterId: userId, status: 'APPROVED' }, data: { status: 'EXECUTED' },
@@ -517,13 +551,21 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
 export async function cancelWithdrawal(userId: string, withdrawalId: string): Promise<CircleWithdrawal> {
   const w = await prisma.circleWithdrawal.findUnique({ where: { id: withdrawalId }, include: { goal: true } });
   if (!w || w.requesterId !== userId) throw new AppError('WITHDRAWAL_NOT_FOUND', 'Withdrawal request not found', 404);
-  const { count } = await prisma.circleWithdrawal.updateMany({
-    where: { id: withdrawalId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } },
-    data: { status: 'CANCELLED', decidedAt: new Date() },
-  });
-  if (count !== 1) throw new AppError('WITHDRAWAL_NOT_CANCELLABLE', 'This request can no longer be cancelled', 409);
-  await event(prisma, w.goal.circleId, 'WITHDRAWAL_CANCELLED', userId, { withdrawalId });
-  return prisma.circleWithdrawal.findUniqueOrThrow({ where: { id: withdrawalId } });
+  return prisma.$transaction(async (tx) => {
+    await lockActiveCircle(tx, w.goal.circleId);
+    await activeMember(w.goal.circleId, userId, tx);
+    const payment = await tx.transaction.findUnique({ where: { initiatorUserId_idempotencyKey: {
+      initiatorUserId: userId, idempotencyKey: 'circle-release:' + w.id,
+    } } });
+    if (payment && payment.status !== 'FAILED') throw new AppError('RELEASE_REVIEW_REQUIRED', 'An earlier payment must be reconciled before cancellation', 409);
+    const { count } = await tx.circleWithdrawal.updateMany({
+      where: { id: withdrawalId, requesterId: userId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } },
+      data: { status: 'CANCELLED', decidedAt: new Date() },
+    });
+    if (count !== 1) throw new AppError('WITHDRAWAL_NOT_CANCELLABLE', 'This request can no longer be cancelled', 409);
+    await event(tx, w.goal.circleId, 'WITHDRAWAL_CANCELLED', userId, { withdrawalId });
+    return tx.circleWithdrawal.findUniqueOrThrow({ where: { id: withdrawalId } });
+  }, TX_OPTIONS);
 }
 
 // ─────────────────────── dashboard ───────────────────────
