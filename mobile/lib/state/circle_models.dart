@@ -79,6 +79,8 @@ class CircleGoal {
     this.dueDate,
     this.expectedPerMemberMinor,
     this.frequency,
+    this.funding = 'TRACKING',
+    this.releasePolicy,
   });
 
   final String id;
@@ -88,6 +90,9 @@ class CircleGoal {
   final DateTime? dueDate;
   final String? expectedPerMemberMinor;
   final String? frequency;
+  final String funding;
+  final String? releasePolicy;
+  bool get isFunded => funding == 'FUNDED';
 
   factory CircleGoal.fromJson(Map<String, dynamic> j) => CircleGoal(
         id: j['id'] as String,
@@ -97,6 +102,8 @@ class CircleGoal {
         dueDate: j['dueDate'] == null ? null : DateTime.parse(j['dueDate'] as String),
         expectedPerMemberMinor: j['expectedPerMemberMinor'] as String?,
         frequency: j['frequency'] as String?,
+        funding: j['funding'] as String? ?? 'TRACKING',
+        releasePolicy: j['releasePolicy'] as String?,
       );
 }
 
