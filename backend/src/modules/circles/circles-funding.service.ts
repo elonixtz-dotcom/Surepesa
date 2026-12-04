@@ -487,7 +487,7 @@ export async function getGoalFunding(userId: string, goalId: string) {
   const [members, contributions, withdrawals, approvers, accepted] = await Promise.all([
     prisma.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, include: { user: { include: { profile: true } } } }),
     prisma.contributionRecord.groupBy({ by: ['memberId'], where: { goalId, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true } }),
-    prisma.circleWithdrawal.findMany({ where: { goalId }, orderBy: { createdAt: 'desc' }, include: { approvals: true } }),
+    prisma.circleWithdrawal.findMany({ where: { goalId }, orderBy: { createdAt: 'desc' }, include: { approvals: true, business: { select: { tradingName: true, merchantCode: true } } } }),
     prisma.circleGoalApprover.findMany({ where: { goalId }, select: { userId: true } }),
     prisma.circleGoalPolicyAcceptance.findMany({ where: { goalId, policyVersion: goal.policyVersion }, select: { userId: true } }),
   ]);
