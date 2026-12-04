@@ -10,6 +10,7 @@ import '../../state/payment_models.dart';
 import '../pay/pay_form_screen.dart';
 import 'goal_planner_screen.dart';
 import 'funded_goal_screen.dart';
+import 'exit_settlement_screen.dart';
 
 
 /// One Circle: goals with confirmed vs self-reported progress, members, and the
@@ -179,11 +180,14 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
   }
 
   Future<void> _leave() async {
-    try {
-      await AppScope.read(context).circles.leave(widget.circleId);
-      if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      if (mounted) showError(context, e);
+    final completed = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => ExitSettlementScreen(circleId: widget.circleId),
+    ));
+    if (!mounted) return;
+    if (completed == true) {
+      Navigator.of(context).pop();
+    } else {
+      await _load();
     }
   }
 
@@ -196,7 +200,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
         title: Text(detail?.summary.name ?? 'Circle'),
         actions: [
           if (detail != null && detail.summary.myRole != 'OWNER')
-            IconButton(icon: const Icon(Icons.logout_rounded), tooltip: 'Leave circle', onPressed: _leave),
+            IconButton(icon: const Icon(Icons.logout_rounded), tooltip: 'Exit & settlement', onPressed: _leave),
         ],
       ),
       body: GradientBackground(
