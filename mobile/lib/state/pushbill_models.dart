@@ -6,6 +6,8 @@ enum PushBillDestinationKind { qrCode, merchantCode, agentNumber }
 
 class PushBillSession {
   PushBillSession({
+    this.mode = 'LIVE',
+    this.canReviewWithoutCall = false,
     required this.id,
     required this.reference,
     required this.state,
@@ -22,6 +24,8 @@ class PushBillSession {
     required this.createdAt,
   });
 
+  final String mode;
+  final bool canReviewWithoutCall;
   final String id;
   final String reference;
   final String state;
@@ -59,6 +63,8 @@ class PushBillSession {
     final fee = json['fee'] as Map<String, dynamic>?;
     final total = json['total'] as Map<String, dynamic>?;
     return PushBillSession(
+      mode: json['mode'] as String? ?? 'LIVE',
+      canReviewWithoutCall: json['canReviewWithoutCall'] == true,
       id: json['id'] as String,
       reference: json['reference'] as String,
       state: json['state'] as String,
