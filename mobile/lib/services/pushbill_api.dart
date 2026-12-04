@@ -19,7 +19,8 @@ class PushBillApi {
   Future<PushBillSession> create({
     required String destinationKind,
     required String destination,
-    required String payerPhone,
+    String? payerPhone,
+    String? payerUserId,
     String? amount,
     String? note,
     String mode = 'STANDARD',
@@ -28,7 +29,7 @@ class PushBillApi {
       PushBillSession.fromJson(await _api.post('/v1/pushbills', {
         'destinationKind': destinationKind,
         'destination': destination,
-        'payerPhone': payerPhone,
+        if (payerUserId != null) 'payerUserId': payerUserId else 'payerPhone': payerPhone,
         if (amount != null && amount.isNotEmpty) 'amount': amount,
         'mode': mode,
         if (note != null && note.isNotEmpty) 'note': note,
