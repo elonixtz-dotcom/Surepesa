@@ -26,38 +26,71 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
   Object? _error;
   bool _busy = false;
   Timer? _poll;
+  Timer? _clock;
+  bool _loading = false;
+  String? _authorizationKey;
+
+  bool _awaitingResponse(PushBillSession s) => const {
+    'PAYER_NOTIFIED', 'CALL_REQUESTED', 'CALLING', 'CALL_CONNECTED',
+    'BOTH_PARTIES_CONFIRMED', 'AWAITING_PAYER_AUTH',
+  }.contains(s.state);
+
+  String _remaining(PushBillSession s) {
+    final remaining = s.expiresAt.difference(DateTime.now());
+    if (remaining.isNegative || remaining == Duration.zero) return '00:00';
+    final seconds = (remaining.inMilliseconds + 999) ~/ 1000;
+    final hours = seconds ~/ 3600;
+    final minutes = (seconds ~/ 60) % 60;
+    final sec = seconds % 60;
+    final mm = minutes.toString().padLeft(2, '0');
+    final ss = sec.toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:$mm:$ss' : '$mm:$ss';
+  }
 
   @override
   void initState() {
     super.initState();
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _session != null && _awaitingResponse(_session!)) setState(() {});
+    });
     _load();
   }
 
   @override
   void dispose() {
     _poll?.cancel();
+    _clock?.cancel();
     super.dispose();
   }
 
   Future<void> _load() async {
+    if (!mounted || _loading || _busy) return;
+    _loading = true;
+    _poll?.cancel();
     try {
-      final session = await AppScope.read(context).pushBills.get(widget.sessionId);
-      if (!mounted) return;
+      final app = AppScope.read(context);
+      final session = await app.pushBills.get(widget.sessionId);
+      if (!mounted || _busy) return;
+      final becamePaid = session.state == 'PAID' && _session?.state != 'PAID';
       setState(() {
         _session = session;
         _error = null;
       });
-      _poll?.cancel();
-      if (!session.isTerminal) {
-        _poll = Timer(const Duration(seconds: 5), _load);
-      }
+      if (becamePaid && session.isPayer) await app.paymentMade();
     } catch (e) {
       if (mounted) setState(() => _error = e);
+    } finally {
+      _loading = false;
+      if (mounted && !_busy && (_session == null || !_session!.isTerminal || _error != null)) {
+        _poll = Timer(Duration(seconds: _error != null ? 10 : (_session?.mode == 'LIVE' ? 2 : 5)), _load);
+      }
     }
   }
 
   Future<void> _act(Future<PushBillSession> Function() action) async {
+    if (!mounted || _busy) return;
     final app = AppScope.read(context);
+    _poll?.cancel();
     setState(() => _busy = true);
     try {
       final session = await action();
@@ -66,26 +99,39 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      if (mounted) setState(() => _busy = false);
-      _load();
+      if (mounted) {
+        setState(() => _busy = false);
+        _load();
+      }
     }
   }
 
   Future<void> _authorize(PushBillSession s) async {
+    if (!mounted || _busy || !s.expiresAt.isAfter(DateTime.now())) return;
     final app = AppScope.read(context);
-    final idempotencyKey = newIdempotencyKey();
-    final result = await showPinSheet<PushBillSession>(
-      context,
-      summary: s.feeFormatted != null
-          ? 'Pay ${s.totalFormatted ?? s.amountFormatted} to ${s.destinationLabel ?? 'this merchant'}\nAmount ${s.amountFormatted} · Fee ${s.feeFormatted}'
-          : 'Pay ${s.amountFormatted} to ${s.destinationLabel ?? 'this merchant'}',
-      submit: (pin) => app.pushBills.authorize(s.id, pin: pin, idempotencyKey: idempotencyKey),
-    );
-    if (result != null) {
-      if (result.state == 'PAID') await app.paymentMade();
-      if (mounted) setState(() => _session = result);
+    final idempotencyKey = _authorizationKey ??= newIdempotencyKey();
+    _poll?.cancel();
+    setState(() => _busy = true);
+    try {
+      final result = await showPinSheet<PushBillSession>(
+        context,
+        summary: s.feeFormatted != null
+            ? 'Pay ${s.totalFormatted ?? s.amountFormatted} to ${s.destinationLabel ?? 'this merchant'}\nAmount ${s.amountFormatted} · Fee ${s.feeFormatted}'
+            : 'Pay ${s.amountFormatted} to ${s.destinationLabel ?? 'this merchant'}',
+        submit: (pin) => app.pushBills.authorize(s.id, pin: pin, idempotencyKey: idempotencyKey),
+      );
+      if (result != null) {
+        if (result.state == 'PAID') await app.paymentMade();
+        if (mounted) setState(() => _session = result);
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        _load();
+      }
     }
-    _load();
   }
 
   (String, PillTone, IconData) _statusOf(PushBillSession s) => switch (s.state) {
@@ -95,7 +141,9 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
         'CALLING' => ('Calling both of you…', PillTone.warning, Icons.phone_in_talk_outlined),
         'CALL_CONNECTED' => ('On the call — confirm the details', PillTone.warning, Icons.phone_in_talk_rounded),
         'AWAITING_PAYER_AUTH' => ('Waiting for payer authorisation', PillTone.warning, Icons.lock_outline_rounded),
-        'PAYMENT_PROCESSING' || 'PAYMENT_UNKNOWN' => ('Processing payment…', PillTone.warning, Icons.sync_rounded),
+        'PAYMENT_PROCESSING' => ('Processing payment', PillTone.warning, Icons.sync_rounded),
+        'PAYMENT_UNKNOWN' || 'REVIEW_REQUIRED' => ('Verifying payment', PillTone.warning, Icons.sync_rounded),
+        'CALL_FAILED' => ('Call failed', PillTone.negative, Icons.phone_missed_rounded),
         'DECLINED' => ('Declined', PillTone.negative, Icons.block_rounded),
         'NO_ANSWER' => ('No answer', PillTone.negative, Icons.phone_missed_rounded),
         'MISMATCH' => ('Details did not match', PillTone.negative, Icons.error_outline_rounded),
@@ -107,6 +155,9 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
 
   List<Widget> _actions(PushBillSession s) {
     final api = AppScope.read(context).pushBills;
+    if (_awaitingResponse(s) && !s.expiresAt.isAfter(DateTime.now())) {
+      return [const InfoNotice(text: 'The response window has ended. Checking the final request status.')];
+    }
     return [
       if (s.isPayer && s.state == 'PAYER_NOTIFIED') ...[
         BusyButton(label: s.mode == 'STANDARD' || s.canReviewWithoutCall ? 'Review payment' : 'Accept and continue to call', busy: _busy, onPressed: () => _act(() => s.mode == 'STANDARD' || s.canReviewWithoutCall ? api.review(s.id) : api.accept(s.id))),
@@ -141,7 +192,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
           child: const Text('Decline'),
         ),
       ],
-      if (!s.isPayer && !s.isTerminal && s.state != 'PAYMENT_PROCESSING' && s.state != 'PAYMENT_UNKNOWN')
+      if (!s.isPayer && const {'CREATED', 'DESTINATION_VERIFIED', 'PAYER_SELECTED', 'PAYER_NOTIFIED', 'CALL_REQUESTED', 'CALLING', 'AWAITING_PAYER_AUTH'}.contains(s.state))
         TextButton(onPressed: _busy ? null : () => _act(() => api.cancel(s.id)), child: const Text('Cancel request')),
     ];
   }
@@ -152,8 +203,10 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
     return PayScaffold(
       title: 'PushBill',
       children: [
-        if (_error != null)
-          InfoNotice(tone: PillTone.negative, text: _error.toString())
+        if (_error != null) ...[
+          const InfoNotice(tone: PillTone.negative, text: 'Unable to refresh request status. Do not retry a payment until its outcome is confirmed.'),
+          TextButton(onPressed: _busy ? null : _load, child: const Text('Refresh status')),
+        ]
         else if (s == null)
           const Center(child: Padding(padding: EdgeInsets.all(40), child: CircularProgressIndicator()))
         else ...[
@@ -172,7 +225,12 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(s.mode == 'STANDARD' ? 'Standard PushBill' : 'Live PushBill'),
-                if (!s.isTerminal) Text('Expires: ${s.expiresAt.toLocal()}'),
+                if (_awaitingResponse(s)) ...[
+                  const SizedBox(height: 10),
+                  Text(s.mode == 'LIVE' ? 'Time to respond' : 'Request validity'),
+                  Text(_remaining(s), style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
+                  Text('Expires: ${s.expiresAt.toLocal().toString().split('.').first}'),
+                ],
                 Text('To ${s.destinationLabel ?? 'merchant'} · ${s.reference}',
                     style: const TextStyle(color: SpColors.ink2)),
                 if (s.note != null) ...[
@@ -197,6 +255,8 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
             const InfoNotice(
               text: 'Check the destination and amount, then authorise with your PIN.',
             )
+          else if (const {'PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'REVIEW_REQUIRED'}.contains(s.state))
+            const InfoNotice(text: 'Your payment outcome is being verified. Do not pay again while this request is unresolved.')
           else if (s.state == 'PAID')
             const InfoNotice(
               tone: PillTone.positive,
