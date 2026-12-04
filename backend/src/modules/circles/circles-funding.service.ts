@@ -5,7 +5,7 @@ import { verifyPin } from '../../services/pin.service';
 import { postLedgerLines } from '../../services/ledger.service';
 import { newTransactionReference } from '../../lib/reference';
 import { getOrCreateBusinessWallet, getOrCreateUserWallet } from '../../services/wallet.service';
-import { Actor, assertCanSend, openTransaction, run, settle, transferLines } from '../../services/payment.service';
+import { assertCanSend, transferLines } from '../../services/payment.service';
 
 /**
  * Funded Circle goals (MVP V2.0 §4, PDF §06–§07). SIMULATED custody only.
@@ -187,69 +187,80 @@ export async function acceptGoalPolicy(userId: string, goalId: string): Promise<
  * counts only this confirmed money; commitments and self-reports are never mixed in.
  */
 export async function contributeToGoal(
-  userId: string,
-  goalId: string,
-  amount: bigint,
-  pin: string,
-  idempotencyKey: string,
+  userId: string, goalId: string, amount: bigint, pin: string, idempotencyKey: string,
 ): Promise<Transaction> {
   if (amount <= 0n) throw new AppError('INVALID_AMOUNT', 'Enter an amount greater than zero', 400);
   const goal = await loadFundedGoal(goalId);
-  if (goal.status !== 'ACTIVE') throw new AppError('GOAL_CLOSED', 'This goal is no longer taking contributions', 409);
   const member = await activeMember(goal.circleId, userId);
   if (!(await hasAcceptedCurrentPolicy(goal, userId))) {
-    throw new AppError('GOAL_POLICY_NOT_ACCEPTED', "Accept the goal's withdrawal rules before contributing", 409);
+    throw new AppError('GOAL_POLICY_NOT_ACCEPTED', 'Accept the goal rules before contributing', 409);
   }
   await verifyPin(userId, pin);
-  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
-  assertCanSend(user);
-
+  assertCanSend(await prisma.user.findUniqueOrThrow({ where: { id: userId } }));
   const source = await getOrCreateUserWallet(prisma, userId, goal.wallet.currencyCode);
-  const actor: Actor = { type: 'USER', id: userId };
-  const opened = await openTransaction(
-    {
-      type: 'CIRCLE_CONTRIBUTION',
-      initiatorUserId: userId,
-      idempotencyKey: `circle-contribution:${goal.id}:${idempotencyKey}`,
-      sourceWalletId: source.id,
-      destinationWalletId: goal.wallet.id,
-      amount,
-      currencyCode: goal.wallet.currencyCode,
-      fee: 0n,
-      description: `${goal.circle.name}: ${goal.title}`,
-      metadata: { circleId: goal.circleId, goalId: goal.id },
-    },
-    actor,
-  );
+  const key = 'circle-contribution:' + goal.id + ':' + idempotencyKey;
 
-  const txn = await run(opened, (t) => settle(t, async () => transferLines(source.id, goal.wallet.id, t.amount, 0n, goal.wallet.id), actor));
-  if (txn.status !== 'SUCCESS' || opened.replayed) return txn;
-
-  await prisma.$transaction(async (tx) => {
-    await tx.contributionRecord.create({
-      data: {
-        circleId: goal.circleId,
-        goalId: goal.id,
-        memberId: member.id,
-        amount,
-        currencyCode: goal.wallet.currencyCode,
-        source: 'PAYMENT_TRANSACTION',
-        verification: 'PROVIDER_CONFIRMED',
-        transactionId: txn.id,
-      },
+  // Ledger posting, contribution attribution, goal progress and audit records commit together.
+  // Serialize contributions for this goal, including retries after reaching the target.
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRawUnsafe('SELECT id FROM circle_goals WHERE id = $1::uuid FOR UPDATE', goal.id);
+    const current = await tx.circleGoal.findUniqueOrThrow({ where: { id: goal.id } });
+    const existing = await tx.transaction.findUnique({
+      where: { initiatorUserId_idempotencyKey: { initiatorUserId: userId, idempotencyKey: key } },
     });
+    if (existing) {
+      if (existing.type !== 'CIRCLE_CONTRIBUTION' || existing.amount !== amount ||
+          existing.destinationWalletId !== goal.wallet.id || existing.sourceWalletId !== source.id ||
+          existing.currencyCode !== goal.wallet.currencyCode) {
+        throw new AppError('IDEMPOTENCY_KEY_REUSED', 'This payment key was used for different details', 409);
+      }
+      if (existing.status === 'SUCCESS') {
+        const record = await tx.contributionRecord.findUnique({ where: { transactionId: existing.id } });
+        if (!record || record.goalId !== goal.id || record.memberId !== member.id || record.amount !== amount ||
+            record.verification !== 'PROVIDER_CONFIRMED') {
+          throw new AppError('CONTRIBUTION_REVIEW_REQUIRED', 'Earlier payment requires reconciliation', 409);
+        }
+      }
+      return existing;
+    }
+    if (current.status !== 'ACTIVE') throw new AppError('GOAL_CLOSED', 'This goal is no longer taking contributions', 409);
+    const circle = await tx.circle.findUniqueOrThrow({ where: { id: goal.circleId } });
+    if (circle.status !== 'ACTIVE') throw new AppError('CIRCLE_ARCHIVED', 'This Circle is archived', 409);
+    const membership = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId: goal.circleId, userId } } });
+    if (membership?.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
+    const accepted = await tx.circleGoalPolicyAcceptance.findUnique({
+      where: { goalId_userId_policyVersion: { goalId: goal.id, userId, policyVersion: current.policyVersion } },
+    });
+    if (!accepted) throw new AppError('GOAL_POLICY_NOT_ACCEPTED', 'Accept the current goal rules first', 409);
+    const txn = await tx.transaction.create({ data: {
+      reference: newTransactionReference(), type: 'CIRCLE_CONTRIBUTION', status: 'PROCESSING',
+      initiatorUserId: userId, idempotencyKey: key, sourceWalletId: source.id,
+      destinationWalletId: goal.wallet.id, amount, currencyCode: goal.wallet.currencyCode, fee: 0n,
+      description: goal.circle.name + ': ' + goal.title,
+      metadata: { circleId: goal.circleId, goalId: goal.id },
+      events: { create: { fromStatus: null, toStatus: 'PROCESSING', actorType: 'USER', actorId: userId } },
+    } });
+    await postLedgerLines(tx, txn.id, transferLines(source.id, goal.wallet.id, amount, 0n, goal.wallet.id));
+    const confirmed = await tx.transaction.update({ where: { id: txn.id }, data: {
+      status: 'SUCCESS', completedAt: new Date(),
+      events: { create: { fromStatus: 'PROCESSING', toStatus: 'SUCCESS', actorType: 'USER', actorId: userId } },
+    } });
+    await tx.contributionRecord.create({ data: {
+      circleId: goal.circleId, goalId: goal.id, memberId: membership.id,
+      amount, currencyCode: goal.wallet.currencyCode, source: 'PAYMENT_TRANSACTION',
+      verification: 'PROVIDER_CONFIRMED', transactionId: txn.id,
+    } });
     const total = await tx.contributionRecord.aggregate({
-      where: { goalId: goal.id, verification: 'PROVIDER_CONFIRMED' },
-      _sum: { amount: true },
+      where: { goalId: goal.id, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true },
     });
     const after = total._sum.amount ?? 0n;
-    const before = milestoneReached(after - amount, goal.targetAmount);
-    const now = milestoneReached(after, goal.targetAmount);
+    const before = milestoneReached(after - amount, current.targetAmount);
+    const now = milestoneReached(after, current.targetAmount);
     await event(tx, goal.circleId, 'CONTRIBUTION_CONFIRMED', userId, { goalId: goal.id, transactionId: txn.id });
     if (now > before) await event(tx, goal.circleId, 'MILESTONE_REACHED', null, { goalId: goal.id, milestone: now });
     if (now === 100) await tx.circleGoal.update({ where: { id: goal.id }, data: { status: 'ACHIEVED' } });
+    return confirmed;
   }, TX_OPTIONS);
-  return txn;
 }
 
 // ─────────────────────── withdrawals ───────────────────────
