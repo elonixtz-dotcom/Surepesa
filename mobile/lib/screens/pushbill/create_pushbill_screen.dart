@@ -10,7 +10,9 @@ import 'pushbill_detail_screen.dart';
 /// Starts a PushBill request: where to pay, how much, and who should pay it.
 /// The server verifies the destination before the payer is ever notified.
 class CreatePushBillScreen extends StatefulWidget {
-  const CreatePushBillScreen({super.key});
+  const CreatePushBillScreen({super.key, this.initialMode = 'STANDARD'});
+
+  final String initialMode;
 
   @override
   State<CreatePushBillScreen> createState() => _CreatePushBillScreenState();
@@ -24,7 +26,7 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   final _note = TextEditingController();
   String _kind = 'MERCHANT_CODE';
   bool _busy = false;
-  String _mode = 'STANDARD';
+  late String _mode = widget.initialMode == 'LIVE' ? 'LIVE' : 'STANDARD';
   String? _requestKey;
   String? _requestFingerprint;
   List<Map<String, dynamic>> _billers = [];
