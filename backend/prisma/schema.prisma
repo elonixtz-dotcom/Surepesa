@@ -1123,6 +1123,7 @@ model Circle {
   goals         CircleGoal[]
   contributions ContributionRecord[]
   events        CircleEvent[]
+  exitRequests  CircleExitRequest[]
 
   @@index([ownerId, createdAt])
   @@index([status])
@@ -1148,6 +1149,26 @@ model CircleMember {
   @@unique([circleId, userId])
   @@index([userId, status])
   @@map("circle_members")
+}
+
+enum CircleExitStatus {
+  PENDING_SETTLEMENT
+  COMPLETED
+  CANCELLED
+}
+
+model CircleExitRequest {
+  id          String @id @default(uuid()) @db.Uuid
+  circleId    String @map("circle_id") @db.Uuid
+  userId      String @map("user_id") @db.Uuid
+  status      CircleExitStatus @default(PENDING_SETTLEMENT)
+  reason      String
+  createdAt   DateTime @default(now()) @map("created_at")
+  resolvedAt  DateTime? @map("resolved_at")
+  circle      Circle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+
+  @@index([circleId, userId, status])
+  @@map("circle_exit_requests")
 }
 
 // An invite to join a Circle, addressed to a SurePesa user (by phone or user id).
