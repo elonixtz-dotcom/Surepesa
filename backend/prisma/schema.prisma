@@ -1226,9 +1226,30 @@ model CircleGoal {
   approvers     CircleGoalApprover[]
   acceptances   CircleGoalPolicyAcceptance[]
   withdrawals   CircleWithdrawal[]
+  disputes      CircleGoalDispute[]
 
   @@index([circleId, status])
   @@map("circle_goals")
+}
+
+enum CircleDisputeStatus {
+  OPEN
+  WITHDRAWN
+  RESOLVED
+}
+
+model CircleGoalDispute {
+  id          String @id @default(uuid()) @db.Uuid
+  goalId      String @map("goal_id") @db.Uuid
+  raisedById  String @map("raised_by_id") @db.Uuid
+  reason      String
+  status      CircleDisputeStatus @default(OPEN)
+  createdAt   DateTime @default(now()) @map("created_at")
+  resolvedAt  DateTime? @map("resolved_at")
+  goal        CircleGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+
+  @@index([goalId, status])
+  @@map("circle_goal_disputes")
 }
 
 // Immutable per-member planned amounts; acceptance uses the goal policy version.
