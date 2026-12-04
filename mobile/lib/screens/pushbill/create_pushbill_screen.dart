@@ -10,7 +10,10 @@ import 'pushbill_detail_screen.dart';
 /// Starts a PushBill request: where to pay, how much, and who should pay it.
 /// The server verifies the destination before the payer is ever notified.
 class CreatePushBillScreen extends StatefulWidget {
-  const CreatePushBillScreen({super.key, this.initialMode = 'STANDARD'});
+  const CreatePushBillScreen({super.key, this.initialMode = 'STANDARD', this.initialPayer, this.initialCircleName});
+
+  final CircleMemberView? initialPayer;
+  final String? initialCircleName;
 
   final String initialMode;
 
@@ -33,8 +36,8 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   String? _billerCode;
   Map<String, dynamic>? _inquiry;
   bool _lookingUp = false;
-  CircleMemberView? _circlePayer;
-  String? _payerCircleName;
+  late CircleMemberView? _circlePayer = widget.initialPayer;
+  late String? _payerCircleName = widget.initialCircleName;
   bool _choosingPayer = false;
 
   Future<void> _chooseCirclePayer() async {
