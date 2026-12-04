@@ -119,6 +119,9 @@ export interface CreateFundedGoalInput {
   targetAmount: bigint;
   dueDate?: Date;
   expectedPerMember?: bigint;
+  contributionModel?: 'EQUAL' | 'CUSTOM' | 'GROUP_LUMP_SUM';
+  planPeriods?: number;
+  commitments?: { userId: string; amount: bigint }[];
   frequency?: 'ONCE' | 'WEEKLY' | 'MONTHLY';
   releasePolicy: ReleasePolicy;
   /** JOINT_APPROVAL: the members who must approve releases. */
@@ -132,6 +135,35 @@ export async function createFundedGoal(userId: string, circleId: string, input: 
   const member = await activeMember(circleId, userId);
   if (member.role === 'MEMBER') throw new AppError('CIRCLE_FORBIDDEN', 'Only the Circle owner or an admin can create goals', 403);
   if (input.targetAmount <= 0n) throw new AppError('INVALID_AMOUNT', 'The goal target must be greater than zero', 400);
+
+  const model = input.contributionModel ?? 'EQUAL';
+  const commitments = input.commitments ?? [];
+  if (model !== 'EQUAL' || input.planPeriods !== undefined || commitments.length) {
+    if (!Number.isInteger(input.planPeriods) || input.planPeriods! < 1 || input.planPeriods! > 24 || !input.dueDate || input.dueDate <= new Date()) {
+      throw new AppError('INVALID_PLAN', 'Choose a future due date and 1 to 24 contribution periods', 400);
+    }
+    if (model === 'GROUP_LUMP_SUM') {
+      if (commitments.length || input.expectedPerMember !== undefined || input.frequency !== 'ONCE' || input.planPeriods !== 1) {
+        throw new AppError('INVALID_PLAN', 'A group lump sum has one collective target and no individual commitments', 400);
+      }
+    } else {
+      if (input.frequency !== 'MONTHLY') throw new AppError('INVALID_PLAN', 'Use monthly contributions for this plan', 400);
+      const active = await prisma.circleMember.findMany({ where: { circleId, status: 'ACTIVE' }, select: { userId: true } });
+      const ids = new Set(commitments.map(c => c.userId));
+      if (ids.size !== commitments.length || ids.size !== active.length || active.some(m => !ids.has(m.userId))) {
+        throw new AppError('INVALID_COMMITMENTS', 'Include every current active member exactly once', 400);
+      }
+      if (commitments.some(c => c.amount < 0n || c.amount > 999999999999999999n || c.amount % 100n !== 0n)) {
+        throw new AppError('INVALID_COMMITMENTS', 'Commitments must be nonnegative whole shillings', 400);
+      }
+      if (model === 'EQUAL' && (!input.expectedPerMember || commitments.some(c => c.amount !== input.expectedPerMember))) {
+        throw new AppError('INVALID_COMMITMENTS', 'Equal commitments must match the monthly amount', 400);
+      }
+      if (model === 'CUSTOM' && input.expectedPerMember !== undefined) throw new AppError('INVALID_PLAN', 'Custom plans use member-specific amounts', 400);
+      const planned = commitments.reduce((sum, c) => sum + c.amount, 0n) * BigInt(input.planPeriods!);
+      if (planned < input.targetAmount) throw new AppError('PLAN_BELOW_TARGET', 'The proposed commitments do not cover the goal target', 400);
+    }
+  }
 
   const approverIds = [...new Set(input.approverUserIds ?? [])];
   if (input.releasePolicy === 'JOINT_APPROVAL') {
@@ -150,11 +182,16 @@ export async function createFundedGoal(userId: string, circleId: string, input: 
         targetAmount: input.targetAmount,
         dueDate: input.dueDate,
         expectedPerMember: input.expectedPerMember,
+        contributionModel: model,
+        planPeriods: input.planPeriods,
         frequency: input.frequency,
         funding: 'FUNDED',
         releasePolicy: input.releasePolicy,
       },
     });
+    if (commitments.length) {
+      await tx.circleGoalCommitment.createMany({ data: commitments.map(c => ({ goalId: goal.id, userId: c.userId, amount: c.amount })) });
+    }
     const wallet = await tx.wallet.create({
       data: { kind: 'CIRCLE_GOAL', systemCode: goalWalletCode(goal.id, circle.currencyCode), currencyCode: circle.currencyCode },
     });
@@ -495,17 +532,19 @@ export async function cancelWithdrawal(userId: string, withdrawalId: string): Pr
 export async function getGoalFunding(userId: string, goalId: string) {
   const goal = await loadFundedGoal(goalId);
   await activeMember(goal.circleId, userId);
-  const [members, contributions, withdrawals, approvers, accepted] = await Promise.all([
+  const [members, contributions, withdrawals, approvers, accepted, commitments] = await Promise.all([
     prisma.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, include: { user: { include: { profile: true } } } }),
     prisma.contributionRecord.groupBy({ by: ['memberId'], where: { goalId, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true } }),
     prisma.circleWithdrawal.findMany({ where: { goalId }, orderBy: { createdAt: 'desc' }, include: { approvals: true, business: { select: { tradingName: true, merchantCode: true } } } }),
     prisma.circleGoalApprover.findMany({ where: { goalId }, select: { userId: true } }),
     prisma.circleGoalPolicyAcceptance.findMany({ where: { goalId, policyVersion: goal.policyVersion }, select: { userId: true } }),
+    prisma.circleGoalCommitment.findMany({ where: { goalId } }),
   ]);
   const paidBy = new Map(contributions.map((c) => [c.memberId, c._sum.amount ?? 0n]));
   const confirmed = [...paidBy.values()].reduce((a, b) => a + b, 0n);
   const now = new Date();
-  const periods = periodsElapsed(goal.frequency, goal.createdAt, now);
+  const periods = Math.max(0, Math.min(goal.planPeriods ?? Number.MAX_SAFE_INTEGER, periodsElapsed(goal.frequency, goal.createdAt, now)));
+  const plannedBy = new Map(commitments.map(c => [c.userId, c.amount]));
   const acceptedSet = new Set(accepted.map((a) => a.userId));
 
   return {
@@ -517,12 +556,15 @@ export async function getGoalFunding(userId: string, goalId: string) {
     approverUserIds: approvers.map((a) => a.userId),
     members: members.map((m) => {
       const paid = paidBy.get(m.id) ?? 0n;
-      const expectedToDate = goal.expectedPerMember ? goal.expectedPerMember * BigInt(periods) : null;
-      const expectedBeforeThisPeriod = goal.expectedPerMember ? goal.expectedPerMember * BigInt(Math.max(0, periods - 1)) : null;
+      const commitment = goal.contributionModel === 'GROUP_LUMP_SUM' ? null :
+        plannedBy.get(m.userId) ?? (goal.planPeriods == null ? goal.expectedPerMember : null);
+      const expectedToDate = commitment != null ? commitment * BigInt(periods) : null;
+      const expectedBeforeThisPeriod = commitment != null ? commitment * BigInt(Math.max(0, periods - 1)) : null;
       return {
         userId: m.userId,
         name: m.user.profile ? `${m.user.profile.firstName} ${m.user.profile.lastName}`.trim() : null,
         acceptedPolicy: acceptedSet.has(m.userId),
+        commitment,
         paid,
         due: expectedToDate != null && expectedToDate > paid ? expectedToDate - paid : 0n,
         missed: expectedBeforeThisPeriod != null && expectedBeforeThisPeriod > paid ? expectedBeforeThisPeriod - paid : 0n,
