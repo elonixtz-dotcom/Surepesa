@@ -17,7 +17,29 @@ interface KycDetail {
   rejectionReason: string | null;
   customer: { id: string; name: string; phoneNumber: string | null; email: string | null; joinedAt: string } | null;
   documents: { id: string; type: string; mimeType: string; sizeBytes: number; sha256: string; url: string }[];
+  stage: string;
+  decisionSource: string | null;
+  selfieAttempts: number;
+  checks: {
+    id: string;
+    kind: string;
+    provider: string;
+    status: 'PASSED' | 'FAILED' | 'REVIEW' | 'ERROR';
+    score: number | null;
+    reasonCode: string | null;
+    details: { registry?: Record<string, string | null>; otherUserId?: string } | null;
+    createdAt: string;
+  }[];
 }
+
+const CHECK_LABEL: Record<string, string> = {
+  NIDA_LOOKUP: 'NIDA registry match',
+  LIVENESS: 'Selfie liveness',
+  FACE_MATCH: 'Face match to NIDA photo',
+  DUPLICATE_IDENTITY: 'One identity per account',
+};
+
+const CHECK_TONE: Record<string, string> = { PASSED: 'APPROVED', FAILED: 'REJECTED', REVIEW: 'PENDING', ERROR: 'PENDING' };
 
 export function KycDetailPage() {
   const { id } = useParams();
@@ -33,7 +55,8 @@ export function KycDetailPage() {
     setBusy(true);
     try {
       await api(`/kyc/${k!.id}/approve`, { method: 'POST', body: {} });
-      toast('Identity approved. The customer can now send money.');
+      const passedSelfie = ['LIVENESS', 'FACE_MATCH', 'NIDA_LOOKUP'].every((kind) => k!.checks.filter((c) => c.kind === kind).at(-1)?.status === 'PASSED');
+      toast(passedSelfie ? 'Approved at Tier 2 (NIDA and selfie passed).' : 'Approved at Tier 1. Higher limits need a passed NIDA and selfie check.');
       reload();
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Approval failed', 'bad');
@@ -58,6 +81,39 @@ export function KycDetailPage() {
       />
       {k.status === 'PENDING' && k.documents.length === 0 && (
         <div className="alert warn" style={{ marginBottom: 16 }}>No documents have been uploaded. Approval is disabled until the customer uploads their ID.</div>
+      )}
+      {k.checks.length > 0 && (
+        <div className="card card-pad" style={{ marginBottom: 16 }}>
+          <h2 style={{ marginBottom: 4 }}>Automated checks</h2>
+          <p className="muted" style={{ fontSize: 12, marginBottom: 12 }}>
+            {humanize(k.stage)}{k.decisionSource ? ` · decided ${k.decisionSource.toLowerCase()}` : ''} · {k.selfieAttempts} selfie attempt{k.selfieAttempts === 1 ? '' : 's'}. Simulated providers in this environment.
+          </p>
+          <table className="table">
+            <thead><tr><th>Check</th><th>Result</th><th>Score</th><th>Reason</th><th>Provider</th><th>When</th></tr></thead>
+            <tbody>
+              {k.checks.map((c) => (
+                <tr key={c.id}>
+                  <td>{CHECK_LABEL[c.kind] ?? humanize(c.kind)}</td>
+                  <td><Badge value={CHECK_TONE[c.status] ?? c.status} label={humanize(c.status)} /></td>
+                  <td className="mono">{c.score ?? '—'}</td>
+                  <td>{c.reasonCode ? humanize(c.reasonCode) : '—'}{c.details?.otherUserId && <> · <Link to={`/customers/${c.details.otherUserId}`}>other account</Link></>}</td>
+                  <td className="muted">{c.provider}</td>
+                  <td className="muted">{when(c.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {(() => {
+            const reg = k.checks.filter((c) => c.kind === 'NIDA_LOOKUP' && c.details?.registry).at(-1)?.details?.registry;
+            return reg ? (
+              <dl className="kv" style={{ marginTop: 12 }}>
+                <dt>NIDA name</dt><dd>{[reg.firstName, reg.middleName, reg.lastName].filter(Boolean).join(' ')}</dd>
+                <dt>NIDA date of birth</dt><dd>{day(reg.dateOfBirth)}</dd>
+                <dt>NIDA sex</dt><dd>{reg.sex}</dd>
+              </dl>
+            ) : null;
+          })()}
+        </div>
       )}
       <div className="grid cols-2">
         <div className="card card-pad">

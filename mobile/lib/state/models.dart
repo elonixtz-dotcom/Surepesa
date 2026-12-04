@@ -28,6 +28,7 @@ class Me {
     required this.phoneNumber,
     required this.status,
     required this.kycStatus,
+    this.kycTier = 'TIER_0',
     required this.hasPin,
     required this.firstName,
     required this.lastName,
@@ -42,6 +43,7 @@ class Me {
       phoneNumber: j['phoneNumber'] as String?,
       status: j['status'] as String,
       kycStatus: j['kycStatus'] as String,
+      kycTier: j['kycTier'] as String? ?? 'TIER_0',
       hasPin: j['hasPin'] as bool? ?? false,
       firstName: profile?['firstName'] as String?,
       lastName: profile?['lastName'] as String?,
@@ -56,6 +58,9 @@ class Me {
   final String? phoneNumber;
   final String status;
   final String kycStatus;
+
+  /// TIER_0 (unverified), TIER_1 (ID checked), TIER_2 (NIDA + selfie): sets send limits.
+  final String kycTier;
 
   /// Whether a transaction PIN is set. Payments out of the wallet need one.
   final bool hasPin;

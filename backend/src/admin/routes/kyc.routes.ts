@@ -8,6 +8,7 @@ import { presignGet } from '../../lib/storage';
 import { audit } from '../audit';
 import { requirePermission } from '../auth';
 import { displayName, pageParams } from '../present';
+import { applyManualDecision } from '../../modules/kyc/kyc.service';
 
 /** KYC review queue for Compliance / System Controller. Document links are 5-minute presigned URLs. */
 export const kycReviewRouter = Router();
@@ -24,7 +25,8 @@ const userSelect = {
 kycReviewRouter.get('/kyc', async (req, res) => {
   const { skip, take, page, pageSize } = pageParams(req.query);
   const status = z.nativeEnum(KycStatus).default('PENDING').parse(req.query.status || undefined);
-  const where = { status };
+  // While a customer is still taking their selfie the case is theirs, not the queue's.
+  const where = status === 'PENDING' ? { status, stage: { in: ['IN_REVIEW', 'DETAILS'] as ('IN_REVIEW' | 'DETAILS')[] } } : { status };
   const [total, items] = await Promise.all([
     prisma.kycSubmission.count({ where }),
     prisma.kycSubmission.findMany({ relationLoadStrategy: 'join',
@@ -32,7 +34,7 @@ kycReviewRouter.get('/kyc', async (req, res) => {
       skip,
       take,
       orderBy: { submittedAt: status === 'PENDING' ? 'asc' : 'desc' }, // oldest first while waiting
-      include: { user: { select: userSelect }, _count: { select: { documents: true } } },
+      include: { user: { select: userSelect }, _count: { select: { documents: true } }, checks: { orderBy: { createdAt: 'asc' } } },
     }),
   ]);
   res.json({
@@ -46,6 +48,10 @@ kycReviewRouter.get('/kyc', async (req, res) => {
       idType: k.idType,
       idNumber: k.idNumber,
       documents: k._count.documents,
+      stage: k.stage,
+      decisionSource: k.decisionSource,
+      // Latest verdict per automated check, e.g. { NIDA_LOOKUP: 'PASSED', FACE_MATCH: 'REVIEW' }.
+      checks: Object.fromEntries(k.checks.map((c) => [c.kind, c.status])),
       customer: k.user ? { id: k.user.id, name: displayName(k.user), phoneNumber: k.user.phoneNumber } : null,
       submittedAt: k.submittedAt,
     })),
@@ -55,7 +61,12 @@ kycReviewRouter.get('/kyc', async (req, res) => {
 kycReviewRouter.get('/kyc/:id', async (req, res) => {
   const k = await prisma.kycSubmission.findUnique({ relationLoadStrategy: 'join',
     where: { id: String(req.params.id) },
-    include: { user: { select: userSelect }, documents: true, reviewedBy: { select: { fullName: true } } },
+    include: {
+      user: { select: { ...userSelect, kycTier: true } },
+      documents: true,
+      checks: { orderBy: { createdAt: 'asc' } },
+      reviewedBy: { select: { fullName: true } },
+    },
   });
   if (!k) throw new AppError('KYC_NOT_FOUND', 'Submission not found', 404);
   await audit({ actorId: req.admin!.id, action: 'KYC_VIEWED', entityType: 'KycSubmission', entityId: k.id, ipAddress: req.ip });
@@ -71,8 +82,21 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
     reviewedAt: k.reviewedAt,
     reviewedBy: k.reviewedBy?.fullName ?? null,
     rejectionReason: k.rejectionReason,
+    stage: k.stage,
+    decisionSource: k.decisionSource,
+    selfieAttempts: k.selfieAttempts,
+    checks: k.checks.map((c) => ({
+      id: c.id,
+      kind: c.kind,
+      provider: c.provider,
+      status: c.status,
+      score: c.score,
+      reasonCode: c.reasonCode,
+      details: c.details,
+      createdAt: c.createdAt,
+    })),
     customer: k.user
-      ? { id: k.user.id, name: displayName(k.user), phoneNumber: k.user.phoneNumber, email: k.user.email, profileDateOfBirth: k.user.profile?.dateOfBirth, joinedAt: k.user.createdAt }
+      ? { id: k.user.id, name: displayName(k.user), phoneNumber: k.user.phoneNumber, email: k.user.email, profileDateOfBirth: k.user.profile?.dateOfBirth, joinedAt: k.user.createdAt, kycTier: k.user.kycTier }
       : null,
     documents: await Promise.all(
       k.documents.map(async (d) => ({
@@ -88,23 +112,39 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
 });
 
 async function decide(id: string, adminId: string, decision: 'APPROVED' | 'REJECTED', reason?: string) {
-  return prisma.$transaction(async (tx) => {
-    const k = await tx.kycSubmission.findUnique({ where: { id } });
-    if (!k) throw new AppError('KYC_NOT_FOUND', 'Submission not found', 404);
-    if (k.status !== 'PENDING') throw new AppError('ALREADY_REVIEWED', `Submission is already ${k.status.toLowerCase()}`, 409);
-
-    const updated = await tx.kycSubmission.update({
-      where: { id },
-      data: { status: decision, reviewedById: adminId, reviewedAt: new Date(), rejectionReason: reason ?? null },
-    });
-    if (k.userId) await tx.user.update({ where: { id: k.userId }, data: { kycStatus: decision } });
-    if (k.businessId) await tx.business.update({ where: { id: k.businessId }, data: { kycStatus: decision } });
+  const result = await prisma.$transaction(async (tx) => {
+    const before = await tx.kycSubmission.findUnique({ where: { id }, select: { status: true, userId: true } });
+    const { tier } = await applyManualDecision(tx, id, adminId, decision, reason);
     await audit(
-      { actorId: adminId, action: decision === 'APPROVED' ? 'KYC_APPROVED' : 'KYC_REJECTED', entityType: 'KycSubmission', entityId: id, before: { status: k.status }, after: { status: decision, reason } },
+      {
+        actorId: adminId,
+        action: decision === 'APPROVED' ? 'KYC_APPROVED' : 'KYC_REJECTED',
+        entityType: 'KycSubmission',
+        entityId: id,
+        before: { status: before?.status },
+        after: { status: decision, reason, kycTier: tier },
+      },
       tx,
     );
-    return updated;
+    return { userId: before?.userId ?? null, tier };
   }, TX_OPTIONS);
+  if (result.userId) {
+    await prisma.notification.create({
+      data: {
+        userId: result.userId,
+        channel: 'IN_APP',
+        title: decision === 'APPROVED' ? 'Identity verified' : 'Verification not approved',
+        body:
+          decision === 'APPROVED'
+            ? result.tier === 'TIER_2'
+              ? 'You are fully verified. Higher limits are now active.'
+              : 'Your identity is verified. You can now send money.'
+            : `We could not verify your identity: ${reason}`,
+        data: { kind: 'KYC' },
+      },
+    });
+  }
+  return prisma.kycSubmission.findUniqueOrThrow({ where: { id } });
 }
 
 kycReviewRouter.post('/kyc/:id/approve', async (req, res) => {

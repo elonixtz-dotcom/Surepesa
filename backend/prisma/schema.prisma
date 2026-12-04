@@ -83,6 +83,39 @@ enum KycStatus {
   REJECTED
 }
 
+/// Verification level: decides send limits (see kyc-limits.ts).
+enum KycTier {
+  TIER_0 // phone only: can receive, cannot send
+  TIER_1 // identity document checked (NIDA match or staff-reviewed ID)
+  TIER_2 // NIDA match + selfie liveness + face match
+}
+
+enum KycStage {
+  DETAILS // legacy document flow: waiting for uploads / review
+  AWAITING_SELFIE // NIDA matched; selfie liveness + face match next
+  IN_REVIEW // needs a compliance officer
+  DECIDED
+}
+
+enum KycCheckKind {
+  NIDA_LOOKUP
+  LIVENESS
+  FACE_MATCH
+  DUPLICATE_IDENTITY
+}
+
+enum KycCheckStatus {
+  PASSED
+  FAILED
+  REVIEW // inconclusive: a person decides
+  ERROR // provider unavailable
+}
+
+enum KycDecisionSource {
+  AUTOMATED
+  MANUAL
+}
+
 enum KycDocumentType {
   NATIONAL_ID // NIDA
   PASSPORT
@@ -207,6 +240,8 @@ model User {
   pinLockedAt     DateTime?   @map("pin_locked_at")
   phoneVerifiedAt DateTime?   @map("phone_verified_at")
   kycStatus       KycStatus   @default(NOT_STARTED) @map("kyc_status") // denormalised from latest submission
+  kycTier         KycTier     @default(TIER_0) @map("kyc_tier")
+  nationalIdHash  String?     @unique @map("national_id_hash") // sha256 of the verified NIN: one NIDA identity per account
   lastLoginAt     DateTime?   @map("last_login_at")
   createdAt       DateTime    @default(now()) @map("created_at")
   updatedAt       DateTime    @updatedAt @map("updated_at")
@@ -432,25 +467,31 @@ model RefreshToken {
 // ───────────────────────────── KYC ──────────────────────────────
 
 model KycSubmission {
-  id              String          @id @default(uuid()) @db.Uuid
-  userId          String?         @map("user_id") @db.Uuid // individual KYC
-  businessId      String?         @map("business_id") @db.Uuid // business KYB
-  status          KycStatus       @default(PENDING)
+  id                     String             @id @default(uuid()) @db.Uuid
+  userId                 String?            @map("user_id") @db.Uuid // individual KYC
+  businessId             String?            @map("business_id") @db.Uuid // business KYB
+  status                 KycStatus          @default(PENDING)
   // Snapshot of what was declared at submission time (profile may change later).
-  fullName        String          @map("full_name")
-  dateOfBirth     DateTime?       @map("date_of_birth") @db.Date
-  idType          KycDocumentType @map("id_type")
-  idNumber        String          @map("id_number")
-  declaredData    Json?           @map("declared_data")
-  submittedAt     DateTime        @default(now()) @map("submitted_at")
-  reviewedById    String?         @map("reviewed_by_id") @db.Uuid
-  reviewedAt      DateTime?       @map("reviewed_at")
-  rejectionReason String?         @map("rejection_reason")
+  fullName               String             @map("full_name")
+  dateOfBirth            DateTime?          @map("date_of_birth") @db.Date
+  idType                 KycDocumentType    @map("id_type")
+  idNumber               String             @map("id_number")
+  declaredData           Json?              @map("declared_data")
+  submittedAt            DateTime           @default(now()) @map("submitted_at")
+  reviewedById           String?            @map("reviewed_by_id") @db.Uuid
+  reviewedAt             DateTime?          @map("reviewed_at")
+  rejectionReason        String?            @map("rejection_reason")
+  stage                  KycStage           @default(DETAILS)
+  decisionSource         KycDecisionSource? @map("decision_source")
+  livenessNonce          String?            @map("liveness_nonce") // binds a selfie to a fresh capture session
+  livenessNonceExpiresAt DateTime?          @map("liveness_nonce_expires_at")
+  selfieAttempts         Int                @default(0) @map("selfie_attempts")
 
   user       User?         @relation(fields: [userId], references: [id])
   business   Business?     @relation(fields: [businessId], references: [id])
   reviewedBy AdminUser?    @relation(fields: [reviewedById], references: [id])
   documents  KycDocument[]
+  checks     KycCheck[]
 
   @@index([status, submittedAt])
   @@index([userId])
@@ -472,6 +513,25 @@ model KycDocument {
 
   @@index([submissionId])
   @@map("kyc_documents")
+}
+
+/// One automated check on a submission. Raw biometric templates are never stored: only the
+/// provider's verdict, a 0-100 score and a reason code.
+model KycCheck {
+  id           String         @id @default(uuid()) @db.Uuid
+  submissionId String         @map("submission_id") @db.Uuid
+  kind         KycCheckKind
+  provider     String
+  status       KycCheckStatus
+  score        Int? // 0-100
+  reasonCode   String?        @map("reason_code")
+  details      Json? // staff-only: e.g. the registry name fields that were compared
+  createdAt    DateTime       @default(now()) @map("created_at")
+
+  submission KycSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@index([submissionId, kind])
+  @@map("kyc_checks")
 }
 
 // ────────────────────────── Money core ──────────────────────────

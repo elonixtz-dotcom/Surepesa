@@ -1,4 +1,5 @@
 import { CircleGoal, CircleMember, CircleWithdrawal, Prisma, Transaction } from '@prisma/client';
+import { assertWithinKycLimits } from '../kyc/kyc-limits';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError, PaymentRejectedError } from '../../lib/errors';
 import { verifyPin } from '../../services/pin.service';
@@ -201,6 +202,7 @@ export async function contributeToGoal(
   await verifyPin(userId, pin);
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
   assertCanSend(user);
+  await assertWithinKycLimits(user, amount, `circle-contribution:${goal.id}:${idempotencyKey}`);
 
   const source = await getOrCreateUserWallet(prisma, userId, goal.wallet.currencyCode);
   const actor: Actor = { type: 'USER', id: userId };

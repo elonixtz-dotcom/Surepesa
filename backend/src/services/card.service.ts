@@ -1,4 +1,5 @@
 import { Prisma, Transaction, VirtualCard, Wallet } from '@prisma/client';
+import { assertWithinKycLimits } from '../modules/kyc/kyc-limits';
 import { prisma } from '../lib/prisma';
 import { AppError, PaymentRejectedError } from '../lib/errors';
 import { defaultCardIssuer, getCardIssuer } from '../providers';
@@ -191,7 +192,9 @@ export async function closeCard(userId: string, cardId: string): Promise<Virtual
 export async function loadCard(userId: string, cardId: string, amount: bigint, idempotencyKey: string): Promise<Transaction> {
   const card = await loadOwnCard(userId, cardId);
   if (!['ACTIVE', 'FROZEN'].includes(card.status)) throw new PaymentRejectedError('CARD_NOT_ACTIVE', 'This card cannot be loaded');
-  assertCanSend(await loadUser(userId));
+  const user = await loadUser(userId);
+  assertCanSend(user);
+  await assertWithinKycLimits(user, amount, idempotencyKey);
   return moveBetweenWalletAndCard('CARD_LOAD', userId, card, amount, idempotencyKey);
 }
 
