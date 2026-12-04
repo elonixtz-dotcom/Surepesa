@@ -27,6 +27,7 @@ async function userWithAccount(suffix = '') {
       passwordHash: 'test',
       status: 'ACTIVE',
       kycStatus: 'APPROVED',
+      kycTier: 'TIER_2',
       profile: { create: { firstName: 'Test', lastName: 'Customer' } },
       paymentMethods: {
         create: { type: 'MOBILE_MONEY', provider: 'SIMULATED', accountNumber, maskedNumber: '07** *** ***', status: 'VERIFIED' },

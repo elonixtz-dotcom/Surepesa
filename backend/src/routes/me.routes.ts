@@ -23,6 +23,7 @@ async function loadMe(userId: string) {
     accountType: user.accountType,
     status: user.status,
     kycStatus: user.kycStatus,
+    kycTier: user.kycTier,
     hasPin: Boolean(user.pinHash),
     profile: user.profile,
     wallets: user.wallets.map((w) => ({

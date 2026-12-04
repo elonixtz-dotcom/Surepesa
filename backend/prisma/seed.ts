@@ -80,7 +80,7 @@ async function main() {
   const billerOwner = await prisma.user.upsert({
     where: { phoneNumber: '+255600000001' },
     update: {},
-    create: { phoneNumber: '+255600000001', passwordHash: 'system-no-login', status: 'ACTIVE', kycStatus: 'APPROVED' },
+    create: { phoneNumber: '+255600000001', passwordHash: 'system-no-login', status: 'ACTIVE', kycStatus: 'APPROVED', kycTier: 'TIER_2' },
   });
   const BILLERS = [
     { code: 'LUKU', name: 'TANESCO LUKU', category: 'ELECTRICITY', referenceLabel: 'Meter number', referencePattern: '^[0-9]{11}$', merchantCode: 'SPBLUKU01' },

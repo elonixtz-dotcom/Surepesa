@@ -12,8 +12,8 @@ const TONES: Record<string, 'good' | 'warn' | 'bad' | 'info' | ''> = {
   URGENT: 'bad', HIGH: 'warn', NORMAL: '', LOW: '',
 };
 
-export function Badge({ value }: { value: string }) {
-  return <span className={`badge ${TONES[value] ?? ''}`}>{humanize(value)}</span>;
+export function Badge({ value, label }: { value: string; label?: string }) {
+  return <span className={`badge ${TONES[value] ?? ''}`}>{label ?? humanize(value)}</span>;
 }
 
 export function PartyCell({ party }: { party: Party | null }) {
