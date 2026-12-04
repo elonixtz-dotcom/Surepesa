@@ -2,6 +2,8 @@ import { CircleGoal, CircleMember, CircleWithdrawal, Prisma, Transaction } from 
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError, PaymentRejectedError } from '../../lib/errors';
 import { verifyPin } from '../../services/pin.service';
+import { postLedgerLines } from '../../services/ledger.service';
+import { newTransactionReference } from '../../lib/reference';
 import { getOrCreateBusinessWallet, getOrCreateUserWallet } from '../../services/wallet.service';
 import { Actor, assertCanSend, openTransaction, run, settle, transferLines } from '../../services/payment.service';
 
@@ -90,8 +92,8 @@ async function hasAcceptedCurrentPolicy(goal: CircleGoal, userId: string): Promi
 }
 
 /** Money in the goal wallet not already promised to a pending or approved withdrawal. */
-async function unreservedBalance(goalId: string, walletBalance: bigint, excludeId?: string): Promise<bigint> {
-  const reserved = await prisma.circleWithdrawal.aggregate({
+async function unreservedBalance(db: Db, goalId: string, walletBalance: bigint, excludeId?: string): Promise<bigint> {
+  const reserved = await db.circleWithdrawal.aggregate({
     where: { goalId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] }, ...(excludeId ? { id: { not: excludeId } } : {}) },
     _sum: { amount: true },
   });
@@ -99,11 +101,11 @@ async function unreservedBalance(goalId: string, walletBalance: bigint, excludeI
 }
 
 /** A member's own confirmed money in the goal, net of what they already took out. */
-export async function memberAllocation(goalId: string, memberId: string, userId: string): Promise<bigint> {
+export async function memberAllocation(goalId: string, memberId: string, userId: string, db: Db = prisma, excludeWithdrawalId?: string): Promise<bigint> {
   const [paidIn, takenOut] = await Promise.all([
-    prisma.contributionRecord.aggregate({ where: { goalId, memberId, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true } }),
-    prisma.circleWithdrawal.aggregate({
-      where: { goalId, requesterId: userId, status: { in: ['PENDING_APPROVAL', 'APPROVED', 'EXECUTED'] } },
+    db.contributionRecord.aggregate({ where: { goalId, memberId, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true } }),
+    db.circleWithdrawal.aggregate({
+      where: { goalId, requesterId: userId, status: { in: ['PENDING_APPROVAL', 'APPROVED', 'EXECUTED'] }, ...(excludeWithdrawalId ? { id: { not: excludeWithdrawalId } } : {}) },
       _sum: { amount: true },
     }),
   ]);
@@ -263,74 +265,51 @@ export async function requestWithdrawal(userId: string, goalId: string, input: R
   if (input.amount <= 0n) throw new AppError('INVALID_AMOUNT', 'Enter an amount greater than zero', 400);
   const goal = await loadFundedGoal(goalId);
   const member = await activeMember(goal.circleId, userId);
-  if (!(await hasAcceptedCurrentPolicy(goal, userId))) {
-    throw new AppError('GOAL_POLICY_NOT_ACCEPTED', "Accept the goal's withdrawal rules first", 409);
-  }
+  if (!(await hasAcceptedCurrentPolicy(goal, userId))) throw new AppError('GOAL_POLICY_NOT_ACCEPTED', "Accept the goal's withdrawal rules first", 409);
   const policy = goal.releasePolicy;
-
-  if (policy === 'DIRECT_PAYMENT' && input.destination !== 'MERCHANT') {
-    throw new AppError('DIRECT_PAYMENT_ONLY', 'This goal only pays merchants directly', 400);
-  }
-  if (policy === 'INDIVIDUAL_ALLOCATION' && input.destination !== 'MEMBER_WALLET') {
-    throw new AppError('OWN_WALLET_ONLY', 'Withdraw your allocation to your own wallet', 400);
-  }
+  if (policy === 'DIRECT_PAYMENT' && input.destination !== 'MERCHANT') throw new AppError('DIRECT_PAYMENT_ONLY', 'This goal only pays merchants directly', 400);
+  if (policy === 'INDIVIDUAL_ALLOCATION' && input.destination !== 'MEMBER_WALLET') throw new AppError('OWN_WALLET_ONLY', 'Withdraw your allocation to your own wallet', 400);
 
   let businessId: string | undefined;
   if (input.destination === 'MERCHANT') {
-    const business = input.merchantCode
-      ? await prisma.business.findUnique({ where: { merchantCode: input.merchantCode.toUpperCase() } })
-      : null;
+    const business = input.merchantCode ? await prisma.business.findUnique({ where: { merchantCode: input.merchantCode.toUpperCase() } }) : null;
     if (!business || !business.isActive) throw new AppError('DESTINATION_NOT_FOUND', 'No active merchant uses this Lipa Namba', 404);
     businessId = business.id;
   }
-
-  if ((await unreservedBalance(goal.id, goal.wallet.balance)) < input.amount) {
-    throw new AppError('GOAL_FUNDS_INSUFFICIENT', 'The goal does not have enough unreserved funds', 422);
-  }
-  if (policy === 'INDIVIDUAL_ALLOCATION' && (await memberAllocation(goal.id, member.id, userId)) < input.amount) {
-    throw new AppError('ALLOCATION_EXCEEDED', 'You can only withdraw your own confirmed contributions', 422);
-  }
-
   const [activeMembers, otherApprovers] = await Promise.all([
     prisma.circleMember.count({ where: { circleId: goal.circleId, status: 'ACTIVE' } }),
     prisma.circleGoalApprover.count({ where: { goalId: goal.id, userId: { not: userId } } }),
   ]);
   const required = approvalsRequired(policy, activeMembers, otherApprovers);
-  if (policy === 'JOINT_APPROVAL' && required === 0) {
-    throw new AppError('NO_APPROVER', 'No other designated approver can approve this request', 409);
-  }
+  if (policy === 'JOINT_APPROVAL' && required === 0) throw new AppError('NO_APPROVER', 'No other designated approver can approve this request', 409);
 
+  // Serialize reservations on the goal wallet row to prevent two requests reserving the same funds.
   return prisma.$transaction(async (tx) => {
-    const w = await tx.circleWithdrawal.create({
-      data: {
-        goalId: goal.id,
-        requesterId: userId,
-        amount: input.amount,
-        currencyCode: goal.wallet.currencyCode,
-        destination: input.destination,
-        businessId,
-        reason: input.reason,
-        policy,
-        approvalsRequired: required,
-        status: required === 0 ? 'APPROVED' : 'PENDING_APPROVAL',
-        decidedAt: required === 0 ? new Date() : null,
-      },
-    });
+    const locked = await tx.$queryRawUnsafe<{ id: string; balance: bigint }[]>(
+      'SELECT id::text AS "id", balance FROM wallets WHERE id = $1::uuid FOR UPDATE', goal.wallet.id,
+    );
+    if (locked.length !== 1) throw new AppError('GOAL_WALLET_NOT_FOUND', 'Goal wallet not found', 409);
+    if ((await unreservedBalance(tx, goal.id, locked[0].balance)) < input.amount) {
+      throw new AppError('GOAL_FUNDS_INSUFFICIENT', 'The goal does not have enough unreserved funds', 422);
+    }
+    if (policy === 'INDIVIDUAL_ALLOCATION' && (await memberAllocation(goal.id, member.id, userId, tx)) < input.amount) {
+      throw new AppError('ALLOCATION_EXCEEDED', 'You can only withdraw your own confirmed contributions', 422);
+    }
+    const w = await tx.circleWithdrawal.create({ data: {
+      goalId: goal.id, requesterId: userId, amount: input.amount, currencyCode: goal.wallet.currencyCode,
+      destination: input.destination, businessId, reason: input.reason, policy, approvalsRequired: required,
+      status: required === 0 ? 'APPROVED' : 'PENDING_APPROVAL', decidedAt: required === 0 ? new Date() : null,
+    } });
     await event(tx, goal.circleId, 'WITHDRAWAL_REQUESTED', userId, { goalId: goal.id, withdrawalId: w.id, approvalsRequired: required });
     if (required > 0) {
-      const voters =
-        policy === 'JOINT_APPROVAL'
-          ? await tx.circleGoalApprover.findMany({ where: { goalId: goal.id, userId: { not: userId } }, select: { userId: true } })
-          : await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE', userId: { not: userId } }, select: { userId: true } });
-      await tx.notification.createMany({
-        data: voters.map((v) => ({
-          userId: v.userId,
-          channel: 'IN_APP' as const,
-          title: `${goal.circle.name}: approval needed`,
-          body: `A member asked to release funds from "${goal.title}". Open SurePesa to approve or reject.`,
-          data: { circleId: goal.circleId, goalId: goal.id, withdrawalId: w.id },
-        })),
-      });
+      const voters = policy === 'JOINT_APPROVAL'
+        ? await tx.circleGoalApprover.findMany({ where: { goalId: goal.id, userId: { not: userId } }, select: { userId: true } })
+        : await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE', userId: { not: userId } }, select: { userId: true } });
+      await tx.notification.createMany({ data: voters.map((v) => ({
+        userId: v.userId, channel: 'IN_APP' as const, title: goal.circle.name + ': approval needed',
+        body: 'A member asked to release funds from "' + goal.title + '". Open SurePesa to approve or reject.',
+        data: { circleId: goal.circleId, goalId: goal.id, withdrawalId: w.id },
+      })) });
     }
     return w;
   }, TX_OPTIONS);
@@ -402,44 +381,85 @@ export async function decideWithdrawal(userId: string, withdrawalId: string, dec
  * requester still enters their PIN. The idempotency key is fixed per withdrawal, so a
  * double tap or retry can never release twice.
  */
+/**
+ * Executes an internal simulated release atomically. The conditional withdrawal claim,
+ * transaction row, ledger posting and final state commit together. Cancellation cannot race it.
+ */
 export async function executeWithdrawal(userId: string, withdrawalId: string, pin: string): Promise<CircleWithdrawal> {
   const w = await prisma.circleWithdrawal.findUnique({ where: { id: withdrawalId } });
   if (!w || w.requesterId !== userId) throw new AppError('WITHDRAWAL_NOT_FOUND', 'Withdrawal request not found', 404);
   if (w.status === 'EXECUTED') return w;
   if (w.status !== 'APPROVED') throw new AppError('WITHDRAWAL_NOT_APPROVED', 'This request has not been approved', 409);
   await verifyPin(userId, pin);
-
   const goal = await loadFundedGoal(w.goalId);
   await activeMember(goal.circleId, userId);
-  const destination =
-    w.destination === 'MERCHANT'
-      ? await getOrCreateBusinessWallet(prisma, w.businessId!, w.currencyCode)
-      : await getOrCreateUserWallet(prisma, userId, w.currencyCode);
-  const actor: Actor = { type: 'USER', id: userId };
-
-  const opened = await openTransaction(
-    {
-      type: 'CIRCLE_RELEASE',
-      initiatorUserId: userId,
-      idempotencyKey: `circle-release:${w.id}`,
-      sourceWalletId: goal.wallet.id,
-      destinationWalletId: destination.id,
-      amount: w.amount,
-      currencyCode: w.currencyCode,
-      fee: 0n,
-      description: `${goal.circle.name}: release from ${goal.title}`,
-      metadata: { circleId: goal.circleId, goalId: goal.id, withdrawalId: w.id },
-    },
-    actor,
-  );
-  const txn = await run(opened, (t) => settle(t, async () => transferLines(goal.wallet.id, destination.id, t.amount, 0n, destination.id), actor));
-  if (txn.status !== 'SUCCESS') {
-    throw new PaymentRejectedError(txn.failureCode ?? 'RELEASE_FAILED', txn.failureReason ?? 'The release could not be completed');
+  assertCanSend(await prisma.user.findUniqueOrThrow({ where: { id: userId } }));
+  if (!(await hasAcceptedCurrentPolicy(goal, userId))) throw new AppError('GOAL_POLICY_NOT_ACCEPTED', 'Accept the current withdrawal rules first', 409);
+  if (w.destination === 'MERCHANT') {
+    const business = w.businessId ? await prisma.business.findUnique({ where: { id: w.businessId } }) : null;
+    if (!business?.isActive) throw new AppError('DESTINATION_NOT_FOUND', 'Merchant is unavailable', 409);
   }
+  const destination = w.destination === 'MERCHANT'
+    ? await getOrCreateBusinessWallet(prisma, w.businessId!, w.currencyCode)
+    : await getOrCreateUserWallet(prisma, userId, w.currencyCode);
+  const idempotencyKey = 'circle-release:' + w.id;
+
   return prisma.$transaction(async (tx) => {
+    // Competing execution/cancellation requests serialize on this conditional row update.
+    const claim = await tx.circleWithdrawal.updateMany({
+      where: { id: w.id, requesterId: userId, status: 'APPROVED' }, data: { status: 'EXECUTED' },
+    });
+    if (claim.count !== 1) {
+      const current = await tx.circleWithdrawal.findUniqueOrThrow({ where: { id: w.id } });
+      if (current.status === 'EXECUTED' && current.transactionId) return current;
+      throw new AppError('WITHDRAWAL_NOT_APPROVED', 'Withdrawal status changed; refresh and try again', 409);
+    }
+    const member = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId: goal.circleId, userId } } });
+    if (member?.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
+    const accepted = await tx.circleGoalPolicyAcceptance.findUnique({
+      where: { goalId_userId_policyVersion: { goalId: goal.id, userId, policyVersion: goal.policyVersion } },
+    });
+    if (!accepted) throw new AppError('GOAL_POLICY_NOT_ACCEPTED', 'Accept the current withdrawal rules first', 409);
+
+    // Keep other pending/approved reservations protected when this request is paid.
+    const locked = await tx.$queryRawUnsafe<{ id: string; balance: bigint }[]>(
+      'SELECT id::text AS "id", balance FROM wallets WHERE id = $1::uuid FOR UPDATE', goal.wallet.id,
+    );
+    if (locked.length !== 1) throw new AppError('GOAL_WALLET_NOT_FOUND', 'Goal wallet not found', 409);
+    if ((await unreservedBalance(tx, goal.id, locked[0].balance, w.id)) < w.amount) {
+      throw new AppError('GOAL_FUNDS_INSUFFICIENT', 'Other requests have reserved these funds', 409);
+    }
+    if (w.policy === 'INDIVIDUAL_ALLOCATION' && (await memberAllocation(goal.id, member.id, userId, tx, w.id)) < w.amount) {
+      throw new AppError('ALLOCATION_EXCEEDED', 'This request exceeds your remaining confirmed allocation', 409);
+    }
+
+    const existing = await tx.transaction.findUnique({
+      where: { initiatorUserId_idempotencyKey: { initiatorUserId: userId, idempotencyKey } },
+    });
+    if (existing && (existing.type !== 'CIRCLE_RELEASE' || existing.sourceWalletId !== goal.wallet.id ||
+      existing.destinationWalletId !== destination.id || existing.amount !== w.amount ||
+      existing.currencyCode !== w.currencyCode || existing.status !== 'SUCCESS')) {
+      throw new AppError('RELEASE_REVIEW_REQUIRED', 'An earlier release attempt needs reconciliation before continuing', 409);
+    }
+
+    let txn = existing;
+    if (!txn) {
+      txn = await tx.transaction.create({ data: {
+        reference: newTransactionReference(), type: 'CIRCLE_RELEASE', status: 'PROCESSING',
+        initiatorUserId: userId, idempotencyKey, sourceWalletId: goal.wallet.id, destinationWalletId: destination.id,
+        amount: w.amount, currencyCode: w.currencyCode, fee: 0n,
+        description: goal.circle.name + ': release from ' + goal.title,
+        metadata: { circleId: goal.circleId, goalId: goal.id, withdrawalId: w.id },
+        events: { create: { fromStatus: null, toStatus: 'PROCESSING', actorType: 'USER', actorId: userId } },
+      } });
+      await postLedgerLines(tx, txn.id, transferLines(goal.wallet.id, destination.id, w.amount, 0n, destination.id));
+      txn = await tx.transaction.update({ where: { id: txn.id }, data: {
+        status: 'SUCCESS', completedAt: new Date(),
+        events: { create: { fromStatus: 'PROCESSING', toStatus: 'SUCCESS', actorType: 'USER', actorId: userId } },
+      } });
+    }
     const done = await tx.circleWithdrawal.update({
-      where: { id: w.id },
-      data: { status: 'EXECUTED', transactionId: txn.id, executedAt: new Date() },
+      where: { id: w.id }, data: { transactionId: txn.id, executedAt: new Date() },
     });
     await event(tx, goal.circleId, 'WITHDRAWAL_EXECUTED', userId, { withdrawalId: w.id, transactionId: txn.id });
     return done;
