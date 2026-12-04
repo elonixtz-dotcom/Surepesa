@@ -8,11 +8,19 @@ class PushBillApi {
 
   final ApiClient _api;
 
+  Future<List<Map<String, dynamic>>> billers() async {
+    final result = await _api.get('/v1/bills/billers');
+    return (result['items'] as List).cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> inquireBill(String billerCode, String reference) =>
+      _api.post('/v1/bills/inquiries', {'billerCode': billerCode, 'reference': reference});
+
   Future<PushBillSession> create({
     required String destinationKind,
     required String destination,
     required String payerPhone,
-    required String amount,
+    String? amount,
     String? note,
     String mode = 'STANDARD',
     String? idempotencyKey,
@@ -21,7 +29,7 @@ class PushBillApi {
         'destinationKind': destinationKind,
         'destination': destination,
         'payerPhone': payerPhone,
-        'amount': amount,
+        if (amount != null && amount.isNotEmpty) 'amount': amount,
         'mode': mode,
         if (note != null && note.isNotEmpty) 'note': note,
       }, headers: {'Idempotency-Key': idempotencyKey ?? newIdempotencyKey()}));
