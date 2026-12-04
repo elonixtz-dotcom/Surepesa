@@ -58,13 +58,40 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
 
   bool get _knownPolicy => const {'INDIVIDUAL_ALLOCATION', 'JOINT_APPROVAL', 'MAJORITY_APPROVAL', 'DIRECT_PAYMENT'}.contains(_funding?['releasePolicy']);
 
+  String get _planLabel => switch (_funding?['contributionModel']) {
+    'CUSTOM' => 'Customized monthly commitments',
+    'GROUP_LUMP_SUM' => 'Group lump sum',
+    _ => 'Equal contributions',
+  };
+
+  String _commitmentDescription(Map<String, dynamic> member) {
+    final amount = member['commitmentMinor'];
+    if (amount == null) return 'No fixed individual commitment';
+    final cadence = _funding?['frequency'] == 'WEEKLY' ? 'weekly' :
+        _funding?['frequency'] == 'MONTHLY' ? 'monthly' : 'one-time';
+    return '${_money(amount)} $cadence';
+  }
+
   Future<void> _accept() async {
-    if (_busy || !_knownPolicy || _error != null) return;
+    if (_busy || _loading || !_knownPolicy || _error != null) return;
+    final me = AppScope.read(context).me?.id;
+    final own = _members.where((m) => m['userId'] == me).toList();
+    if (me == null || own.length != 1) return;
+    final plan = _funding!;
+    final commitment = _commitmentDescription(own.single);
     setState(() => _busy = true);
     try {
       final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-        title: const Text('Accept withdrawal rules'),
-        content: Text('$_rules\n\nPolicy version: ${_funding!['policyVersion']}\nAll payments are simulated.'),
+        title: const Text('Review and accept goal plan'),
+        content: SingleChildScrollView(child: Text(
+          '${plan['title']}\nTarget: ${_money(plan['targetAmountMinor'])}\n'
+          '$_planLabel\nYour commitment: $commitment\n'
+          'Target date: ${plan['dueDate']?.toString().split('T').first ?? 'Not specified'}\n'
+          '${plan['planPeriods'] == null ? '' : "Contribution periods: ${plan['planPeriods']}\n"}'
+          '\nMember plan:\n${_members.map((m) => "${m['name'] ?? 'Circle member'}: ${_commitmentDescription(m)}").join('\n')}\n'
+          '\nWithdrawal rules:\n$_rules\n\nPolicy version: ${plan['policyVersion']}\n'
+          'Acceptance does not debit your wallet. Every contribution needs separate authorization. All funds are simulated.',
+        )),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Accept')),
@@ -359,10 +386,18 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
               const Text('Wallet balance may be lower after withdrawals.'),
             ])),
             const SizedBox(height: 16),
+            Text(_planLabel, style: const TextStyle(fontWeight: FontWeight.bold)),
+            if (f['dueDate'] != null)
+              Text("Target date: ${f['dueDate'].toString().split('T').first}"),
+            if (f['contributionModel'] == 'GROUP_LUMP_SUM')
+              const Text('Voluntary contributions toward a shared target. No fixed member dues.')
+            else if (f['planPeriods'] != null)
+              Text("Contribution periods: ${f['planPeriods']}"),
+            const SizedBox(height: 12),
             const Text('Withdrawal rules', style: TextStyle(fontWeight: FontWeight.bold)),
             Text(_rules),
             if (!accepted && _knownPolicy)
-              FilledButton(onPressed: ready ? _accept : null, child: const Text('Review and accept rules'))
+              FilledButton(onPressed: ready ? _accept : null, child: const Text('Review and accept goal plan'))
             else if (accepted && (f['status'] == 'ACTIVE' || _pendingKey != null))
               FilledButton(onPressed: ready ? _contribute : null, child: Text(_pendingKey == null ? 'Contribute' : 'Resume contribution')),
             if (_pendingKey != null) const InfoNotice(text: 'An earlier payment attempt is unresolved. Resume the same attempt; do not start another.'),
@@ -381,7 +416,11 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
             for (final m in _members)
               ListTile(contentPadding: EdgeInsets.zero,
                 title: Text(m['name']?.toString() ?? 'Circle member'),
-                subtitle: Text("${m['acceptedPolicy'] == true ? 'Rules accepted' : 'Acceptance pending'}\nDue: ${_money(m['dueMinor'])} · Missed: ${_money(m['missedMinor'])}"),
+                subtitle: Text(
+                  "${m['acceptedPolicy'] == true ? 'Plan accepted' : 'Acceptance pending'}\n"
+                  "${_commitmentDescription(m)}"
+                  "${m['commitmentMinor'] == null ? '' : "\nDue: ${_money(m['dueMinor'])} · Missed: ${_money(m['missedMinor'])}"}"),
+
                 trailing: Text(_money(m['paidMinor']))),
           ],
         ]),
