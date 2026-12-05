@@ -15,9 +15,10 @@ String? _pushBillId(RemoteMessage message) {
 /// FCM transport for authenticated devices. Financial details are fetched from
 /// SurePesa after opening the app; push payloads are routing hints only.
 class PushNotificationsService {
-  PushNotificationsService(this._api, {required this.onPushBillTap});
+  PushNotificationsService(this._api, {required this.onPushBillTap, required this.onForegroundMessage});
 
   final void Function(String sessionId) onPushBillTap;
+  final void Function(String title, String body, String? sessionId) onForegroundMessage;
 
   final NotificationsApi _api;
   StreamSubscription<String>? _refresh;
@@ -38,7 +39,9 @@ class PushNotificationsService {
       if (token != null) await _register(token);
       _refresh = messaging.onTokenRefresh.listen((token) => _register(token));
       _foreground = FirebaseMessaging.onMessage.listen((message) {
-        // The durable in-app notification is authoritative; app screens refresh on resume.
+        final title = message.notification?.title ?? 'SurePesa notification';
+        final body = message.notification?.body ?? 'Open SurePesa to view the latest activity.';
+        onForegroundMessage(title, body, _pushBillId(message));
       });
       _opened = FirebaseMessaging.onMessageOpenedApp.listen((message) {
         final id = _pushBillId(message);
