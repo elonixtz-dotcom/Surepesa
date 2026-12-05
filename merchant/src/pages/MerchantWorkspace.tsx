@@ -36,6 +36,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
   const [mode, setMode] = useState<'standard' | 'enterprise'>('standard');
   const [businessId, setBusinessId] = useState('');
   const [businessName, setBusinessName] = useState('Your business');
+  const [merchantCode, setMerchantCode] = useState('');
   const [owner, setOwner] = useState('Merchant');
   const [error, setError] = useState('');
   const [mobileNav, setMobileNav] = useState(false);
@@ -43,7 +44,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
 
   useEffect(() => {
     import('../lib/api').then(({ loadOverview }) => loadOverview()).then(d => {
-      setBusinessId(d.business.id); setBusinessName(d.business.tradingName); setOwner(d.owner.name || 'Merchant');
+      setBusinessId(d.business.id); setBusinessName(d.business.tradingName); setMerchantCode(d.business.merchantCode); setOwner(d.owner.name || 'Merchant');
     }).catch(e => setError(e instanceof Error ? e.message : 'Could not load business workspace'));
   }, []);
 
@@ -83,7 +84,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
         <div className="workspace-content">
           {page === 'home' && <Dashboard onSignOut={onSignOut}/>}
           {page === 'payments' && <PaymentsPage businessId={businessId}/>}
-          {page === 'qr' && <QrPage businessName={businessName}/>}
+          {page === 'qr' && <QrPage businessName={businessName} merchantCode={merchantCode}/>}
           {page === 'links' && <LinksPage businessId={businessId}/>}
           {page === 'outlets' && <OutletsPage businessId={businessId}/>}
           {page === 'pos' && <PosPage businessId={businessId}/>}
@@ -96,7 +97,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
         </div>}
     </main>
     {mobileNav && <button aria-label="Close navigation" className="nav-scrim" onClick={() => setMobileNav(false)}/>}
-    {showUpgrade && <div className="workspace-modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setShowUpgrade(false)}><section className="workspace-modal"><button className="modal-x" onClick={()=>setShowUpgrade(false)}>×</button><span className="eyebrow">SUREPESA ENTERPRISE</span><h2>Ready for your next stage?</h2><p>Enterprise brings multi-outlet operations, staff access, POS fleet management and deeper reporting into one workspace.</p><div className="upgrade-list"><span>✓ Multiple outlets and POS devices</span><span>✓ Team roles and outlet assignments</span><span>✓ Advanced business reporting</span><span>✓ Developer API and webhooks</span><span>✓ Bulk payments, when enabled and approved</span></div><div className="notice-inline">Subscription pricing and upgrade approvals are not configured yet. No charge will be made from this preview.</div><button className="btn primary" onClick={()=>setShowUpgrade(false)}>Got it</button></section></div>}
+    {showUpgrade && <div className="workspace-modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setShowUpgrade(false)}><section className="workspace-modal"><button className="modal-x" onClick={()=>setShowUpgrade(false)}>×</button><span className="eyebrow">SUREPESA ENTERPRISE</span><h2>Ready for your next stage?</h2><p>Enterprise brings multi-outlet operations, staff access, POS fleet management and deeper reporting into one workspace.</p><div className="upgrade-list"><span>✓ Multiple outlets and POS devices</span><span>✓ Team roles and outlet assignments</span><span>✓ Advanced business reporting</span><span>✓ Developer API and webhooks</span><span>✓ Bulk payments, when enabled and approved</span></div><div className="notice-inline">Subscription pricing and upgrade approvals are not configured yet. No charge will be made from this preview.</div><div className="modal-actions"><button className="btn" onClick={()=>setShowUpgrade(false)}>Not now</button><button className="btn primary" onClick={()=>{setMode('enterprise');setPage('home');setShowUpgrade(false);}}>Preview Enterprise workspace</button></div></section></div>}
   </div>;
 }
 
@@ -116,10 +117,10 @@ function PaymentsPage({ businessId }: { businessId: string }) {
   {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Create payment request</h2><label>Amount (TZS)<input required min="100" type="number" value={amount} onChange={e=>setAmount(e.target.value)}/></label><label>Description<input value={description} maxLength={140} onChange={e=>setDescription(e.target.value)}/></label><button className="btn primary">Create request</button></form></div>}</>;
 }
 
-function QrPage({ businessName }: { businessName: string }) {
+function QrPage({ businessName, merchantCode }: { businessName: string; merchantCode: string }) {
   const [qr,setQr]=useState<{type:'STATIC';merchantCode:string;payload:string}|null>(null);
   const [error,setError]=useState('');
-  useEffect(()=>{loadStaticMerchantQr(businessName).then(setQr).catch(e=>setError(e instanceof Error?e.message:'Could not load static QR'));},[businessName]);
+  useEffect(()=>{loadStaticMerchantQr(merchantCode).then(setQr).catch(e=>setError(e instanceof Error?e.message:'Could not load static QR'));},[businessName]);
   return <><PageHeading title="QR payments" description="Accept customer payments with a reusable till QR or a single-use amount request."/><div className="workspace-grid two">
     <section className="workspace-card"><span className="feature-icon">▦</span><h3>Merchant QR</h3><p>Display your merchant QR at the counter. Customers scan it and enter the amount in a supported payment app.</p>{qr?<div className="qr-placeholder"><div className="qr-frame"><QRCodeSVG value={qr.payload} size={184} level="M" title={`Static merchant QR for ${qr.merchantCode}`}/></div><b>{businessName}</b><small>Till {qr.merchantCode}</small><button className="btn sm" onClick={()=>navigator.clipboard.writeText(qr.payload)}>Copy QR payload</button></div>:<div className="qr-placeholder"><b>{businessName}</b><small>{error||'Loading your merchant QR…'}</small></div>}<span className={qr?'pill good':'pill warn'}>{qr?'Static TANQR loaded':'QR unavailable'}</span></section>
     <section className="workspace-card"><span className="feature-icon">◩</span><h3>Dynamic payment QR</h3><p>Create a fixed-amount, single-use request from your dashboard. The QR expires after 15 minutes.</p><p className="muted">Use the existing Request Payment action on your dashboard to generate a real test QR request.</p><span className="pill good">Existing TANQR request flow</span></section>
