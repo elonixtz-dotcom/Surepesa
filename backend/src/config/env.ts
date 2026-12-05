@@ -12,6 +12,8 @@ const schema = z.object({
   AWS_SECRET_ACCESS_KEY: z.string().min(1),
   AWS_REGION: z.string().min(1),
   ADMIN_JWT_SECRET: z.string().min(32),
+  // Dedicated AES key for registered FCM device tokens; defaults to the admin key during rollout.
+  PUSH_TOKEN_ENCRYPTION_KEY: z.string().min(32).optional(),
   KYC_BUCKET: z.string().min(1).default('kyc-documents'),
   CORS_ORIGINS: z
     .string()
