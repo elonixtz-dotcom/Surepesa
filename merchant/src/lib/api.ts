@@ -155,3 +155,165 @@ export async function registerBusiness(input: BusinessInput): Promise<{ id: stri
   if (DEMO) return { id: 'demo', merchantCode: 'SPM100001' };
   return api('/v1/merchant/businesses', { method: 'POST', body: input });
 }
+
+
+
+// ───────────────── Merchant workspace APIs ─────────────────
+
+export interface MerchantOutlet {
+  id: string;
+  businessId: string;
+  name: string;
+  region: string | null;
+  address: string | null;
+  isActive: boolean;
+  createdAt: string;
+  devices: MerchantPosDevice[];
+}
+export interface MerchantPosDevice {
+  id: string;
+  businessId: string;
+  outletId: string;
+  kind: 'TERMINAL' | 'SMARTPHONE' | 'PRINTED_QR';
+  label: string;
+  serial: string;
+  status: 'ACTIVE' | 'SUSPENDED' | 'RETIRED';
+  lastSeenAt: string | null;
+  createdAt: string;
+}
+export interface MerchantTeamMember {
+  userId: string;
+  name: string | null;
+  phone: string | null;
+  role: 'OWNER' | 'FINANCE' | 'CASHIER' | 'DEVELOPER';
+  outlet: { id: string; name: string } | null;
+}
+export interface MerchantIntent {
+  id: string;
+  reference: string;
+  status: 'CREATED' | 'PENDING' | 'SUCCEEDED' | 'FAILED' | 'EXPIRED' | 'CANCELLED';
+  channel: string;
+  amount: string;
+  amountMinor: string;
+  currency: string;
+  description: string | null;
+  merchantReference: string | null;
+  outletId: string | null;
+  checkoutUrl: string;
+  transactionId: string | null;
+  expiresAt: string;
+  succeededAt: string | null;
+  createdAt: string;
+}
+export interface MerchantPaymentLink {
+  id: string;
+  title: string;
+  amount: string | null;
+  singleUse: boolean;
+  isActive: boolean;
+  expiresAt: string | null;
+  url: string;
+  createdAt: string;
+}
+export interface MerchantApiKey {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  environment: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+export interface MerchantWebhook {
+  id: string;
+  url: string;
+  events: string[];
+  isActive: boolean;
+  createdAt: string;
+}
+
+const businessPath = (businessId: string, suffix: string) =>
+  `/v1/business/${encodeURIComponent(businessId)}/${suffix}`;
+
+export async function loadOutlets(businessId: string): Promise<MerchantOutlet[]> {
+  if (DEMO) return [];
+  return (await api<{ items: MerchantOutlet[] }>(businessPath(businessId, 'outlets'))).items;
+}
+export async function createOutlet(businessId: string, input: { name: string; region?: string; address?: string }): Promise<MerchantOutlet> {
+  if (DEMO) return { id: `demo-${Date.now()}`, businessId, name: input.name, region: input.region ?? null, address: input.address ?? null, isActive: true, createdAt: new Date().toISOString(), devices: [] };
+  return api<MerchantOutlet>(businessPath(businessId, 'outlets'), { method: 'POST', body: input });
+}
+export async function createPosDevice(businessId: string, input: { outletId: string; kind: MerchantPosDevice['kind']; label: string }): Promise<MerchantPosDevice> {
+  if (DEMO) return { id: `demo-${Date.now()}`, businessId, outletId: input.outletId, kind: input.kind, label: input.label, serial: `SP-POS-DEMO${Date.now().toString().slice(-5)}`, status: 'ACTIVE', lastSeenAt: null, createdAt: new Date().toISOString() };
+  return api<MerchantPosDevice>(businessPath(businessId, 'devices'), { method: 'POST', body: input });
+}
+export async function setPosDeviceStatus(businessId: string, deviceId: string, status: MerchantPosDevice['status']): Promise<MerchantPosDevice> {
+  if (DEMO) throw new ApiError('Device status changes are not persisted in demo mode.', 400, 'DEMO_ONLY');
+  return api<MerchantPosDevice>(businessPath(businessId, `devices/${encodeURIComponent(deviceId)}/status`), { method: 'POST', body: { status } });
+}
+export async function loadTeam(businessId: string): Promise<MerchantTeamMember[]> {
+  if (DEMO) return [{ userId: 'demo-owner', name: 'Juma Hamisi', phone: '+255 69* *** 008', role: 'OWNER', outlet: null }];
+  return (await api<{ items: MerchantTeamMember[] }>(businessPath(businessId, 'team'))).items;
+}
+export async function inviteTeamMember(businessId: string, input: { phoneNumber: string; role: 'FINANCE' | 'CASHIER' | 'DEVELOPER'; outletId?: string }): Promise<{ userId: string; role: string; outletId: string | null }> {
+  if (DEMO) return { userId: `demo-${Date.now()}`, role: input.role, outletId: input.outletId ?? null };
+  return api(businessPath(businessId, 'team'), { method: 'POST', body: input });
+}
+export async function removeTeamMember(businessId: string, userId: string): Promise<void> {
+  if (DEMO) return;
+  await api(businessPath(businessId, `team/${encodeURIComponent(userId)}`), { method: 'DELETE' });
+}
+export async function loadPaymentIntents(businessId: string, status?: MerchantIntent['status']): Promise<MerchantIntent[]> {
+  if (DEMO) return [];
+  const query = status ? `?status=${encodeURIComponent(status)}` : '';
+  return (await api<{ items: MerchantIntent[] }>(businessPath(businessId, `payment-intents${query}`))).items;
+}
+export async function createPaymentIntent(businessId: string, input: { amount: string; description?: string; merchantReference?: string; outletId?: string }): Promise<MerchantIntent> {
+  if (DEMO) return { id: `demo-${Date.now()}`, reference: `PI-DEMO${Date.now()}`, status: 'CREATED', channel: 'DASHBOARD', amount: input.amount, amountMinor: input.amount, currency: 'TZS', description: input.description ?? null, merchantReference: input.merchantReference ?? null, outletId: input.outletId ?? null, checkoutUrl: '#', transactionId: null, expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(), succeededAt: null, createdAt: new Date().toISOString() };
+  return api<MerchantIntent>(businessPath(businessId, 'payment-intents'), { method: 'POST', body: input });
+}
+export async function cancelPaymentIntent(businessId: string, intentId: string): Promise<MerchantIntent> {
+  if (DEMO) throw new ApiError('Cancellation is not persisted in demo mode.', 400, 'DEMO_ONLY');
+  return api<MerchantIntent>(businessPath(businessId, `payment-intents/${encodeURIComponent(intentId)}/cancel`), { method: 'POST', body: {} });
+}
+export async function loadPaymentLinks(businessId: string): Promise<MerchantPaymentLink[]> {
+  if (DEMO) return [];
+  return (await api<{ items: MerchantPaymentLink[] }>(businessPath(businessId, 'payment-links'))).items;
+}
+export async function createMerchantPaymentLink(businessId: string, input: { title: string; amount?: string; singleUse?: boolean; expiresAt?: string }): Promise<MerchantPaymentLink> {
+  if (DEMO) return { id: `demo-${Date.now()}`, title: input.title, amount: input.amount ?? null, singleUse: input.singleUse ?? false, isActive: true, expiresAt: input.expiresAt ?? null, url: `https://demo.surepesa.test/l/${Date.now()}`, createdAt: new Date().toISOString() };
+  return api<MerchantPaymentLink>(businessPath(businessId, 'payment-links'), { method: 'POST', body: input });
+}
+export async function deactivatePaymentLink(businessId: string, linkId: string): Promise<void> {
+  if (DEMO) return;
+  await api(businessPath(businessId, `payment-links/${encodeURIComponent(linkId)}/deactivate`), { method: 'POST', body: {} });
+}
+export async function loadMerchantSettlements(businessId: string): Promise<{ walletBalance: string; settlementMode: string; days: { day: string; gross: string; refunds: string; net: string; transactions: number }[] }> {
+  if (DEMO) return { walletBalance: '0', settlementMode: 'SIMULATED', days: [] };
+  return api(businessPath(businessId, 'reports/settlements'));
+}
+export async function loadMerchantApiKeys(businessId: string): Promise<{ items: MerchantApiKey[]; availableScopes: string[] }> {
+  if (DEMO) return { items: [], availableScopes: ['payment_intents:read', 'payment_intents:write'] };
+  return api(businessPath(businessId, 'api-keys'));
+}
+export async function createMerchantApiKey(businessId: string, input: { name: string; scopes: string[] }): Promise<MerchantApiKey & { key: string }> {
+  if (DEMO) return { id: `demo-${Date.now()}`, name: input.name, prefix: 'spk_test_demo', scopes: input.scopes, environment: 'SANDBOX', lastUsedAt: null, revokedAt: null, createdAt: new Date().toISOString(), key: 'spk_test_demo.secret-demo' };
+  return api(businessPath(businessId, 'api-keys'), { method: 'POST', body: input });
+}
+export async function revokeMerchantApiKey(businessId: string, keyId: string): Promise<void> {
+  if (DEMO) return;
+  await api(businessPath(businessId, `api-keys/${encodeURIComponent(keyId)}/revoke`), { method: 'POST', body: {} });
+}
+export async function loadMerchantWebhooks(businessId: string): Promise<{ items: MerchantWebhook[]; availableEvents: string[] }> {
+  if (DEMO) return { items: [], availableEvents: ['payment_intent.succeeded', 'payment_intent.failed', 'payment_intent.expired', 'payment_intent.cancelled'] };
+  return api(businessPath(businessId, 'webhooks'));
+}
+export async function createMerchantWebhook(businessId: string, input: { url: string; events: string[] }): Promise<MerchantWebhook & { secret: string }> {
+  if (DEMO) return { id: `demo-${Date.now()}`, url: input.url, events: input.events, isActive: true, createdAt: new Date().toISOString(), secret: 'whsec_test_demo' };
+  return api(businessPath(businessId, 'webhooks'), { method: 'POST', body: input });
+}
+export async function disableMerchantWebhook(businessId: string, endpointId: string): Promise<void> {
+  if (DEMO) return;
+  await api(businessPath(businessId, `webhooks/${encodeURIComponent(endpointId)}/disable`), { method: 'POST', body: {} });
+}
