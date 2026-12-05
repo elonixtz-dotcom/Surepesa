@@ -361,9 +361,75 @@ export async function listPushBills(userId: string, before?: Date, limit = 20): 
   });
 }
 
+/** Reconcile existing internal wallet payments only. Never dispatch or post ledger entries.
+ * Legacy keys and external-rail outcomes require separate evidence review.
+ */
+export async function reconcilePushBillPayment(id: string): Promise<PushBillSession> {
+  return prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', id);
+    const session = await tx.pushBillSession.findUniqueOrThrow({ where: { id } });
+    if (!['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'].includes(session.state) || !session.payerId) return session;
+    const key = (session.billInquiryId ? 'bill:' + session.billInquiryId + ':' : '') + 'pushbill:' + id;
+    const txn = await tx.transaction.findUnique({
+      where: { initiatorUserId_idempotencyKey: { initiatorUserId: session.payerId, idempotencyKey: key } },
+      include: { sourceWallet: true, destinationWallet: true, reversedBy: true, billPayment: true,
+        ledgerEntries: { include: { wallet: true } } },
+    });
+    // No record is not proof of failure. An authorised dispatch may still be running.
+    if (!txn) return session;
+    await tx.$queryRawUnsafe('SELECT id FROM transactions WHERE id = $1::uuid FOR UPDATE', txn.id);
+    // Re-read after obtaining the transaction lock.
+    const evidence = await tx.transaction.findUniqueOrThrow({
+      where: { id: txn.id },
+      include: { sourceWallet: true, destinationWallet: true, reversedBy: true, billPayment: true,
+        ledgerEntries: { include: { wallet: true } } },
+    });
+    if (['PENDING', 'PROCESSING'].includes(evidence.status)) return session;
+    const bound = evidence.type === 'MERCHANT_PAYMENT' && evidence.initiatorUserId === session.payerId &&
+      evidence.amount === session.amount && evidence.currencyCode === session.currencyCode &&
+      evidence.sourceWallet?.userId === session.payerId && evidence.destinationWallet?.businessId === session.businessId &&
+      evidence.sourceWalletId !== evidence.destinationWalletId && evidence.fee >= 0n &&
+      evidence.sourceWallet?.currencyCode === session.currencyCode && evidence.destinationWallet?.currencyCode === session.currencyCode &&
+      (!session.paymentTransactionId || session.paymentTransactionId === evidence.id) &&
+      evidence.qrCodeId === session.qrCodeId && !evidence.providerName && !evidence.providerReference && !evidence.reversedBy;
+    const entries = evidence.ledgerEntries;
+    const exact = (walletId: string | null, amount: bigint, type: string) => entries.filter(e =>
+      e.walletId === walletId && e.amount === amount && e.entryType === type && e.currencyCode === session.currencyCode).length === 1;
+    const ledgerVerified = entries.length === (evidence.fee > 0n ? 4 : 2) &&
+      exact(evidence.sourceWalletId, -session.amount, 'PRINCIPAL') &&
+      exact(evidence.destinationWalletId, session.amount, 'PRINCIPAL') &&
+      (evidence.fee === 0n || (exact(evidence.sourceWalletId, -evidence.fee, 'FEE') &&
+        entries.filter(e => e.wallet.systemCode === 'FEES_' + session.currencyCode && e.amount === evidence.fee &&
+          e.entryType === 'FEE' && e.currencyCode === session.currencyCode).length === 1));
+    let billVerified = !session.billInquiryId && !evidence.billPayment;
+    if (session.billInquiryId && evidence.billPayment) {
+      const bill = evidence.billPayment;
+      const inquiry = await tx.billInquiry.findUnique({ where: { id: session.billInquiryId }, include: { biller: true } });
+      billVerified = !!inquiry && session.termsHash === billTermsHash(session, inquiry) &&
+        bill.inquiryId === inquiry.id && bill.billerId === inquiry.billerId && bill.reference === inquiry.reference &&
+        bill.payerId === session.payerId && bill.amount === session.amount && bill.pushBillSessionId === id;
+    }
+    const paid = bound && ledgerVerified && billVerified && evidence.status === 'SUCCESS';
+    const failed = bound && entries.length === 0 && evidence.status === 'FAILED' && !evidence.billPayment &&
+      evidence.failureCode !== 'INTERNAL_ERROR';
+    let next: PushBillState = paid ? 'PAID' : failed ? 'PAYMENT_FAILED' :
+      session.state === 'PAYMENT_PROCESSING' ? 'PAYMENT_UNKNOWN' : 'REVIEW_REQUIRED';
+    assertTransition(session.state, next, 'SYSTEM');
+    await tx.pushBillEvent.create({ data: {
+      sessionId: id, fromState: session.state, toState: next, actorType: 'SYSTEM',
+      note: paid ? 'Internal payment and ledger evidence verified' : failed ? 'Definitive failure with no ledger postings' : 'Payment evidence requires further review',
+      data: { candidateTransactionId: evidence.id, transactionStatus: evidence.status },
+    } });
+    return tx.pushBillSession.update({ where: { id }, data: {
+      state: next, ...(paid || failed ? { paymentTransactionId: evidence.id } : {}),
+    } });
+  }, TX_OPTIONS);
+}
+
 export async function getPushBill(userId: string, id: string): Promise<PushBillSession> {
   const session = await loadSession(id);
   assertParticipant(session, userId);
+  if (['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'].includes(session.state)) return reconcilePushBillPayment(id);
   return expireIfNeeded(session);
 }
 
