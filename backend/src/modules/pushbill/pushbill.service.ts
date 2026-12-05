@@ -498,30 +498,57 @@ export async function confirmPushBill(
   result: 'CONFIRMED' | 'REJECTED' | 'MISMATCH',
 ): Promise<PushBillSession> {
   const session = await participantSession(userId, sessionId);
-  if (session.mode === 'STANDARD') throw new AppError('PUSHBILL_CALL_NOT_ALLOWED', 'Standard PushBill does not require a call', 409);
-  if (session.state !== 'CALL_CONNECTED') {
-    throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'Confirmations are only taken while the call is connected', 409);
+  if (session.mode !== 'LIVE') throw new AppError('PUSHBILL_CALL_NOT_ALLOWED', 'Standard PushBill does not require a call', 409);
+  if (session.destinationKind === 'CONTROL_NUMBER' && result === 'CONFIRMED' && session.state === 'CALL_CONNECTED') {
+    const inquiry = await verifiedPushBillInquiry(session);
+    if (!inquiry) throw new AppError('BILL_NOT_PAYABLE', 'Bill details unavailable', 409);
+    await assertBillStillValid(inquiry);
   }
-  const role = session.requesterId === userId ? 'REQUESTER' : 'PAYER';
-  const detailsHash = computeTermsHash(termsOf(session));
-
-  await prisma.pushBillConfirmation.create({
-    data: { sessionId: session.id, userId, role, method, detailsHash, result },
-  });
-
-  if (result !== 'CONFIRMED') {
-    return transition(session.id, 'CALL_CONNECTED', 'MISMATCH', role, userId, `Party reported ${result.toLowerCase()}`);
-  }
-
-  const confirmed = await prisma.pushBillConfirmation.findMany({
-    where: { sessionId: session.id, result: 'CONFIRMED' },
-    select: { role: true },
-  });
-  const roles = new Set(confirmed.map((c) => c.role));
-  if (!roles.has('REQUESTER') || !roles.has('PAYER')) return session;
-
-  const both = await transition(session.id, 'CALL_CONNECTED', 'BOTH_PARTIES_CONFIRMED', 'SYSTEM', null, 'Both parties confirmed the details');
-  return transition(session.id, 'BOTH_PARTIES_CONFIRMED', 'AWAITING_PAYER_AUTH', 'SYSTEM', null, 'Awaiting payer authorisation');
+  return prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', sessionId);
+    const current = await tx.pushBillSession.findUniqueOrThrow({ where: { id: sessionId } });
+    assertParticipant(current, userId);
+    if (current.mode !== 'LIVE' || current.termsHash !== session.termsHash || !current.termsHash ||
+        current.expiresAt <= new Date()) {
+      throw new AppError('PUSHBILL_TERMS_CHANGED', 'The request changed or expired; refresh the request', 409);
+    }
+    const role = current.requesterId === userId ? 'REQUESTER' : 'PAYER';
+    const detailsHash = current.termsHash;
+    const previous = await tx.pushBillConfirmation.findFirst({
+      where: { sessionId, userId, role, detailsHash }, orderBy: { createdAt: 'desc' },
+    });
+    if (previous && previous.result === result && current.state !== 'CALL_CONNECTED') return current;
+    if (current.state !== 'CALL_CONNECTED') throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'Confirmations require a connected Live call', 409);
+    if (result === 'CONFIRMED') {
+      if (current.destinationKind === 'CONTROL_NUMBER') {
+        const inquiry = await tx.billInquiry.findUnique({ where: { id: current.billInquiryId ?? '' }, include: { biller: true } });
+        if (!inquiry || inquiry.status !== 'VERIFIED' || inquiry.userId !== current.requesterId ||
+            current.destinationInput !== inquiry.id || current.businessId !== inquiry.biller.businessId ||
+            current.currencyCode !== inquiry.currencyCode || !inquiry.biller.isActive ||
+            detailsHash !== billTermsHash(current, inquiry)) throw new AppError('PUSHBILL_TERMS_CHANGED', 'Bill details require fresh verification', 409);
+      } else assertTermsUnchanged(detailsHash, termsOf(current));
+    }
+    if (!previous || previous.result !== result) {
+      await tx.pushBillConfirmation.create({ data: { sessionId, userId, role, method, detailsHash, result } });
+    }
+    if (result !== 'CONFIRMED') {
+      assertTransition('CALL_CONNECTED', 'MISMATCH', role);
+      await tx.pushBillEvent.create({ data: { sessionId, fromState: 'CALL_CONNECTED', toState: 'MISMATCH', actorType: 'USER', actorId: userId, note: 'Participant rejected or reported mismatch' } });
+      return tx.pushBillSession.update({ where: { id: sessionId }, data: { state: 'MISMATCH' } });
+    }
+    const confirmed = await tx.pushBillConfirmation.findMany({
+      where: { sessionId, detailsHash, result: 'CONFIRMED' }, select: { userId: true, role: true },
+    });
+    if (!confirmed.some(v => v.role === 'REQUESTER' && v.userId === current.requesterId) ||
+        !confirmed.some(v => v.role === 'PAYER' && v.userId === current.payerId)) return current;
+    assertTransition('CALL_CONNECTED', 'BOTH_PARTIES_CONFIRMED', 'SYSTEM');
+    assertTransition('BOTH_PARTIES_CONFIRMED', 'AWAITING_PAYER_AUTH', 'SYSTEM');
+    await tx.pushBillEvent.createMany({ data: [
+      { sessionId, fromState: 'CALL_CONNECTED', toState: 'BOTH_PARTIES_CONFIRMED', actorType: 'SYSTEM', note: 'Both participants confirmed identical protected terms' },
+      { sessionId, fromState: 'BOTH_PARTIES_CONFIRMED', toState: 'AWAITING_PAYER_AUTH', actorType: 'SYSTEM', note: 'Separate payer PIN authorization required' },
+    ] });
+    return tx.pushBillSession.update({ where: { id: sessionId }, data: { state: 'AWAITING_PAYER_AUTH' } });
+  }, TX_OPTIONS);
 }
 
 /**
