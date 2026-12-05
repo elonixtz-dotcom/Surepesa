@@ -13,6 +13,8 @@ class GoalSettlementsScreen extends StatefulWidget {
 class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
   Map<String, dynamic>? _funding;
   List<Map<String, dynamic>> _agreements = [];
+  Map<String, dynamic>? _recovery;
+  String? _recoveryId;
   bool _busy = false;
   Object? _error;
 
@@ -38,12 +40,18 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
 
   Future<void> _refresh() async {
     if (!mounted || _busy) return;
-    setState(() { _busy = true; _error = null; });
+    setState(() { _busy = true; _error = null; _recovery = null; _recoveryId = null; });
     try {
       final api = AppScope.read(context).circles;
       final funding = await api.goalFunding(widget.goalId);
       final agreements = await api.goalSettlements(widget.goalId);
-      if (mounted) setState(() { _funding = funding; _agreements = agreements; });
+      final active = agreements.where((a) => a['status'] == 'AGREED').firstOrNull;
+      Map<String, dynamic>? recovery;
+      if (active != null) {
+        try { recovery = await api.settlementRecovery(widget.goalId, active['id'] as String); }
+        catch (_) { recovery = null; }
+      }
+      if (mounted) setState(() { _funding = funding; _agreements = agreements; _recovery = recovery; _recoveryId = active?['id'] as String?; });
     } catch (e) {
       if (mounted) setState(() => _error = e);
     } finally {
@@ -139,7 +147,7 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
   }
 
   Future<void> _request(Map<String, dynamic> a, Map<String, dynamic> own) async {
-    if (_disputed) return;
+    if (_disputed || _recoveryId != a['id'] || _recovery?['canResume'] != true) return;
     if (!await _confirm('Request your allocated funds', "${_money(own['amountMinor'])} to your personal wallet. This creates a withdrawal request, not a payment. Return to the goal withdrawals section for approval and PIN authorization.", 'Request withdrawal')) return;
     if (mounted) await _run(() => AppScope.read(context).circles.requestSettlementWithdrawal(widget.goalId, a['id'] as String));
   }
@@ -150,18 +158,26 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
     final me = AppScope.read(context).me?.id;
     final own = rows.where((r) => r['userId'] == me).firstOrNull;
     final consented = rows.where((r) => r['acceptedAt'] != null).length;
-    final paid = rows.where((r) => r['withdrawal']?['status'] == 'EXECUTED' && r['withdrawal']?['transactionId'] != null).length;
+    final recovery = _recoveryId == a['id'] ? _recovery : null;
+    final verifiedRows = _rows(recovery?['allocations']);
+    final paid = verifiedRows.where((r) => r['state'] == 'PAID').length;
+    final canResume = recovery?['canResume'] == true;
+    String paymentState(Map<String, dynamic> r) {
+      final verified = verifiedRows.where((v) => v['userId'] == r['userId']).firstOrNull;
+      if (verified != null) return verified['state'].toString().replaceAll('_', ' ').toLowerCase();
+      return r['withdrawal']?['status']?.toString() ?? 'Not requested';
+    }
     final w = own?['withdrawal'] as Map<String, dynamic>?;
     return SpCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('Settlement: $status', style: const TextStyle(fontWeight: FontWeight.bold)),
       Text('Proposed by ${_name(a['proposedById'])}'),
-      Text('Reserved balance: ${_money(a['balanceMinor'])}'),
+      Text('Original agreement balance: ${_money(a['balanceMinor'])}'),
       SelectableText(a['reason'].toString()),
       Text('$consented of ${rows.length} members accepted'),
       LinearProgressIndicator(value: rows.isEmpty ? 0.0 : consented / rows.length),
       for (final r in rows) ListTile(contentPadding: EdgeInsets.zero,
         title: Text(_name(r['userId'])),
-        subtitle: Text("${r['acceptedAt'] != null ? 'Accepted' : 'Pending consent'} · ${r['withdrawal']?['status'] ?? 'Not requested'}"),
+        subtitle: Text("${r['acceptedAt'] != null ? 'Accepted' : 'Pending consent'} · ${paymentState(r)}"),
         trailing: Text(_money(r['amountMinor']))),
       if (status == 'PROPOSED' && own != null) Wrap(spacing: 8, children: [
         FilledButton(onPressed: _ready && !_disputed && own['acceptedAt'] == null ? () => _decide(a, true) : null, child: const Text('Accept terms')),
@@ -169,11 +185,18 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
       ]),
       if (status == 'AGREED' && own != null) ...[
         const InfoNotice(text: 'Agreed allocations are reserved. Existing withdrawal approvals and PIN authorization still apply.'),
+        if (recovery == null)
+          const InfoNotice(text: 'Recovery verification unavailable. Refresh or contact support for reconciliation. No new allocation request is permitted here.')
+        else ...[
+          Text('Verified payouts: ${_money(recovery['paidMinor'])}'),
+          Text('Outstanding reserved funds: ${_money(recovery['outstandingMinor'])}'),
+          if (!canResume) const InfoNotice(text: 'Settlement remains on hold. Resolve the dispute before resuming.'),
+        ],
         if ((_minor(own['amountMinor']) ?? BigInt.zero) > BigInt.zero && (w == null || const {'REJECTED', 'CANCELLED'}.contains(w['status'])))
-          FilledButton(onPressed: _ready && !_disputed ? () => _request(a, own) : null, child: const Text('Request my allocation')),
+          FilledButton(onPressed: _ready && !_disputed && canResume ? () => _request(a, own) : null, child: const Text('Request my allocation')),
         if (w != null && const {'PENDING_APPROVAL', 'APPROVED'}.contains(w['status']))
           OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Review goal withdrawals')),
-        if (paid == 0) TextButton(onPressed: _ready ? () => _cancel(a) : null, child: const Text('Stop settlement before payment')),
+        if (recovery != null && paid == 0) TextButton(onPressed: _ready ? () => _cancel(a) : null, child: const Text('Stop settlement before payment')),
         if (paid > 0) InfoNotice(text: '$paid allocation payment(s) recorded. Remaining funds stay reserved. Review pending allocations or register a dispute if reconciliation is needed.'),
       ],
       if (status == 'COMPLETED') const InfoNotice(text: 'Settlement completed. All required payments confirmed.'),
