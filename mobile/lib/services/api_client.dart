@@ -36,6 +36,8 @@ class ApiClient {
 
   Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body) => _send('PUT', path, body);
 
+  Future<Map<String, dynamic>> delete(String path, {Map<String, dynamic>? body}) => _send('DELETE', path, body);
+
   /// Uploads raw bytes (e.g. a KYC document photo) with a non-JSON content type.
   Future<Map<String, dynamic>> putBytes(String path, List<int> bytes, String contentType) async {
     final token = await _auth.accessToken();
