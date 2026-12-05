@@ -377,7 +377,15 @@ export interface MerchantReconciliation {
   bankStatementConnected: false;
   note: string;
   summary: { total: number; successful: number; pending: number; failed: number; reversed: number; escalated: number; gross: string; refunds: string; net: string; walletBalance: string };
-  items: { id: string; reference: string; type: string; status: string; direction: 'IN' | 'OUT'; amount: string; fee: string; currency: string; description: string | null; provider: string | null; providerReference: string | null; railStatus: string | null; failureCode: string | null; createdAt: string; completedAt: string | null; requiresReview: boolean; matchStatus: 'NOT_MATCHED' }[];
+  items: {
+    id: string; reference: string; type: string; status: string; direction: 'IN' | 'OUT';
+    amount: string; fee: string; currency: string; description: string | null; provider: string | null;
+    providerReference: string | null; railStatus: string | null; failureCode: string | null;
+    createdAt: string; completedAt: string | null; refundedAmount: string; remainingRefundable: string; refundable: boolean;
+    refunds: { id: string; reference: string; amount: string; createdAt: string }[];
+    refundOf: { id: string; reference: string }[]; reversedBy: { id: string; reference: string }[];
+    reverses: { id: string; reference: string }[]; requiresReview: boolean; matchStatus: 'NOT_MATCHED';
+  }[];
 }
 
 export async function loadMerchantReconciliation(businessId: string, day: string): Promise<MerchantReconciliation> {
