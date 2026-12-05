@@ -477,7 +477,12 @@ export async function requestCall(
       payerPhone: payer.phoneNumber,
     });
     await prisma.voiceCallAttempt.update({ where: { id: claim.attempt.id }, data: { providerCallId: bridge.providerCallId } });
-    session = await transition(session.id, 'CALL_REQUESTED', 'CALLING', 'VOICE_PROVIDER', null, 'Carrier accepted bridge request');
+    // An early authenticated callback may already have advanced or ended the call.
+    session = await transition(session.id, 'CALL_REQUESTED', 'CALLING', 'VOICE_PROVIDER', null, 'Carrier accepted bridge request')
+      .catch(async err => {
+        if (!(err instanceof AppError) || err.code !== 'PUSHBILL_STATE_CHANGED') throw err;
+        return loadSession(session.id);
+      });
     return { session, providerCallId: bridge.providerCallId };
   } catch (err) {
     // A timeout is ambiguous. Keep the dispatch claim; never initiate another call.
@@ -643,62 +648,73 @@ export async function expireOverdueSessions(now = new Date()): Promise<number> {
 
 // ─────────────────────── voice webhooks ───────────────────────
 
-const VOICE_EVENT_TO_ATTEMPT_STATUS: Record<VoiceCallEvent['status'], string> = {
-  RINGING: 'RINGING',
-  CONNECTED: 'CONNECTED',
-  COMPLETED: 'COMPLETED',
-  NO_ANSWER: 'NO_ANSWER',
-  BUSY: 'NO_ANSWER',
-  FAILED: 'FAILED',
-};
-
-/**
- * Applies a verified voice-carrier event. Idempotent per event id; unknown calls are
- * reported, not created. An answered/connected call advances the session but is never by
- * itself payment consent.
+/** Apply authenticated carrier events under the same session lock as Live confirmations.
+ * Carrier callbacks can never authorize or settle a payment.
  */
 export async function handleVoiceEvent(
   carrier: VoiceCarrier,
   event: VoiceCallEvent,
 ): Promise<{ outcome: string }> {
-  const attempt = await prisma.voiceCallAttempt.findUnique({
+  const found = await prisma.voiceCallAttempt.findUnique({
     where: { provider_providerCallId: { provider: carrier.name, providerCallId: event.providerCallId } },
-    include: { session: true },
   });
-  if (!attempt) return { outcome: 'UNKNOWN_CALL' };
-  if (attempt.lastEventId === event.eventId) return { outcome: 'ALREADY_APPLIED' };
-
-  await prisma.voiceCallAttempt.update({
-    where: { id: attempt.id },
-    data: {
-      status: VOICE_EVENT_TO_ATTEMPT_STATUS[event.status] as never,
-      lastEventId: event.eventId,
-      failureCode: event.failureCode,
-      ...(event.status === 'CONNECTED' ? { connectedAt: new Date() } : {}),
-      ...(event.status === 'COMPLETED' || event.status === 'FAILED' ? { endedAt: new Date() } : {}),
-    },
-  });
-
-  const session = attempt.session;
-  switch (event.status) {
-    case 'CONNECTED':
-      if (session.state === 'CALLING') {
-        await transition(session.id, 'CALLING', 'CALL_CONNECTED', 'VOICE_PROVIDER', null, 'Call connected').catch(() => null);
+  if (!found) return { outcome: 'UNKNOWN_CALL' };
+  return prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', found.sessionId);
+    const attempt = await tx.voiceCallAttempt.findUniqueOrThrow({ where: { id: found.id }, include: { session: true } });
+    const session = attempt.session;
+    if (attempt.lastEventId === event.eventId) return { outcome: 'ALREADY_APPLIED' };
+    if (session.mode !== 'LIVE') return { outcome: 'IGNORED_MODE' };
+    // Persist every applied event id in the session audit trail, not just the latest id.
+    const seen = await tx.pushBillEvent.findFirst({ where: {
+      sessionId: session.id, data: { path: ['voiceEventKey'], equals: carrier.name + ':' + event.eventId },
+    }, select: { id: true } });
+    if (seen) return { outcome: 'ALREADY_APPLIED' };
+    const terminal = ['COMPLETED', 'NO_ANSWER', 'BUSY', 'FAILED', 'CANCELLED'];
+    if (terminal.includes(attempt.status)) return { outcome: 'IGNORED_TERMINAL_CALL' };
+    if (attempt.status === 'CONNECTED' && ['RINGING', 'CONNECTED', 'NO_ANSWER', 'BUSY'].includes(event.status)) {
+      return { outcome: 'IGNORED_STALE_EVENT' };
+    }
+    if (attempt.status === 'RINGING' && event.status === 'RINGING') return { outcome: 'ALREADY_APPLIED' };
+    const active = ['CALL_REQUESTED', 'CALLING', 'CALL_CONNECTED'].includes(session.state);
+    let next: PushBillState = session.state;
+    const now = new Date();
+    if (active && session.expiresAt <= now) {
+      next = 'EXPIRED';
+    } else if (active) {
+      if (event.status === 'CONNECTED' && session.state === 'CALLING') next = 'CALL_CONNECTED';
+      else if (['NO_ANSWER', 'BUSY'].includes(event.status) && ['CALL_REQUESTED', 'CALLING'].includes(session.state)) {
+        next = session.state === 'CALL_REQUESTED' ? 'CALL_FAILED' : 'NO_ANSWER';
+      } else if (event.status === 'FAILED' || event.status === 'COMPLETED') {
+        // Ending a call before both confirmations is not consent.
+        next = 'CALL_FAILED';
       }
-      break;
-    case 'NO_ANSWER':
-    case 'BUSY':
-      if (session.state === 'CALLING' || session.state === 'CALL_REQUESTED') {
-        await transition(session.id, session.state, 'NO_ANSWER', 'VOICE_PROVIDER', null, 'No answer').catch(() => null);
-      }
-      break;
-    case 'FAILED':
-      if (session.state === 'CALLING' || session.state === 'CALL_REQUESTED' || session.state === 'CALL_CONNECTED') {
-        await transition(session.id, session.state, 'CALL_FAILED', 'VOICE_PROVIDER', null, event.failureReason ?? 'Call failed').catch(() => null);
-      }
-      break;
-    default:
-      break; // RINGING and COMPLETED only update the attempt
-  }
-  return { outcome: 'APPLIED' };
+    }
+    // If dispatch has not yet advanced CALL_REQUESTED, allow a verified connection
+    // to record both legal steps atomically rather than lose an early callback.
+    if (active && session.expiresAt > now && event.status === 'CONNECTED' && session.state === 'CALL_REQUESTED') {
+      assertTransition('CALL_REQUESTED', 'CALLING', 'VOICE_PROVIDER');
+      await tx.pushBillEvent.create({ data: {
+        sessionId: session.id, fromState: 'CALL_REQUESTED', toState: 'CALLING', actorType: 'SYSTEM', note: 'Carrier bridge verified',
+      } });
+      next = 'CALL_CONNECTED';
+      assertTransition('CALLING', next, 'VOICE_PROVIDER');
+    } else if (next !== session.state) {
+      assertTransition(session.state, next, next === 'EXPIRED' ? 'SYSTEM' : 'VOICE_PROVIDER');
+    }
+    const status = event.status === 'BUSY' ? 'NO_ANSWER' : event.status;
+    await tx.voiceCallAttempt.update({ where: { id: attempt.id }, data: {
+      status, lastEventId: event.eventId, failureCode: event.failureCode,
+      ...(status === 'CONNECTED' ? { connectedAt: attempt.connectedAt ?? now } : {}),
+      ...(terminal.includes(status) ? { endedAt: now } : {}),
+    } });
+    await tx.pushBillEvent.create({ data: {
+      sessionId: session.id,
+      fromState: session.state === 'CALL_REQUESTED' && next === 'CALL_CONNECTED' ? 'CALLING' : session.state,
+      toState: next, actorType: 'SYSTEM', note: 'Verified carrier event: ' + event.status,
+      data: { voiceEventKey: carrier.name + ':' + event.eventId, attemptId: attempt.id, carrierStatus: event.status },
+    } });
+    if (next !== session.state) await tx.pushBillSession.update({ where: { id: session.id }, data: { state: next } });
+    return { outcome: 'APPLIED' };
+  }, TX_OPTIONS);
 }
