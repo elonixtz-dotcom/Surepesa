@@ -23,6 +23,7 @@ import {
   deliverDueWebhooks,
   payIntentWithMobileMoney,
   payIntentWithWallet,
+  loadBusinessActivity,
 } from '../src/modules/gateway/gateway.service';
 import { requireBusinessRole } from '../src/modules/gateway/merchant-access';
 import { handleUssd } from '../src/modules/ussd/ussd.service';
@@ -275,6 +276,64 @@ describe.skipIf(!hasDb)('MVP V2 journeys (database)', () => {
       }
       const deliveries = await prisma.webhookDelivery.findMany({ where: { endpoint: { businessId: business.id } } });
       expect(deliveries.every((d) => d.status === 'SUCCEEDED')).toBe(true);
+    });
+
+    it('limits cashier daily activity to the assigned outlet and includes confirmed transaction references', async () => {
+      const { owner, business } = await createMerchant();
+      const cashier = await createUser();
+      const outlet = await prisma.outlet.create({ data: { businessId: business.id, name: 'Counter 1' } });
+      await prisma.merchantMember.create({
+        data: { businessId: business.id, userId: cashier.user.id, role: 'CASHIER', outletId: outlet.id },
+      });
+
+      const posIntent = await createIntent({
+        businessId: business.id,
+        amount: TZS(12_000),
+        channel: 'POS',
+        outletId: outlet.id,
+        createdByUserId: cashier.user.id,
+      });
+      const otherOutletIntent = await createIntent({
+        businessId: business.id,
+        amount: TZS(45_000),
+        channel: 'DASHBOARD',
+        createdByUserId: owner.id,
+      });
+      const payer = await fundedUser(100_000);
+      const paid = await payIntentWithWallet(payer.id, posIntent.checkoutToken, PIN);
+      expect(paid.status).toBe('SUCCEEDED');
+
+      const now = new Date();
+      const dayStart = new Date(now.toLocaleDateString('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }) + 'T00:00:00+03:00');
+      const activity = await loadBusinessActivity({
+        businessId: business.id,
+        role: 'CASHIER',
+        outletId: outlet.id,
+        dayStart,
+        dayEnd: new Date(dayStart.getTime() + 86_400_000),
+        limit: 50,
+      });
+
+      expect(activity.summary.total).toBe(1);
+      expect(activity.summary.succeeded).toBe(1);
+      expect(activity.items).toHaveLength(1);
+      expect(activity.items[0]).toMatchObject({
+        id: posIntent.id,
+        outletName: 'Counter 1',
+        channel: 'POS',
+        transaction: { reference: paid.reference, status: 'SUCCESS' },
+      });
+      expect(activity.items.some(item => item.id === otherOutletIntent.id)).toBe(false);
+
+      const unassigned = await loadBusinessActivity({
+        businessId: business.id,
+        role: 'CASHIER',
+        outletId: null,
+        dayStart,
+        dayEnd: new Date(dayStart.getTime() + 86_400_000),
+        limit: 50,
+      });
+      expect(unassigned.summary.total).toBe(0);
     });
 
     it('scopes API keys and enforces merchant roles', async () => {
