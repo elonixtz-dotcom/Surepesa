@@ -120,10 +120,12 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
   const visibleNav = nav.filter(n => {
     if (!access) return false;
     if (mode === 'standard' && n.enterprise) return false;
+    if (n.id === 'activity' && !access.permissions.acceptPayments) return false;
+    if (n.id === 'reconciliation' && !access.permissions.viewFinance) return false;
     if (n.id === 'team' || n.id === 'outlets' || n.id === 'pos') return canManage;
-    if (n.id === 'reports') return canFinance;
+    if (n.id === 'reports' || n.id === 'reconciliation') return canFinance;
     if (n.id === 'developers') return canIntegrate;
-    if (n.id === 'payments' || n.id === 'qr' || n.id === 'links') return access?.permissions.acceptPayments ?? true;
+    if (n.id === 'payments' || n.id === 'qr' || n.id === 'links' || n.id === 'activity') return access.permissions.acceptPayments;
     return true;
   });
   const groups = [...new Set(visibleNav.map(n => n.group))];
@@ -448,7 +450,7 @@ function CashierPosDesk({ businessId, access }: { businessId: string; access: Me
 
   async function createCharge(e: FormEvent) {
     e.preventDefault();
-    if (!deviceId || !/^\\d+$/.test(amount) || Number(amount) < 100) {
+    if (!deviceId || !/^\d+$/.test(amount) || Number(amount) < 100) {
       setError('Select an active POS device and enter an amount of at least TZS 100.');
       return;
     }
