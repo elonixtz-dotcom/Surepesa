@@ -1227,6 +1227,7 @@ model CircleGoal {
   acceptances   CircleGoalPolicyAcceptance[]
   withdrawals   CircleWithdrawal[]
   disputes      CircleGoalDispute[]
+  settlements   CircleSettlementAgreement[]
 
   @@index([circleId, status])
   @@map("circle_goals")
@@ -1278,6 +1279,50 @@ model CircleDisputeConsent {
 
   @@id([resolutionId, userId])
   @@map("circle_dispute_consents")
+}
+
+enum CircleSettlementStatus {
+  PROPOSED
+  AGREED
+  CANCELLED
+  COMPLETED
+}
+
+// Settlement is a fixed full-balance allocation agreement, not a payment.
+model CircleSettlementAgreement {
+  id            String @id @default(uuid()) @db.Uuid
+  goalId        String @map("goal_id") @db.Uuid
+  proposedById  String @map("proposed_by_id") @db.Uuid
+  status        CircleSettlementStatus @default(PROPOSED)
+  balance       BigInt
+  currencyCode  String @map("currency_code")
+  policyVersion Int @map("policy_version")
+  releasePolicy CircleReleasePolicy @map("release_policy")
+  reason        String
+  createdAt     DateTime @default(now()) @map("created_at")
+  agreedAt      DateTime? @map("agreed_at")
+  completedAt   DateTime? @map("completed_at")
+  cancelledAt   DateTime? @map("cancelled_at")
+  goal          CircleGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  allocations   CircleSettlementAllocation[]
+
+  @@index([goalId, status])
+  @@map("circle_settlement_agreements")
+}
+
+// Every active member is included, even when their allocation is zero.
+// Positive amounts may only be released via the linked ordinary withdrawal.
+model CircleSettlementAllocation {
+  agreementId  String @map("agreement_id") @db.Uuid
+  userId       String @map("user_id") @db.Uuid
+  amount       BigInt
+  acceptedAt   DateTime? @map("accepted_at")
+  withdrawalId String? @unique @map("withdrawal_id") @db.Uuid
+  agreement    CircleSettlementAgreement @relation(fields: [agreementId], references: [id], onDelete: Restrict)
+  withdrawal   CircleWithdrawal? @relation(fields: [withdrawalId], references: [id], onDelete: Restrict)
+
+  @@id([agreementId, userId])
+  @@map("circle_settlement_allocations")
 }
 
 // Immutable per-member planned amounts; acceptance uses the goal policy version.
@@ -1886,6 +1931,7 @@ model CircleWithdrawal {
   business    Business?                  @relation(fields: [businessId], references: [id])
   transaction Transaction?               @relation(fields: [transactionId], references: [id])
   approvals   CircleWithdrawalApproval[]
+  settlementAllocation CircleSettlementAllocation?
 
   @@index([goalId, createdAt])
   @@map("circle_withdrawals")
