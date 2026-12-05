@@ -290,6 +290,20 @@ export async function removeTeamMember(businessId: string, userId: string): Prom
   if (DEMO) return;
   await api(businessPath(businessId, `team/${encodeURIComponent(userId)}`), { method: 'DELETE' });
 }
+export interface MerchantPosCharge extends MerchantIntent {
+  qrPayload: string;
+}
+
+export async function createPosCharge(businessId: string, input: { deviceId: string; amount: string; description?: string }): Promise<MerchantPosCharge> {
+  if (DEMO) throw new ApiError('A scannable POS charge requires the connected sandbox API. Demo mode cannot create a real TANQR.', 400, 'DEMO_ONLY');
+  return api<MerchantPosCharge>(businessPath(businessId, 'pos/charges'), { method: 'POST', body: input });
+}
+
+export async function loadPaymentIntent(businessId: string, intentId: string): Promise<MerchantIntent> {
+  if (DEMO) throw new ApiError('Payment status checks require the connected sandbox API.', 400, 'DEMO_ONLY');
+  return api<MerchantIntent>(businessPath(businessId, `payment-intents/${encodeURIComponent(intentId)}`));
+}
+
 export async function loadPaymentIntents(businessId: string, status?: MerchantIntent['status']): Promise<MerchantIntent[]> {
   if (DEMO) return [];
   const query = status ? `?status=${encodeURIComponent(status)}` : '';
