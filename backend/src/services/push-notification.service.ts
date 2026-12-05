@@ -176,7 +176,10 @@ export async function deliverDuePushNotifications(limit = 100): Promise<{ checke
           headers: { authorization: 'Bearer ' + credential, 'content-type': 'application/json' },
           body: JSON.stringify({ message: {
             token,
-            notification: { title: job.notification.title, body: job.notification.body },
+            notification: {
+              title: data.mode === 'LIVE' ? 'Incoming Live PushBill' : 'New payment request',
+              body: 'Open SurePesa to securely review your request.',
+            },
             data,
             android: { priority: data.mode === 'LIVE' ? 'HIGH' : 'NORMAL', ttl: data.mode === 'LIVE' ? '300s' : '3600s' },
             apns: { headers: { 'apns-priority': data.mode === 'LIVE' ? '10' : '5', 'apns-push-type': 'alert' }, payload: { aps: { sound: 'default' } } },
