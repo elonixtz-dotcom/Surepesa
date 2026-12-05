@@ -426,6 +426,56 @@ export async function reconcilePushBillPayment(id: string): Promise<PushBillSess
   }, TX_OPTIONS);
 }
 
+/** Bounded maintenance pass. Uses the existing session lock; never moves money.
+ * A 15-minute investigation threshold is a provisional internal test default.
+ */
+export async function sweepPushBillPayments(limit = 100, reviewAfterMs = 15 * 60_000) {
+  const summary = { checked: 0, paid: 0, failed: 0, waiting: 0, escalated: 0, errors: 0 };
+  const candidates = await prisma.pushBillSession.findMany({
+    where: { state: { in: ['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'] },
+      updatedAt: { lte: new Date(Date.now() - 30_000) } },
+    orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+    take: Math.max(1, Math.min(limit, 500)), select: { id: true },
+  });
+  for (const candidate of candidates) {
+    summary.checked++;
+    try {
+      let current = await reconcilePushBillPayment(candidate.id);
+      if (['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'].includes(current.state)) {
+        current = await prisma.$transaction(async tx => {
+          await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', candidate.id);
+          const s = await tx.pushBillSession.findUniqueOrThrow({ where: { id: candidate.id } });
+          if (!['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'].includes(s.state)) return s;
+          const authorization = await tx.pushBillEvent.findFirst({
+            where: { sessionId: s.id, toState: 'PAYMENT_PROCESSING' },
+            orderBy: { createdAt: 'asc' }, select: { createdAt: true },
+          });
+          const age = Date.now() - (authorization?.createdAt ?? s.createdAt).getTime();
+          if (age < reviewAfterMs) {
+            // Rotate waiting records to the back of the bounded sweep.
+            return tx.pushBillSession.update({ where: { id: s.id }, data: { updatedAt: new Date() } });
+          }
+          if (s.state === 'PAYMENT_PROCESSING') {
+            assertTransition(s.state, 'PAYMENT_UNKNOWN', 'SYSTEM');
+            await tx.pushBillEvent.create({ data: { sessionId: s.id, fromState: s.state, toState: 'PAYMENT_UNKNOWN', actorType: 'SYSTEM', note: 'Payment resolution deadline exceeded' } });
+          }
+          assertTransition('PAYMENT_UNKNOWN', 'REVIEW_REQUIRED', 'SYSTEM');
+          await tx.pushBillEvent.create({ data: { sessionId: s.id, fromState: 'PAYMENT_UNKNOWN', toState: 'REVIEW_REQUIRED', actorType: 'SYSTEM',
+            note: 'Unresolved payment escalated for financial investigation; do not retry' } });
+          return tx.pushBillSession.update({ where: { id: s.id }, data: { state: 'REVIEW_REQUIRED' } });
+        }, TX_OPTIONS);
+      }
+      if (current.state === 'PAID') summary.paid++;
+      else if (current.state === 'PAYMENT_FAILED') summary.failed++;
+      else if (current.state === 'REVIEW_REQUIRED') summary.escalated++;
+      else summary.waiting++;
+    } catch {
+      summary.errors++;
+    }
+  }
+  return summary;
+}
+
 export async function getPushBill(userId: string, id: string): Promise<PushBillSession> {
   const session = await loadSession(id);
   assertParticipant(session, userId);
