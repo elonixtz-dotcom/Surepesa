@@ -5,7 +5,7 @@ import { Brand } from '../components/Brand';
 import { Dashboard } from './Dashboard';
 import {
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice,
-  createPaymentIntent, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv,
+  createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
@@ -131,12 +131,33 @@ function PaymentsPage({ businessId }: { businessId: string }) {
 
 function QrPage({ businessName, merchantCode }: { businessName: string; merchantCode: string }) {
   const [qr,setQr]=useState<{type:'STATIC';merchantCode:string;payload:string}|null>(null);
+  const [request,setRequest]=useState<Awaited<ReturnType<typeof createPaymentRequest>>|null>(null);
+  const [amount,setAmount]=useState('');
+  const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
-  useEffect(()=>{loadStaticMerchantQr(merchantCode).then(setQr).catch(e=>setError(e instanceof Error?e.message:'Could not load static QR'));},[businessName]);
-  return <><PageHeading title="QR payments" description="Accept customer payments with a reusable till QR or a single-use amount request."/><div className="workspace-grid two">
-    <section className="workspace-card"><span className="feature-icon">▦</span><h3>Merchant QR</h3><p>Display your merchant QR at the counter. Customers scan it and enter the amount in a supported payment app.</p>{qr?<div className="qr-placeholder"><div className="qr-frame"><QRCodeSVG value={qr.payload} size={184} level="M" title={`Static merchant QR for ${qr.merchantCode}`}/></div><b>{businessName}</b><small>Till {qr.merchantCode}</small><button className="btn sm" onClick={()=>navigator.clipboard.writeText(qr.payload)}>Copy QR payload</button></div>:<div className="qr-placeholder"><b>{businessName}</b><small>{error||'Loading your merchant QR…'}</small></div>}<span className={qr?'pill good':'pill warn'}>{qr?'Static TANQR loaded':'QR unavailable'}</span></section>
-    <section className="workspace-card"><span className="feature-icon">◩</span><h3>Dynamic payment QR</h3><p>Create a fixed-amount, single-use request from your dashboard. The QR expires after 15 minutes.</p><p className="muted">Use the existing Request Payment action on your dashboard to generate a real test QR request.</p><span className="pill good">Existing TANQR request flow</span></section>
-  </div></>;
+  useEffect(()=>{if(!merchantCode)return;loadStaticMerchantQr(merchantCode).then(setQr).catch(e=>setError(e instanceof Error?e.message:'Could not load static QR'));},[merchantCode]);
+  async function createDynamic(e:FormEvent){
+    e.preventDefault();setBusy(true);setError('');
+    try{const result=await createPaymentRequest(merchantCode,amount);setRequest(result);}
+    catch(e){setError(e instanceof Error?e.message:'Could not create payment QR');}
+    finally{setBusy(false);}
+  }
+  return <><PageHeading title="QR payments" description="Use a reusable merchant-presented QR or create a fixed-amount payment QR for a customer."/>
+    <ErrorNote value={error}/>
+    <div className="workspace-grid two">
+      <section className="workspace-card"><span className="feature-icon">▦</span><h3>Static merchant QR</h3><p>Display this reusable code at your counter. A customer scans it in a supported payment app and enters the amount.</p>
+        {qr?<div className="qr-placeholder"><div className="qr-frame"><QRCodeSVG value={qr.payload} size={184} level="M" title={`Static merchant QR for ${qr.merchantCode}`}/></div><b>{businessName}</b><small>Till {qr.merchantCode}</small><button className="btn sm" onClick={()=>navigator.clipboard.writeText(qr.payload)}>Copy QR payload</button></div>:<div className="qr-placeholder"><b>{businessName}</b><small>{error||'Static QR is available when the merchant API is connected.'}</small></div>}
+        <span className={qr?'pill good':'pill warn'}>{qr?'Static TANQR loaded':'Static QR unavailable'}</span>
+      </section>
+      <section className="workspace-card"><span className="feature-icon">◩</span><h3>Dynamic payment QR</h3><p>Enter an amount to generate a single-use payment request. The request expires after 15 minutes.</p>
+        <form className="qr-create-form" onSubmit={createDynamic}>
+          <label>Amount (TZS)<input className="text-input" type="number" min="100" step="1" required value={amount} onChange={e=>setAmount(e.target.value)} placeholder="e.g. 25000"/></label>
+          <button className="btn primary" disabled={busy||!merchantCode}>{busy?'Generating…':'Generate payment QR'}</button>
+        </form>
+        {request&&<div className="qr-placeholder"><div className="qr-frame"><QRCodeSVG value={request.payload} size={184} level="M" title="Single-use dynamic payment QR"/></div><b>{money(request.amount)}</b><small>Expires {date(request.expiresAt)}</small><span className="pill good">Payment request created</span><button className="btn sm" onClick={()=>navigator.clipboard.writeText(request.payload)}>Copy QR payload</button></div>}
+      </section>
+    </div>
+  </>;
 }
 
 function LinksPage({ businessId }: { businessId: string }) {
