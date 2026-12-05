@@ -152,6 +152,27 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
     if (mounted) await _run(() => AppScope.read(context).circles.requestSettlementWithdrawal(widget.goalId, a['id'] as String));
   }
 
+  Future<void> _escalate(Map<String, dynamic> a) async {
+    if (!_ready || a['status'] != 'AGREED') return;
+    String reason = '';
+    final note = await showDialog<String>(context: context, builder: (ctx) => StatefulBuilder(
+      builder: (ctx, update) => AlertDialog(
+        title: const Text('Request reconciliation review'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Record the issue for authorized support review. Do not include PINs, passwords or other credentials. This does not authorize a payment.'),
+          TextField(maxLength: 1000, minLines: 2, maxLines: 4,
+            decoration: const InputDecoration(labelText: 'Describe the issue'),
+            onChanged: (v) => update(() => reason = v)),
+        ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: reason.trim().isEmpty ? null : () => Navigator.pop(ctx, reason.trim()), child: const Text('Record request')),
+        ],
+      )));
+    if (!mounted || note == null) return;
+    await _run(() => AppScope.read(context).circles.requestSettlementEscalation(widget.goalId, a['id'] as String, note));
+  }
+
   Widget _card(Map<String, dynamic> a) {
     final status = a['status'];
     final rows = _rows(a['allocations']);
@@ -171,6 +192,7 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
       return r['withdrawal']?['status']?.toString() ?? 'Not requested';
     }
     final w = own?['withdrawal'] as Map<String, dynamic>?;
+    final escalation = _rows(a['escalations']).firstOrNull;
     return SpCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('Settlement: $status', style: const TextStyle(fontWeight: FontWeight.bold)),
       Text('Proposed by ${_name(a['proposedById'])}'),
@@ -206,6 +228,11 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
         if (verified && paid == 0) TextButton(onPressed: _ready ? () => _cancel(a) : null, child: const Text('Stop settlement before payment')),
         if (paid > 0) InfoNotice(text: '$paid allocation payment(s) recorded. Remaining funds stay reserved. Review pending allocations or register a dispute if reconciliation is needed.'),
       ],
+      if (escalation != null) ...[
+        const InfoNotice(text: 'Reconciliation request recorded. This is not confirmation that a support officer has reviewed it.'),
+        SelectableText('Review reference: ${escalation['id']}'),
+      ] else if (status == 'AGREED' && own != null)
+        OutlinedButton(onPressed: _ready ? () => _escalate(a) : null, child: const Text('Request reconciliation review')),
       if (status == 'COMPLETED') const InfoNotice(text: 'Settlement completed. All required payments confirmed.'),
     ]));
   }
