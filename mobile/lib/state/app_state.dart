@@ -180,8 +180,10 @@ class AppState extends ChangeNotifier {
   void resumed() {
     final since = _backgroundedAt;
     _backgroundedAt = null;
-    if (since == null || stage != AppStage.ready) return;
-    if (DateTime.now().difference(since) >= relockAfter) {
+    if (stage != AppStage.ready) return;
+    // Refresh the FCM token/registration after connectivity or OS token changes.
+    unawaited(pushNotifications.refreshRegistration());
+    if (since != null && DateTime.now().difference(since) >= relockAfter) {
       _locked = true;
       _setStage(AppStage.locked);
     }
