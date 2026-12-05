@@ -1,0 +1,180 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Brand } from '../components/Brand';
+import { Dashboard } from './Dashboard';
+import {
+  createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice,
+  createPaymentIntent, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember,
+  loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
+  loadPaymentIntents, loadPaymentLinks, loadTeam, MerchantApiKey, MerchantIntent,
+  MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
+  MerchantWebhook, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent,
+} from '../lib/api';
+
+type Page = 'home' | 'payments' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
+const nav: { id: Page; label: string; icon: string; group: string; enterprise?: boolean }[] = [
+  { id: 'home', label: 'Overview', icon: '⌂', group: 'WORKSPACE' },
+  { id: 'payments', label: 'Payments', icon: '↔', group: 'WORKSPACE' },
+  { id: 'qr', label: 'QR payments', icon: '▦', group: 'ACCEPT PAYMENTS' },
+  { id: 'links', label: 'Payment links', icon: '↗', group: 'ACCEPT PAYMENTS' },
+  { id: 'invoices', label: 'Invoices', icon: '▤', group: 'ACCEPT PAYMENTS' },
+  { id: 'outlets', label: 'Outlets', icon: '⌖', group: 'BUSINESS OPERATIONS', enterprise: true },
+  { id: 'pos', label: 'POS devices', icon: '▣', group: 'BUSINESS OPERATIONS', enterprise: true },
+  { id: 'team', label: 'Team & access', icon: '♙', group: 'BUSINESS OPERATIONS', enterprise: true },
+  { id: 'reports', label: 'Reports', icon: '▥', group: 'INSIGHTS' },
+  { id: 'methods', label: 'Payment methods', icon: '◈', group: 'SETTINGS', enterprise: true },
+  { id: 'developers', label: 'Developers', icon: '</>', group: 'SETTINGS', enterprise: true },
+  { id: 'settings', label: 'Business settings', icon: '⚙', group: 'SETTINGS' },
+];
+const money = (v: string | null | undefined) => v == null ? 'Variable amount' : `TZS ${Number(v).toLocaleString('en-US')}`;
+const date = (v: string) => new Date(v).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+const statusClass = (v: string) => ['SUCCEEDED','ACTIVE'].includes(v) ? 'pill good' : ['FAILED','RETIRED','SUSPENDED','EXPIRED','CANCELLED'].includes(v) ? 'pill bad' : 'pill warn';
+
+export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
+  const [page, setPage] = useState<Page>('home');
+  const [mode, setMode] = useState<'standard' | 'enterprise'>('standard');
+  const [businessId, setBusinessId] = useState('');
+  const [businessName, setBusinessName] = useState('Your business');
+  const [owner, setOwner] = useState('Merchant');
+  const [error, setError] = useState('');
+  const [mobileNav, setMobileNav] = useState(false);
+  const [showUpgrade, setShowUpgrade] = useState(false);
+
+  useEffect(() => {
+    import('../lib/api').then(({ loadOverview }) => loadOverview()).then(d => {
+      setBusinessId(d.business.id); setBusinessName(d.business.tradingName); setOwner(d.owner.name || 'Merchant');
+    }).catch(e => setError(e instanceof Error ? e.message : 'Could not load business workspace'));
+  }, []);
+
+  const visibleNav = nav.filter(n => mode === 'enterprise' || !n.enterprise);
+  const groups = [...new Set(visibleNav.map(n => n.group))];
+
+  return <div className="merchant-workspace">
+    <aside className={`merchant-sidebar ${mobileNav ? 'open' : ''}`}>
+      <div className="merchant-brand"><Brand /><button className="sidebar-close" onClick={() => setMobileNav(false)}>×</button></div>
+      <div className="workspace-switch">
+        <span className="eyebrow">BUSINESS WORKSPACE</span>
+        <div className="workspace-switch-row">
+          <button className={mode === 'standard' ? 'selected' : ''} onClick={() => { setMode('standard'); setPage('home'); }}>Standard</button>
+          <button className={mode === 'enterprise' ? 'selected' : ''} onClick={() => { setMode('enterprise'); setPage('home'); }}>Enterprise</button>
+        </div>
+        <small>{mode === 'standard' ? 'Essential tools for your business' : 'Advanced business operations'}</small>
+      </div>
+      <nav className="merchant-nav">
+        {groups.map(group => <div className="nav-group" key={group}>
+          <div className="nav-label">{group}</div>
+          {visibleNav.filter(n => n.group === group).map(n => <button key={n.id} className={page === n.id ? 'active' : ''} onClick={() => { setPage(n.id); setMobileNav(false); }}>
+            <span className="nav-icon">{n.icon}</span>{n.label}
+          </button>)}
+        </div>)}
+      </nav>
+      {mode === 'standard' && <div className="upgrade-card">
+        <span className="upgrade-mark">✦</span><b>Growing business?</b>
+        <p>Unlock outlets, team controls, POS management and advanced insights.</p>
+        <button onClick={() => setShowUpgrade(true)}>Explore Enterprise <span>→</span></button>
+      </div>}
+      <div className="sidebar-bottom"><div className="merchant-user"><span className="user-avatar">{owner.split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase()}</span><span><b>{owner}</b><small>{businessName}</small></span></div><button className="signout-link" onClick={onSignOut}>Sign out</button></div>
+    </aside>
+    <main className="merchant-main">
+      <header className="merchant-topbar"><button className="mobile-menu" onClick={() => setMobileNav(v=>!v)}>☰</button><div><span className="top-eyebrow">{mode === 'standard' ? 'STANDARD WORKSPACE' : 'ENTERPRISE WORKSPACE'}</span><h1>{nav.find(n=>n.id===page)?.label ?? 'Overview'}</h1></div><div className="top-actions"><span className="environment-chip">TEST ENVIRONMENT</span><span className="top-user">{owner}</span></div></header>
+      {error && <div className="workspace-error">{error}</div>}
+      {!businessId && !error ? <div className="workspace-loading"><div className="skeleton"/><div className="skeleton"/></div> :
+        <div className="workspace-content">
+          {page === 'home' && <Dashboard onSignOut={onSignOut}/>}
+          {page === 'payments' && <PaymentsPage businessId={businessId}/>}
+          {page === 'qr' && <QrPage businessName={businessName}/>}
+          {page === 'links' && <LinksPage businessId={businessId}/>}
+          {page === 'outlets' && <OutletsPage businessId={businessId}/>}
+          {page === 'pos' && <PosPage businessId={businessId}/>}
+          {page === 'team' && <TeamPage businessId={businessId}/>}
+          {page === 'reports' && <ReportsPage businessId={businessId}/>}
+          {page === 'developers' && <DevelopersPage businessId={businessId}/>}
+          {page === 'invoices' && <Unavailable title="Invoices" detail="Invoice creation and payment reconciliation need a dedicated invoice API. We have not represented this as operational yet."/>}
+          {page === 'methods' && <Unavailable title="Payment methods & integrations" detail="Provider channel activation is managed through licensed integrations. Merchant self-service connection will be added when the provider management API is ready."/>}
+          {page === 'settings' && <Unavailable title="Business settings" detail="Your existing business profile and verification remain available through onboarding. Extended settings will be connected in a later pass."/>}
+        </div>}
+    </main>
+    {mobileNav && <button aria-label="Close navigation" className="nav-scrim" onClick={() => setMobileNav(false)}/>}
+    {showUpgrade && <div className="workspace-modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setShowUpgrade(false)}><section className="workspace-modal"><button className="modal-x" onClick={()=>setShowUpgrade(false)}>×</button><span className="eyebrow">SUREPESA ENTERPRISE</span><h2>Ready for your next stage?</h2><p>Enterprise brings multi-outlet operations, staff access, POS fleet management and deeper reporting into one workspace.</p><div className="upgrade-list"><span>✓ Multiple outlets and POS devices</span><span>✓ Team roles and outlet assignments</span><span>✓ Advanced business reporting</span><span>✓ Developer API and webhooks</span><span>✓ Bulk payments, when enabled and approved</span></div><div className="notice-inline">Subscription pricing and upgrade approvals are not configured yet. No charge will be made from this preview.</div><button className="btn primary" onClick={()=>setShowUpgrade(false)}>Got it</button></section></div>}
+  </div>;
+}
+
+function PageHeading({ title, description, action }: { title: string; description: string; action?: React.ReactNode }) {
+  return <div className="page-heading"><div><h2>{title}</h2><p>{description}</p></div>{action}</div>;
+}
+function ErrorNote({ value }: { value: string }) { return value ? <div className="workspace-error">{value}</div> : null; }
+function Empty({ title, detail }: { title: string; detail: string }) { return <div className="workspace-empty"><span>◇</span><b>{title}</b><p>{detail}</p></div>; }
+
+function PaymentsPage({ businessId }: { businessId: string }) {
+  const [items,setItems]=useState<MerchantIntent[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false);
+  const refresh=useCallback(()=>{setBusy(true);loadPaymentIntents(businessId).then(setItems).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
+  useEffect(()=>{refresh();},[refresh]);
+  const [amount,setAmount]=useState(''),[description,setDescription]=useState('');
+  async function create(e:React.FormEvent){e.preventDefault();try{await createPaymentIntent(businessId,{amount,description});setShow(false);setAmount('');setDescription('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create payment request');}}
+  return <><PageHeading title="Payments" description="Payment requests and collection activity for this business." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Request payment</button>}/><ErrorNote value={error}/><section className="workspace-card"><div className="table-title"><b>Payment requests</b><button className="btn sm" onClick={refresh}>Refresh</button></div>{busy?<p className="muted">Loading payment requests…</p>:items.length?<div className="table-scroll"><table><thead><tr><th>Reference</th><th>Description</th><th>Amount</th><th>Channel</th><th>Status</th><th>Created</th><th/></tr></thead><tbody>{items.map(i=><tr key={i.id}><td className="mono">{i.reference}</td><td>{i.description||'—'}</td><td>{money(i.amount)}</td><td>{i.channel}</td><td><span className={statusClass(i.status)}>{i.status}</span></td><td>{date(i.createdAt)}</td><td>{i.status==='CREATED'?<button className="text-action" onClick={()=>cancelPaymentIntent(businessId,i.id).then(refresh).catch(e=>setError(e.message))}>Cancel</button>:null}</td></tr>)}</tbody></table></div>:<Empty title="No payment requests yet" detail="Create a request and share the checkout link with your customer."/>}</section>
+  {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Create payment request</h2><label>Amount (TZS)<input required min="100" type="number" value={amount} onChange={e=>setAmount(e.target.value)}/></label><label>Description<input value={description} maxLength={140} onChange={e=>setDescription(e.target.value)}/></label><button className="btn primary">Create request</button></form></div>}</>;
+}
+
+function QrPage({ businessName }: { businessName: string }) {
+  return <><PageHeading title="QR payments" description="Accept customer payments with a reusable till QR or a single-use amount request."/><div className="workspace-grid two">
+    <section className="workspace-card"><span className="feature-icon">▦</span><h3>Merchant QR</h3><p>Display your merchant QR at the counter. Customers scan it and enter the amount in a supported payment app.</p><div className="qr-placeholder"><div className="qr-faux">▦<small>SUREPESA</small></div><b>{businessName}</b><small>Merchant QR setup depends on your enabled QR rail.</small></div><span className="pill warn">Activation status needs checking</span></section>
+    <section className="workspace-card"><span className="feature-icon">◩</span><h3>Dynamic payment QR</h3><p>Create a fixed-amount, single-use request from your dashboard. The QR expires after 15 minutes.</p><p className="muted">Use the existing Request Payment action on your dashboard to generate a real test QR request.</p><span className="pill good">Existing TANQR request flow</span></section>
+  </div></>;
+}
+
+function LinksPage({ businessId }: { businessId: string }) {
+  const [items,setItems]=useState<MerchantPaymentLink[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false),[title,setTitle]=useState(''),[amount,setAmount]=useState('');
+  const refresh=useCallback(()=>{setBusy(true);loadPaymentLinks(businessId).then(setItems).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
+  useEffect(()=>{refresh();},[refresh]);
+  async function create(e:React.FormEvent){e.preventDefault();try{await createMerchantPaymentLink(businessId,{title,amount:amount||undefined});setShow(false);setTitle('');setAmount('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create link');}}
+  return <><PageHeading title="Payment links" description="Create reusable checkout links for customers and share them through your preferred channels." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Create link</button>}/><ErrorNote value={error}/><section className="workspace-card">{busy?<p>Loading links…</p>:items.length?<div className="table-scroll"><table><thead><tr><th>Title</th><th>Amount</th><th>Usage</th><th>Status</th><th>Created</th><th/></tr></thead><tbody>{items.map(l=><tr key={l.id}><td><b>{l.title}</b><small className="table-sub">{l.url}</small></td><td>{money(l.amount)}</td><td>{l.singleUse?'Single use':'Reusable'}</td><td><span className={statusClass(l.isActive?'ACTIVE':'SUSPENDED')}>{l.isActive?'ACTIVE':'INACTIVE'}</span></td><td>{date(l.createdAt)}</td><td>{l.isActive?<button className="text-action" onClick={()=>deactivatePaymentLink(businessId,l.id).then(refresh).catch(e=>setError(e.message))}>Deactivate</button>:null}</td></tr>)}</tbody></table></div>:<Empty title="No payment links" detail="Create a link for a fixed amount or let customers enter the amount at checkout."/>}</section>
+  {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Create payment link</h2><label>Link title<input required minLength={2} value={title} onChange={e=>setTitle(e.target.value)}/></label><label>Fixed amount (optional)<input type="number" min="100" value={amount} onChange={e=>setAmount(e.target.value)}/></label><button className="btn primary">Create link</button></form></div>}</>;
+}
+
+function OutletsPage({ businessId }: { businessId: string }) {
+  const [items,setItems]=useState<MerchantOutlet[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false),[name,setName]=useState(''),[region,setRegion]=useState(''),[address,setAddress]=useState('');
+  const refresh=useCallback(()=>{setBusy(true);loadOutlets(businessId).then(setItems).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
+  useEffect(()=>{refresh();},[refresh]);
+  async function create(e:React.FormEvent){e.preventDefault();try{await createOutlet(businessId,{name,region:region||undefined,address:address||undefined});setShow(false);setName('');setRegion('');setAddress('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create outlet');}}
+  return <><PageHeading title="Outlets" description="Manage the physical locations that belong to this business." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Add outlet</button>}/><ErrorNote value={error}/>{busy?<p>Loading outlets…</p>:items.length?<div className="workspace-grid two">{items.map(o=><section className="workspace-card" key={o.id}><div className="card-title-row"><h3>{o.name}</h3><span className={statusClass(o.isActive?'ACTIVE':'SUSPENDED')}>{o.isActive?'ACTIVE':'INACTIVE'}</span></div><p>{[o.address,o.region].filter(Boolean).join(' · ')||'No address provided'}</p><small>{o.devices?.length??0} registered devices</small></section>)}</div>:<Empty title="No outlets registered" detail="Add a location when your business operates from more than one place."/>}
+  {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Add business outlet</h2><label>Outlet name<input required minLength={2} value={name} onChange={e=>setName(e.target.value)}/></label><label>Region<input value={region} onChange={e=>setRegion(e.target.value)}/></label><label>Address<input value={address} onChange={e=>setAddress(e.target.value)}/></label><button className="btn primary">Save outlet</button></form></div>}</>;
+}
+
+function PosPage({ businessId }: { businessId: string }) {
+  const [outlets,setOutlets]=useState<MerchantOutlet[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false),[outletId,setOutletId]=useState(''),[kind,setKind]=useState<MerchantPosDevice['kind']>('TERMINAL'),[label,setLabel]=useState('');
+  const refresh=useCallback(()=>{setBusy(true);loadOutlets(businessId).then(v=>{setOutlets(v);if(!outletId&&v[0])setOutletId(v[0].id);}).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
+  useEffect(()=>{refresh();},[refresh]);
+  const devices=outlets.flatMap(o=>(o.devices??[]).map(d=>({...d,outletName:o.name})));
+  async function create(e:React.FormEvent){e.preventDefault();try{await createPosDevice(businessId,{outletId,kind,label});setShow(false);setLabel('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not register device');}}
+  return <><PageHeading title="POS devices" description="Register and manage checkout terminals, smartphone POS devices and printed QR identifiers." action={<button className="btn primary" disabled={!outlets.length} onClick={()=>setShow(true)}>＋ Register device</button>}/><ErrorNote value={error}/>{busy?<p>Loading devices…</p>:devices.length?<section className="workspace-card"><div className="table-scroll"><table><thead><tr><th>Device</th><th>Type</th><th>Outlet</th><th>Device ID</th><th>Status</th><th/></tr></thead><tbody>{devices.map(d=><tr key={d.id}><td><b>{d.label}</b></td><td>{d.kind}</td><td>{d.outletName}</td><td className="mono">{d.serial}</td><td><span className={statusClass(d.status)}>{d.status}</span></td><td>{d.status==='ACTIVE'?<button className="text-action" onClick={()=>setPosDeviceStatus(businessId,d.id,'SUSPENDED').then(refresh).catch(e=>setError(e.message))}>Suspend</button>:d.status==='SUSPENDED'?<button className="text-action" onClick={()=>setPosDeviceStatus(businessId,d.id,'ACTIVE').then(refresh).catch(e=>setError(e.message))}>Activate</button>:null}</td></tr>)}</tbody></table></div></section>:<Empty title="No POS devices registered" detail="Create an outlet first, then register its terminals or smartphone POS devices."/>}
+  {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Register POS device</h2><label>Device name<input required value={label} onChange={e=>setLabel(e.target.value)}/></label><label>Outlet<select required value={outletId} onChange={e=>setOutletId(e.target.value)}>{outlets.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label>Device type<select value={kind} onChange={e=>setKind(e.target.value as MerchantPosDevice['kind'])}><option value="TERMINAL">Physical POS terminal</option><option value="SMARTPHONE">Smartphone POS</option><option value="PRINTED_QR">Printed QR identifier</option></select></label><button className="btn primary">Register device</button></form></div>}</>;
+}
+
+function TeamPage({ businessId }: { businessId: string }) {
+  const [items,setItems]=useState<MerchantTeamMember[]>([]),[outlets,setOutlets]=useState<MerchantOutlet[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false),[phone,setPhone]=useState(''),[role,setRole]=useState<'FINANCE'|'CASHIER'|'DEVELOPER'>('CASHIER'),[outletId,setOutletId]=useState('');
+  const refresh=useCallback(()=>{setBusy(true);Promise.all([loadTeam(businessId),loadOutlets(businessId)]).then(([m,o])=>{setItems(m);setOutlets(o);}).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
+  useEffect(()=>{refresh();},[refresh]);
+  async function add(e:React.FormEvent){e.preventDefault();try{await inviteTeamMember(businessId,{phoneNumber:phone.startsWith('+')?phone:`+255${phone.replace(/^0/,'')}`,role,outletId:role==='CASHIER'?outletId||undefined:undefined});setShow(false);setPhone('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not add team member');}}
+  return <><PageHeading title="Team & access" description="Give employees individual access and assign only the permissions they need." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Add team member</button>}/><ErrorNote value={error}/><section className="workspace-card"><div className="table-scroll"><table><thead><tr><th>Member</th><th>Phone</th><th>Role</th><th>Assigned outlet</th><th/></tr></thead><tbody>{items.map(m=><tr key={m.userId}><td><b>{m.name||'Team member'}</b></td><td>{m.phone||'—'}</td><td><span className="pill">{m.role}</span></td><td>{m.outlet?.name||'All business'}</td><td>{m.role!=='OWNER'?<button className="text-action danger-text" onClick={()=>removeTeamMember(businessId,m.userId).then(refresh).catch(e=>setError(e.message))}>Remove</button>:null}</td></tr>)}</tbody></table></div>{busy?<p>Loading team…</p>:!items.length?<Empty title="No team members yet" detail="Add a manager, cashier, finance officer or developer with an individual account."/>:null}</section>
+  {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={add}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Add team member</h2><label>Mobile number<input required placeholder="+255712345678" value={phone} onChange={e=>setPhone(e.target.value)}/></label><label>Role<select value={role} onChange={e=>setRole(e.target.value as typeof role)}><option value="CASHIER">Cashier</option><option value="FINANCE">Finance officer</option><option value="DEVELOPER">Developer</option></select></label>{role==='CASHIER'&&<label>Outlet (optional)<select value={outletId} onChange={e=>setOutletId(e.target.value)}><option value="">All outlets / not assigned</option>{outlets.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}<button className="btn primary">Add member</button></form></div>}</>;
+}
+
+function ReportsPage({ businessId }: { businessId: string }) {
+  const [report,setReport]=useState<Awaited<ReturnType<typeof loadMerchantSettlements>>|null>(null),[error,setError]=useState('');
+  useEffect(()=>{loadMerchantSettlements(businessId).then(setReport).catch(e=>setError(e.message));},[businessId]);
+  return <><PageHeading title="Reports" description="Daily collection and settlement summaries, based on confirmed ledger transactions."/><ErrorNote value={error}/>{report&&<><div className="report-summary"><div className="workspace-card"><small>Business wallet balance</small><strong>{money(report.walletBalance)}</strong></div><div className="workspace-card"><small>Settlement mode</small><strong>{report.settlementMode}</strong></div></div><section className="workspace-card"><h3>Daily settlements · last 30 days</h3>{report.days.length?<div className="table-scroll"><table><thead><tr><th>Date</th><th>Gross</th><th>Refunds</th><th>Net</th><th>Transactions</th></tr></thead><tbody>{report.days.map(d=><tr key={d.day}><td>{d.day}</td><td>{money(d.gross)}</td><td>{money(d.refunds)}</td><td>{money(d.net)}</td><td>{d.transactions}</td></tr>)}</tbody></table></div>:<Empty title="No settlement activity" detail="Confirmed merchant transactions will appear here."/>}</section></>}</>;
+}
+
+function DevelopersPage({ businessId }: { businessId: string }) {
+  const [keys,setKeys]=useState<MerchantApiKey[]>([]),[hooks,setHooks]=useState<MerchantWebhook[]>([]),[events,setEvents]=useState<string[]>([]),[error,setError]=useState(''),[showKey,setShowKey]=useState(false),[showHook,setShowHook]=useState(false),[name,setName]=useState(''),[scopes,setScopes]=useState<string[]>(['payment_intents:read','payment_intents:write']),[url,setUrl]=useState(''),[selected,setSelected]=useState<string[]>([]),[secret,setSecret]=useState('');
+  const refresh=useCallback(()=>{Promise.all([loadMerchantApiKeys(businessId),loadMerchantWebhooks(businessId)]).then(([k,h])=>{setKeys(k.items);setHooks(h.items);setEvents(h.availableEvents);}).catch(e=>setError(e.message));},[businessId]);
+  useEffect(()=>{refresh();},[refresh]);
+  async function addKey(e:React.FormEvent){e.preventDefault();try{const result=await createMerchantApiKey(businessId,{name,scopes});setSecret(result.key);setShowKey(false);setName('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create key');}}
+  async function addHook(e:React.FormEvent){e.preventDefault();try{const result=await createMerchantWebhook(businessId,{url,events:selected});setSecret(result.secret);setShowHook(false);setUrl('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create webhook');}}
+  return <><PageHeading title="Developer tools" description="Manage sandbox API credentials and signed payment event webhooks."/><ErrorNote value={error}/>{secret&&<div className="secret-once"><b>Copy this secret now. It is shown only once.</b><code>{secret}</code><button className="btn sm" onClick={()=>navigator.clipboard.writeText(secret)}>Copy secret</button><button className="text-action" onClick={()=>setSecret('')}>Dismiss</button></div>}<div className="workspace-grid two"><section className="workspace-card"><div className="card-title-row"><h3>API keys</h3><button className="btn sm primary" onClick={()=>setShowKey(true)}>Create key</button></div>{keys.map(k=><div className="list-row" key={k.id}><span><b>{k.name}</b><small>{k.prefix} · {k.environment}</small></span><button className="text-action" disabled={!!k.revokedAt} onClick={()=>revokeMerchantApiKey(businessId,k.id).then(refresh).catch(e=>setError(e.message))}> {k.revokedAt?'Revoked':'Revoke'}</button></div>)}{!keys.length&&<Empty title="No API keys" detail="Create a restricted sandbox key for your online integration."/>}</section><section className="workspace-card"><div className="card-title-row"><h3>Webhooks</h3><button className="btn sm primary" onClick={()=>setShowHook(true)}>Add endpoint</button></div>{hooks.map(h=><div className="list-row" key={h.id}><span><b>{h.url}</b><small>{h.events.join(', ')}</small></span><button className="text-action" onClick={()=>disableMerchantWebhook(businessId,h.id).then(refresh).catch(e=>setError(e.message))}>Disable</button></div>)}{!hooks.length&&<Empty title="No webhooks" detail="Subscribe to payment events and receive signed callbacks."/>}</section></div>
+  {showKey&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={addKey}><button type="button" className="modal-x" onClick={()=>setShowKey(false)}>×</button><h2>Create API key</h2><label>Key name<input required value={name} onChange={e=>setName(e.target.value)}/></label>{['payment_intents:read','payment_intents:write'].map(s=><label className="check-row" key={s}><input type="checkbox" checked={scopes.includes(s)} onChange={e=>setScopes(v=>e.target.checked?[...v,s]:v.filter(x=>x!==s))}/>{s}</label>)}<button className="btn primary" disabled={!scopes.length}>Create key</button></form></div>}
+  {showHook&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={addHook}><button type="button" className="modal-x" onClick={()=>setShowHook(false)}>×</button><h2>Add webhook endpoint</h2><label>HTTPS endpoint URL<input required type="url" placeholder="https://example.com/webhooks/surepesa" value={url} onChange={e=>setUrl(e.target.value)}/></label>{events.map(ev=><label className="check-row" key={ev}><input type="checkbox" checked={selected.includes(ev)} onChange={e=>setSelected(v=>e.target.checked?[...v,ev]:v.filter(x=>x!==ev))}/>{ev}</label>)}<button className="btn primary" disabled={!selected.length}>Create webhook</button></form></div>}</>;
+}
+
+function Unavailable({ title, detail }: { title: string; detail: string }) {
+  return <section className="workspace-card unavailable"><span className="feature-icon">✦</span><h2>{title}</h2><p>{detail}</p><span className="pill warn">Not enabled yet</span></section>;
+}
