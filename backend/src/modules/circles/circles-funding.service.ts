@@ -970,12 +970,30 @@ export async function getSettlementRecovery(userId: string, goalId: string, agre
   }, TX_OPTIONS);
 }
 
+/** Member request for human reconciliation. No financial state is changed. */
+export async function requestSettlementEscalation(userId: string, goalId: string, agreementId: string, reason: string) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  return prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const a = await tx.circleSettlementAgreement.findFirst({ where: { id: agreementId, goalId }, include: { allocations: true } });
+    if (!a || !a.allocations.some(row => row.userId === userId)) throw new AppError('SETTLEMENT_NOT_FOUND', 'Settlement not found', 404);
+    const existing = await tx.circleSettlementEscalation.findUnique({ where: { agreementId_requestedById: { agreementId, requestedById: userId } } });
+    if (existing) return existing;
+    if (a.status !== 'AGREED') throw new AppError('SETTLEMENT_NOT_AGREED', 'Only outstanding agreed settlements can be escalated', 409);
+    const entry = await tx.circleSettlementEscalation.create({ data: { agreementId, requestedById: userId, reason } });
+    await event(tx, goal.circleId, 'SETTLEMENT_RECONCILIATION_REQUESTED', userId, { goalId, agreementId, escalationId: entry.id });
+    return entry;
+  }, TX_OPTIONS);
+}
+
 export async function listCollectiveSettlements(userId: string, goalId: string) {
   const goal = await loadFundedGoal(goalId);
   await activeMember(goal.circleId, userId);
   return prisma.circleSettlementAgreement.findMany({
     where: { goalId }, orderBy: { createdAt: 'desc' },
-    include: { allocations: { include: { withdrawal: true } } },
+    include: { allocations: { include: { withdrawal: true } }, escalations: { where: { requestedById: userId }, select: { id: true, createdAt: true } } },
   });
 }
 
