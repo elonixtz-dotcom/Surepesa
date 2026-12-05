@@ -874,6 +874,53 @@ export async function requestSettlementWithdrawal(userId: string, goalId: string
   return requestWithdrawal(userId, goalId, { amount: allocation.amount, destination: 'MEMBER_WALLET', reason: 'Collective settlement ' + agreementId }, agreementId);
 }
 
+export async function listCollectiveSettlements(userId: string, goalId: string) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  return prisma.circleSettlementAgreement.findMany({
+    where: { goalId }, orderBy: { createdAt: 'desc' },
+    include: { allocations: { include: { withdrawal: true } } },
+  });
+}
+
+/** Before any payout, every member retains the right to stop an agreed settlement.
+ * After a payout, the remaining agreement stays reserved for reconciliation.
+ */
+export async function cancelAgreedSettlement(userId: string, goalId: string, agreementId: string) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  return prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const a = await tx.circleSettlementAgreement.findFirst({ where: { id: agreementId, goalId }, include: { allocations: { include: { withdrawal: true } } } });
+    if (!a || !a.allocations.some(row => row.userId === userId)) throw new AppError('SETTLEMENT_NOT_FOUND', 'Settlement not found', 404);
+    if (a.status === 'CANCELLED') return a;
+    if (a.status !== 'AGREED') throw new AppError('SETTLEMENT_NOT_AGREED', 'Only an agreed settlement can be stopped here', 409);
+    const wallet = await tx.wallet.findUniqueOrThrow({ where: { id: goal.wallet.id } });
+    if (wallet.balance !== a.balance || wallet.currencyCode !== a.currencyCode) throw new AppError('SETTLEMENT_REVIEW_REQUIRED', 'Settlement balance changed; reconciliation required', 409);
+    const unresolved = await tx.transaction.count({ where: {
+      OR: [{ sourceWalletId: wallet.id }, { destinationWalletId: wallet.id }], status: { notIn: ['SUCCESS', 'FAILED'] },
+    } });
+    if (unresolved) throw new AppError('SETTLEMENT_REVIEW_REQUIRED', 'Reconcile unresolved transactions before cancelling', 409);
+    for (const row of a.allocations) {
+      const w = row.withdrawal;
+      if (!w) continue;
+      if (w.status === 'EXECUTED' || w.transactionId) throw new AppError('SETTLEMENT_PARTIALLY_PAID', 'A payment already exists; remaining funds must stay reserved', 409);
+      const payment = await tx.transaction.findUnique({ where: { initiatorUserId_idempotencyKey: {
+        initiatorUserId: w.requesterId, idempotencyKey: 'circle-release:' + w.id,
+      } } });
+      if (payment && payment.status !== 'FAILED') throw new AppError('SETTLEMENT_REVIEW_REQUIRED', 'Earlier payment requires reconciliation', 409);
+      if (w.status === 'PENDING_APPROVAL' || w.status === 'APPROVED') {
+        await tx.circleWithdrawal.update({ where: { id: w.id }, data: { status: 'CANCELLED', decidedAt: new Date() } });
+        await event(tx, goal.circleId, 'WITHDRAWAL_CANCELLED_FOR_SETTLEMENT', userId, { withdrawalId: w.id, agreementId });
+      }
+    }
+    await tx.circleSettlementAgreement.update({ where: { id: agreementId }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
+    await event(tx, goal.circleId, 'SETTLEMENT_CANCELLED_BEFORE_PAYMENT', userId, { goalId, agreementId });
+    return tx.circleSettlementAgreement.findUniqueOrThrow({ where: { id: agreementId }, include: { allocations: { include: { withdrawal: true } } } });
+  }, TX_OPTIONS);
+}
+
 export async function getGoalFunding(userId: string, goalId: string) {
   const goal = await loadFundedGoal(goalId);
   await activeMember(goal.circleId, userId);
