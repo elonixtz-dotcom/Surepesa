@@ -32,8 +32,6 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   late String _mode = widget.initialMode == 'LIVE' ? 'LIVE' : 'STANDARD';
   String? _requestKey;
   String? _requestFingerprint;
-  List<Map<String, dynamic>> _billers = [];
-  String? _billerCode;
   Map<String, dynamic>? _inquiry;
   bool _lookingUp = false;
   late CircleMemberView? _circlePayer = widget.initialPayer;
@@ -73,23 +71,17 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   bool get _isBill => _kind == 'CONTROL_NUMBER';
   bool get _fixedBill => _isBill && _inquiry?['amountType'] == 'FIXED';
 
-  Future<void> _loadBillers() async {
-    try {
-      final billers = await AppScope.read(context).pushBills.billers();
-      if (mounted) setState(() => _billers = billers);
-    } catch (e) {
-      if (mounted) showError(context, e);
-    }
-  }
-
   Future<void> _lookupBill() async {
-    if (_billerCode == null || _destination.text.trim().length < 4 || _lookingUp) return;
-    final code = _billerCode!;
+    if (_busy || _lookingUp || !_isBill) return;
+    if (!RegExp(r'^[0-9]{4,40}$').hasMatch(_destination.text.replaceAll(RegExp(r'\s+'), ''))) {
+      showError(context, 'Enter a valid control number.');
+      return;
+    }
     final reference = _destination.text.trim();
     setState(() { _lookingUp = true; _inquiry = null; _amount.clear(); });
     try {
-      final bill = await AppScope.read(context).pushBills.inquireBill(code, reference);
-      if (!mounted || !_isBill || _billerCode != code || _destination.text.trim() != reference) return;
+      final bill = await AppScope.read(context).pushBills.inquireControlNumber(reference);
+      if (!mounted || !_isBill || _destination.text.trim() != reference) return;
       setState(() {
         _inquiry = bill;
         if (bill['status'] == 'VERIFIED' && bill['amountType'] == 'FIXED') {
@@ -113,7 +105,7 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   }
 
   String get _destinationLabel => switch (_kind) {
-        'CONTROL_NUMBER' => 'Control / account number',
+        'CONTROL_NUMBER' => 'Control number',
         'QR_CODE' => 'QR token',
         'AGENT_NUMBER' => 'Agent number',
         _ => 'Lipa Namba / merchant code',
@@ -192,20 +184,10 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
                 selected: {_kind},
                 onSelectionChanged: _busy || _lookingUp ? null : (s) {
                   setState(() { _kind = s.first; _inquiry = null; _destination.clear(); _amount.clear(); });
-                  if (_isBill) _loadBillers();
                 },
               ),
               const SizedBox(height: 16),
-              if (_isBill) ...[
-                DropdownButtonFormField<String>(
-                  value: _billerCode,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Biller'),
-                  items: _billers.map((b) => DropdownMenuItem<String>(value: b['code'] as String, child: Text(b['name'].toString()))).toList(),
-                  onChanged: _busy || _lookingUp ? null : (value) => setState(() { _billerCode = value; _inquiry = null; _amount.clear(); }),
-                ),
-                if (_billers.isEmpty) TextButton(onPressed: _loadBillers, child: const Text('Reload billers')),
-              ],
+              if (_isBill) const InfoNotice(text: 'Enter the control number. SurePesa will identify the institution and verify the bill. Unknown numbers cannot be paid.'),
               TextFormField(
                 enabled: !_busy && !_lookingUp,
                 onChanged: (_) { if (_isBill) setState(() { _inquiry = null; _amount.clear(); }); },
@@ -215,11 +197,11 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
               ),
               const SizedBox(height: 12),
               if (_isBill) ...[
-                OutlinedButton(onPressed: _busy || _lookingUp ? null : _lookupBill, child: Text(_lookingUp ? 'Checking…' : 'Verify bill')),
+                OutlinedButton(onPressed: _busy || _lookingUp ? null : _lookupBill, child: Text(_lookingUp ? 'Checking…' : 'Find institution and verify bill')),
                 if (_inquiry != null) ...[
                   if (_inquiry!['status'] == 'VERIFIED')
                     SpCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const Text('Verified bill details', style: TextStyle(fontWeight: FontWeight.bold)),
+                      const Text('Verified bill details (sandbox)', style: TextStyle(fontWeight: FontWeight.bold)),
                       Text((_inquiry!['biller'] as Map)['name'].toString()),
                       Text('Reference: ${_inquiry!["reference"]}'),
                       if (_inquiry!['beneficiaryName'] != null) Text('Beneficiary: ${_inquiry!["beneficiaryName"]}'),
@@ -234,13 +216,16 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
                 const SizedBox(height: 12),
               ],
               TextFormField(
+                enabled: !_busy && !_lookingUp,
                 readOnly: _fixedBill,
                 controller: _amount,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 decoration: const InputDecoration(labelText: 'Amount (TZS)'),
                 validator: (v) {
-                  final parsed = double.tryParse(v?.trim() ?? '');
-                  return (parsed == null || parsed <= 0) ? 'Enter a valid amount' : null;
+                  final value = v?.trim() ?? '';
+                  if (!RegExp(r'^[0-9]{1,15}(\.[0-9]{1,2})?$').hasMatch(value)) return 'Enter a valid amount';
+                  final parsed = double.tryParse(value);
+                  return (parsed == null || !parsed.isFinite || parsed <= 0) ? 'Enter a valid amount' : null;
                 },
               ),
               const SizedBox(height: 12),
