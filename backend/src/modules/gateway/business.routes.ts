@@ -19,6 +19,7 @@ import {
   createPaymentLink,
   createPosCharge,
   loadBusinessActivity,
+  loadBusinessReconciliation,
   createWebhookEndpoint,
   presentIntent,
   refreshIntent,
@@ -349,6 +350,16 @@ const csvCell = (v: unknown) => {
 };
 
 /** Transactions CSV (brief §1 Merchant operations). Finance and owners only. */
+businessRouter.get('/:businessId/reports/reconciliation', async (req, res) => {
+  await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
+  const query = z.object({ day: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional() }).parse(req.query);
+  const day = query.day ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date());
+  const dayStart = new Date(`${day}T00:00:00+03:00`);
+  if (Number.isNaN(dayStart.getTime()) || dayStart.toISOString().slice(0, 10) !== day) {
+    throw new AppError('INVALID_RECONCILIATION_DAY', 'Enter a valid calendar day in YYYY-MM-DD format', 400);
+  }
+  res.json(await loadBusinessReconciliation({ businessId: bid(req), dayStart, dayEnd: new Date(dayStart.getTime() + 86_400_000) }));
+});
 businessRouter.get('/:businessId/reports/transactions.csv', async (req, res) => {
   await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
   const { from, to } = range.parse(req.query);
