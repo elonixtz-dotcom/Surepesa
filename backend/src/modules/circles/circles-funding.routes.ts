@@ -130,6 +130,8 @@ circlesFundingRouter.get('/goals/:goalId/funding', async (req, res) => {
     frequency: f.goal.frequency,
     dueDate: f.goal.dueDate,
     balanceMinor: f.balance.toString(),
+    openDisputeCount: f.openDisputeCount,
+    disputed: f.openDisputeCount > 0,
     confirmedContributionsMinor: f.confirmedContributions.toString(),
     remainingMinor: f.remaining.toString(),
     milestone: f.milestone,
