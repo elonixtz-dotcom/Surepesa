@@ -18,6 +18,7 @@ import {
   createOutlet,
   createPaymentLink,
   createPosCharge,
+  loadBusinessActivity,
   createWebhookEndpoint,
   presentIntent,
   refreshIntent,
@@ -143,6 +144,32 @@ businessRouter.post('/:businessId/pos/charges', async (req, res) => {
 });
 
 // ─────────────── payment intents (dashboard requests) ───────────────
+
+businessRouter.get('/:businessId/activity', async (req, res) => {
+  const access = await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.acceptPayments);
+  const query = z.object({
+    day: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
+    status: z.enum(['CREATED', 'PENDING', 'SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED']).optional(),
+    channel: z.enum(['API', 'DASHBOARD', 'PAYMENT_LINK', 'POS']).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  }).parse(req.query);
+  const day = query.day ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date());
+  const dayStart = new Date(`${day}T00:00:00+03:00`);
+  if (Number.isNaN(dayStart.getTime()) || dayStart.toISOString().slice(0, 10) !== day) {
+    throw new AppError('INVALID_ACTIVITY_DAY', 'Enter a valid calendar day in YYYY-MM-DD format', 400);
+  }
+  const dayEnd = new Date(dayStart.getTime() + 86_400_000);
+  res.json(await loadBusinessActivity({
+    businessId: bid(req),
+    role: access.role,
+    outletId: access.outletId,
+    dayStart,
+    dayEnd,
+    status: query.status,
+    channel: query.channel,
+    limit: query.limit,
+  }));
+});
 
 businessRouter.get('/:businessId/payment-intents', async (req, res) => {
   const access = await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.acceptPayments);
