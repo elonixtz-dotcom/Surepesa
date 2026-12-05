@@ -7,6 +7,7 @@ import 'screens/auth_screen.dart';
 // so the sign-in screen appears sooner. It starts downloading as soon as the first frame shows.
 import 'screens/home_shell.dart' deferred as shell;
 import 'screens/onboarding_screen.dart';
+import 'screens/pushbill/pushbill_detail_screen.dart';
 import 'screens/pay/set_pin_screen.dart';
 import 'screens/unlock_screen.dart';
 import 'state/app_state.dart';
@@ -55,6 +56,17 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
   void _onStage() {
     if (state.stage == AppStage.locked || state.stage == AppStage.signedOut) {
       _navigator.currentState?.popUntil((r) => r.isFirst);
+      return;
+    }
+    if (state.stage == AppStage.ready) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || state.stage != AppStage.ready) return;
+        final id = state.takePendingPushBillNavigation();
+        if (id == null) return;
+        _navigator.currentState?.push(MaterialPageRoute<void>(
+          builder: (_) => PushBillDetailScreen(sessionId: id),
+        ));
+      });
     }
   }
 
