@@ -34,6 +34,7 @@ class SurePesaApp extends StatefulWidget {
 class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
   AppState get state => widget.state;
   final _navigator = GlobalKey<NavigatorState>();
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
 
   @override
   void initState() {
@@ -59,6 +60,17 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
       return;
     }
     if (state.stage == AppStage.ready) {
+      final alert = state.takeForegroundNotification();
+      if (alert != null) {
+        _messenger.currentState?.showSnackBar(SnackBar(
+          content: Text('${alert.title}: ${alert.body}'),
+          action: alert.sessionId == null ? null : SnackBarAction(
+            label: 'VIEW',
+            onPressed: () => state.queuePushBillNavigation(alert.sessionId!),
+          ),
+          duration: const Duration(seconds: 6),
+        ));
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || state.stage != AppStage.ready) return;
         final id = state.takePendingPushBillNavigation();
@@ -83,6 +95,7 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
       child: MaterialApp(
         title: 'SurePesa',
         navigatorKey: _navigator,
+        scaffoldMessengerKey: _messenger,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
         home: const _Root(),
