@@ -123,7 +123,16 @@ async function inspectSettlementRecovery(tx: Prisma.TransactionClient, agreement
         paid += x.amount;
         state = 'PAID';
       } else {
-        if (w.transactionId || attempt) review('An earlier withdrawal attempt requires reconciliation before retrying');
+        if (w.transactionId) review('An earlier withdrawal attempt requires reconciliation before retrying');
+        if (attempt) {
+          const entries = await tx.ledgerEntry.count({ where: { transactionId: attempt.id } });
+          if (attempt.status !== 'FAILED' || entries !== 0 || attempt.type !== 'CIRCLE_RELEASE' ||
+              attempt.sourceWalletId !== wallet.id || attempt.amount !== x.amount ||
+              attempt.currencyCode !== a.currencyCode || attempt.initiatorUserId !== x.userId ||
+              !['REJECTED', 'CANCELLED'].includes(w.status)) {
+            review('An earlier withdrawal attempt requires reconciliation before retrying');
+          }
+        }
         if (w.status === 'PENDING_APPROVAL') state = 'AWAITING_APPROVAL';
         else if (w.status === 'APPROVED') state = 'AWAITING_PIN';
         else if (w.status === 'REJECTED' || w.status === 'CANCELLED') state = 'RETRY_REQUEST';
@@ -948,9 +957,16 @@ export async function getSettlementRecovery(userId: string, goalId: string, agre
     await activeMember(goal.circleId, userId, tx);
     const agreement = await tx.circleSettlementAgreement.findFirst({ where: { id: agreementId, goalId, status: 'AGREED' } });
     if (!agreement) throw new AppError('SETTLEMENT_NOT_AGREED', 'No active agreed settlement', 409);
-    const recovery = await inspectSettlementRecovery(tx, agreementId, goalId);
+    let recovery: Awaited<ReturnType<typeof inspectSettlementRecovery>>;
+    try {
+      recovery = await inspectSettlementRecovery(tx, agreementId, goalId);
+    } catch (err) {
+      if (!(err instanceof AppError) || err.code !== 'SETTLEMENT_REVIEW_REQUIRED') throw err;
+      return { canResume: false, reviewRequired: true, reviewReason: err.message,
+        paidMinor: null, outstandingMinor: null, allocations: [] };
+    }
     const disputed = await tx.circleGoalDispute.count({ where: { goalId, status: 'OPEN' } }) > 0;
-    return { ...recovery, disputed, canResume: !disputed };
+    return { ...recovery, disputed, canResume: !disputed, reviewRequired: false };
   }, TX_OPTIONS);
 }
 
