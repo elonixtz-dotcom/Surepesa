@@ -5,7 +5,7 @@ import { Brand } from '../components/Brand';
 import { Dashboard } from './Dashboard';
 import {
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice, createPosCharge,
-  createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv, loadPaymentIntent,
+  createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv, loadPaymentIntent, loadMerchantActivity,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, loadSession, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
@@ -16,6 +16,7 @@ type Page = 'home' | 'payments' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 
 const nav: { id: Page; label: string; icon: string; group: string; enterprise?: boolean }[] = [
   { id: 'home', label: 'Overview', icon: '⌂', group: 'WORKSPACE' },
   { id: 'payments', label: 'Payments', icon: '↔', group: 'WORKSPACE' },
+  { id: 'activity', label: 'Daily activity', icon: '◷', group: 'WORKSPACE' },
   { id: 'qr', label: 'QR payments', icon: '▦', group: 'ACCEPT PAYMENTS' },
   { id: 'links', label: 'Payment links', icon: '↗', group: 'ACCEPT PAYMENTS' },
   { id: 'invoices', label: 'Invoices', icon: '▤', group: 'ACCEPT PAYMENTS' },
@@ -164,6 +165,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
             ? <Dashboard onSignOut={onSignOut} businessId={businessId}/>
             : access && <StaffHome businessId={businessId} access={access} onOpenDeveloperTools={() => { setMode('enterprise'); setPage('developers'); }}/>) }
           {page === 'payments' && <PaymentsPage businessId={businessId}/>}
+          {page === 'activity' && <ActivityPage businessId={businessId} access={access!}/>}
           {page === 'qr' && <QrPage businessName={businessName} merchantCode={merchantCode}/>}
           {page === 'links' && <LinksPage businessId={businessId}/>}
           {page === 'outlets' && <OutletsPage businessId={businessId}/>}
@@ -272,6 +274,57 @@ function PageHeading({ title, description, action }: { title: string; descriptio
 }
 function ErrorNote({ value }: { value: string }) { return value ? <div className="workspace-error">{value}</div> : null; }
 function Empty({ title, detail }: { title: string; detail: string }) { return <div className="workspace-empty"><span>◇</span><b>{title}</b><p>{detail}</p></div>; }
+
+function ActivityPage({ businessId, access }: { businessId: string; access: MerchantBusinessAccess }) {
+  const [day, setDay] = useState(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date()));
+  const [status, setStatus] = useState<'' | MerchantIntent['status']>('');
+  const [channel, setChannel] = useState<'' | 'API' | 'DASHBOARD' | 'PAYMENT_LINK' | 'POS'>('');
+  const [data, setData] = useState<MerchantActivity | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+
+  const refresh = useCallback(() => {
+    setBusy(true);
+    setError('');
+    loadMerchantActivity(businessId, { day, status: status || undefined, channel: channel || undefined, limit: 100 })
+      .then(setData)
+      .catch(e => setError(e instanceof Error ? e.message : 'Could not load daily activity'))
+      .finally(() => setBusy(false));
+  }, [businessId, day, status, channel]);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const summary = data?.summary;
+  return <div className="merchant-activity">
+    <PageHeading title="Daily activity" description={access.role === 'CASHIER'
+      ? 'Payment requests and confirmations for your assigned outlet. Financial totals are not shown here.'
+      : 'Payment request activity across the business. Revenue and settlement reports remain in Finance.'}
+      action={<button className="btn" onClick={refresh} disabled={busy}>Refresh</button>}/>
+    <section className="workspace-card activity-filters">
+      <label>Business day<input className="text-input" type="date" value={day} onChange={e=>setDay(e.target.value)}/></label>
+      <label>Status<select className="text-input" value={status} onChange={e=>setStatus(e.target.value as typeof status)}><option value="">All statuses</option>{['CREATED','PENDING','SUCCEEDED','FAILED','EXPIRED','CANCELLED'].map(v=><option key={v} value={v}>{v}</option>)}</select></label>
+      <label>Channel<select className="text-input" value={channel} onChange={e=>setChannel(e.target.value as typeof channel)}><option value="">All channels</option><option value="POS">POS</option><option value="DASHBOARD">Dashboard</option><option value="PAYMENT_LINK">Payment link</option><option value="API">API</option></select></label>
+    </section>
+    {error && <ErrorNote value={error}/>}
+    <div className="activity-counts">
+      {summary && [{label:'Requests',value:summary.total},{label:'Pending',value:summary.pending},{label:'Paid',value:summary.succeeded},{label:'Unsuccessful',value:summary.failed+summary.expired+summary.cancelled}].map(item=><section className="workspace-card" key={item.label}><small>{item.label}</small><strong>{item.value}</strong></section>)}
+    </div>
+    <section className="workspace-card">
+      <div className="table-title"><b>Payment activity</b><span className="muted">{summary ? `${data?.items.length ?? 0} shown · ${summary.total} total` : ''}</span></div>
+      {busy ? <p className="muted">Loading activity…</p> : data?.items.length ? <div className="table-scroll"><table><thead><tr><th>Time</th><th>Reference</th><th>Outlet / device</th><th>Channel</th><th>Amount</th><th>Status</th><th>Receipt</th></tr></thead><tbody>
+        {data.items.map(item=><tr key={item.id}>
+          <td>{date(item.createdAt)}</td>
+          <td className="mono">{item.reference}<small className="table-sub">{item.description || 'Payment request'}</small></td>
+          <td>{item.outletName || 'Business'}<small className="table-sub">{item.deviceLabel || item.channel}</small></td>
+          <td>{item.channel}</td>
+          <td>{money(item.amount)}</td>
+          <td><span className={statusClass(item.status)}>{item.status}</span></td>
+          <td>{item.transaction ? <span className="mono">{item.transaction.reference}</span> : '—'}</td>
+        </tr>)}
+      </tbody></table></div> : <Empty title="No payment activity" detail="There are no payment requests matching this date and filter."/>}
+    </section>
+  </div>;
+}
 
 function CashierPosDesk({ businessId, access }: { businessId: string; access: MerchantBusinessAccess }) {
   const [devices, setDevices] = useState<MerchantPosDevice[]>([]);
