@@ -28,7 +28,7 @@ class AppState extends ChangeNotifier {
     escrow = EscrowApi(api);
     borderless = BorderlessApi(api);
     notifications = NotificationsApi(api);
-    pushNotifications = PushNotificationsService(notifications);
+    pushNotifications = PushNotificationsService(notifications, onPushBillTap: queuePushBillNavigation);
     kyc = KycApi(api);
   }
 
@@ -43,6 +43,18 @@ class AppState extends ChangeNotifier {
   late final NotificationsApi notifications;
   late final PushNotificationsService pushNotifications;
   bool _pushStartPending = false;
+  String? _pendingPushBillSessionId;
+
+  void queuePushBillNavigation(String id) {
+    _pendingPushBillSessionId = id;
+    notifyListeners();
+  }
+
+  String? takePendingPushBillNavigation() {
+    final id = _pendingPushBillSessionId;
+    _pendingPushBillSessionId = null;
+    return id;
+  }
   late final KycApi kyc;
 
   AppStage stage = AppStage.starting;
@@ -169,6 +181,7 @@ class AppState extends ChangeNotifier {
     biometricUnlock = false;
     await _biometricStorage.delete(key: _biometricKey);
     me = null;
+    _pendingPushBillSessionId = null;
     _setStage(AppStage.signedOut);
   }
 
