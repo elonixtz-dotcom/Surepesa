@@ -1,5 +1,6 @@
 import { Prisma, PushBillSession, PushBillState } from '@prisma/client';
 import { createHash } from 'node:crypto';
+import { sendPushToUser } from '../../services/push-notification.service';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError, PaymentRejectedError } from '../../lib/errors';
 import { newPushBillReference } from '../../lib/reference';
@@ -307,7 +308,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
   });
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    const created = await prisma.$transaction(async (tx) => {
       const session = await tx.pushBillSession.create({
         data: { ...base, reference: newPushBillReference(), state: 'CREATED', termsHash },
       });
@@ -339,6 +340,15 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
       });
       return updated;
     }, TX_OPTIONS);
+    // Push delivery is deliberately outside the DB transaction: FCM outages cannot
+    // roll back the request or block in-app notification delivery.
+    void sendPushToUser(payer.id, {
+      title: mode === 'LIVE' ? 'Incoming Live PushBill' : 'New payment request',
+      body: mode === 'LIVE' ? 'You have an urgent payment request. Open SurePesa to review it.' : 'You have a new payment request. Open SurePesa to review it.',
+      data: { type: 'PUSHBILL', pushBillSessionId: created.id, reference: created.reference, mode },
+      urgent: mode === 'LIVE',
+    }).catch(() => undefined);
+    return created;
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       const retry = await prisma.pushBillSession.findUnique({
