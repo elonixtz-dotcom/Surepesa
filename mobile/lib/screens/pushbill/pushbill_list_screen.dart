@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/theme.dart';
@@ -14,20 +16,53 @@ class PushBillListScreen extends StatefulWidget {
   State<PushBillListScreen> createState() => _PushBillListScreenState();
 }
 
-class _PushBillListScreenState extends State<PushBillListScreen> {
+class _PushBillListScreenState extends State<PushBillListScreen> with WidgetsBindingObserver {
   List<PushBillSession>? _items;
   Object? _error;
   String? _next;
   String _tab = 'incoming';
   bool _loading = false;
+  bool _foreground = true;
+  Timer? _refreshTimer;
+  DateTime? _lastRefresh;
+
+  bool _urgent(PushBillSession s) => s.isPayer && s.mode == 'LIVE' &&
+      s.state == 'PAYER_NOTIFIED' && s.expiresAt.isAfter(DateTime.now());
+
+  void _startRefresh() {
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted || !_foreground || AppScope.read(context).stage != AppStage.ready ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      setState(() {});
+      // Do not discard explicitly loaded older pages.
+      if (!_loading) unawaited(_load(automatic: true));
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground && mounted && AppScope.read(context).stage == AppStage.ready &&
+        ModalRoute.of(context)?.isCurrent == true) unawaited(_load(automatic: true));
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+    _startRefresh();
   }
 
-  Future<void> _load({bool more = false}) async {
+  Future<void> _load({bool more = false, bool automatic = false}) async {
     if (_loading || (more && _next == null)) return;
     setState(() => _loading = true);
     try {
@@ -35,11 +70,12 @@ class _PushBillListScreenState extends State<PushBillListScreen> {
       if (!mounted) return;
       setState(() {
         final byId = <String, PushBillSession>{
-          if (more) for (final item in _items ?? <PushBillSession>[]) item.id: item,
+          if (more || automatic) for (final item in _items ?? <PushBillSession>[]) item.id: item,
           for (final item in page.items) item.id: item,
         };
         _items = byId.values.toList();
-        _next = page.next;
+        if (!automatic) _next = page.next;
+        _lastRefresh = DateTime.now();
         _error = null;
       });
     } catch (e) {
@@ -98,10 +134,25 @@ class _PushBillListScreenState extends State<PushBillListScreen> {
     ),
   );
 
+  Future<void> _open(PushBillSession s) async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => PushBillDetailScreen(sessionId: s.id),
+    ));
+    if (mounted) await _load();
+  }
+
+  String _timeLeft(PushBillSession s) {
+    final seconds = s.expiresAt.difference(DateTime.now()).inSeconds.clamp(0, 86400).toInt();
+    return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+  }
+
   @override
   Widget build(BuildContext context) {
+    final urgent = (_items ?? <PushBillSession>[]).where(_urgent).toList()
+      ..sort((a, b) => a.expiresAt.compareTo(b.expiresAt));
     final visible = (_items ?? <PushBillSession>[]).where(_matches).toList()
       ..sort((a, b) {
+        if (_urgent(a) != _urgent(b)) return _urgent(a) ? -1 : 1;
         if (_tab != 'history' && a.mode != b.mode) return a.mode == 'LIVE' ? -1 : 1;
         return b.createdAt.compareTo(a.createdAt);
       });
@@ -119,6 +170,28 @@ class _PushBillListScreenState extends State<PushBillListScreen> {
                 const SizedBox(height: 6),
                 const Text('Request a direct payment to a merchant or biller. You never need to share your PIN.'),
                 const SizedBox(height: 16),
+                if (_error == null && _lastRefresh != null &&
+                    DateTime.now().difference(_lastRefresh!) < const Duration(seconds: 10))
+                  for (final s in urgent) ...[
+                    SpCard(
+                      onTap: () => _open(s),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [
+                          const Icon(Icons.bolt_rounded),
+                          const SizedBox(width: 8),
+                          const Expanded(child: Text('Incoming Live PushBill', style: TextStyle(fontWeight: FontWeight.w800))),
+                          StatusPill(label: _timeLeft(s), tone: PillTone.warning),
+                        ]),
+                        const SizedBox(height: 8),
+                        Text(s.destinationLabel ?? 'Payment destination'),
+                        Text(s.amountFormatted, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 8),
+                        const Text('Respond before expiry. Review the details before authorizing.'),
+                        TextButton(onPressed: () => _open(s), child: const Text('Open request')),
+                      ]),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                 Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   _entry('LIVE', 'For payments needed now.', Icons.bolt_rounded),
                   const SizedBox(width: 10),
@@ -158,10 +231,7 @@ class _PushBillListScreenState extends State<PushBillListScreen> {
                 else
                   for (final s in visible) ...[
                     SpCard(
-                      onTap: () async {
-                        await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PushBillDetailScreen(sessionId: s.id)));
-                        if (mounted) await _load();
-                      },
+                      onTap: () => _open(s),
                       child: Row(
                         children: [
                           IconChip(
