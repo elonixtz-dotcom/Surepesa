@@ -2,6 +2,7 @@ import { env } from './config/env';
 import { createApp } from './app';
 import { prisma } from './lib/prisma';
 import { syncRails } from './services/rail-sync.service';
+import { sweepPushBillPayments } from './modules/pushbill/pushbill.service';
 import { deliverDueWebhooks, sweepIntents } from './modules/gateway/gateway.service';
 
 const server = createApp().listen(env.PORT, () => {
@@ -19,6 +20,13 @@ const railSyncTimer =
         try {
           const s = await syncRails();
           if (s.checked) console.log(`rail-sync: checked ${s.checked}, settled ${s.applied}, waiting ${s.waiting}, escalated ${s.escalated}, errors ${s.errors}`);
+          // Isolate PushBill maintenance failures from the existing gateway worker.
+          try {
+            const p = await sweepPushBillPayments();
+            if (p.checked) console.log('pushbill-reconciliation:', JSON.stringify(p));
+          } catch (err) {
+            console.error('pushbill reconciliation pass failed', err);
+          }
           // V2 gateway: settle intents whose rail answered, expire unpaid ones, deliver webhooks.
           const i = await sweepIntents();
           const w = await deliverDueWebhooks();
