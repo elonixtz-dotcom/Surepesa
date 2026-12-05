@@ -1,6 +1,5 @@
 import { Prisma, PushBillSession, PushBillState } from '@prisma/client';
 import { createHash } from 'node:crypto';
-import { sendPushToUser } from '../../services/push-notification.service';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError, PaymentRejectedError } from '../../lib/errors';
 import { newPushBillReference } from '../../lib/reference';
@@ -325,7 +324,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
         where: { id: session.id },
         data: { state: 'PAYER_NOTIFIED' },
       });
-      await tx.notification.create({
+      const notification = await tx.notification.create({
         data: {
           userId: payer.id,
           channel: 'IN_APP',
@@ -338,16 +337,14 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
           data: { pushBillSessionId: session.id, reference: session.reference, mode, priority: mode === 'LIVE' ? 'high' : 'normal' },
         },
       });
+      const devices = await tx.pushDevice.findMany({ where: { userId: payer.id, active: true }, select: { id: true } });
+      if (devices.length) await tx.pushNotificationDelivery.createMany({
+        data: devices.map(device => ({ notificationId: notification.id, deviceId: device.id })),
+        skipDuplicates: true,
+      });
       return updated;
     }, TX_OPTIONS);
-    // Push delivery is deliberately outside the DB transaction: FCM outages cannot
-    // roll back the request or block in-app notification delivery.
-    void sendPushToUser(payer.id, {
-      title: mode === 'LIVE' ? 'Incoming Live PushBill' : 'New payment request',
-      body: mode === 'LIVE' ? 'You have an urgent payment request. Open SurePesa to review it.' : 'You have a new payment request. Open SurePesa to review it.',
-      data: { type: 'PUSHBILL', pushBillSessionId: created.id, reference: created.reference, mode },
-      urgent: mode === 'LIVE',
-    }).catch(() => undefined);
+    // Per-device delivery jobs were persisted atomically with the in-app notification.
     return created;
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
