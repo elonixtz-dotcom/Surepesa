@@ -107,11 +107,21 @@ meRouter.post('/devices/push', async (req, res) => {
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(input.token, 'utf8'), cipher.final()]);
   const encryptedToken = [iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), encrypted.toString('base64url')].join('.');
-  const device = await prisma.pushDevice.upsert({
-    where: { tokenHash },
-    create: { userId: req.user!.id, tokenHash, encryptedToken, platform: input.platform, deviceId: input.deviceId, active: true, lastSeenAt: new Date() },
-    update: { userId: req.user!.id, encryptedToken, platform: input.platform, deviceId: input.deviceId, active: true, lastSeenAt: new Date() },
-    select: { id: true, platform: true, active: true, lastSeenAt: true },
+  const device = await prisma.$transaction(async tx => {
+    const previous = await tx.pushDevice.findUnique({ where: { tokenHash }, select: { id: true, userId: true } });
+    if (previous && previous.userId !== req.user!.id) {
+      // A physical device changing accounts must never inherit the prior account's queued alerts.
+      await tx.pushNotificationDelivery.updateMany({
+        where: { deviceId: previous.id, status: { in: ['PENDING', 'RETRY', 'SENDING'] } },
+        data: { status: 'DEAD', lastError: 'Device account changed' },
+      });
+    }
+    return tx.pushDevice.upsert({
+      where: { tokenHash },
+      create: { userId: req.user!.id, tokenHash, encryptedToken, platform: input.platform, deviceId: input.deviceId, active: true, lastSeenAt: new Date() },
+      update: { userId: req.user!.id, encryptedToken, platform: input.platform, deviceId: input.deviceId, active: true, lastSeenAt: new Date() },
+      select: { id: true, platform: true, active: true, lastSeenAt: true },
+    });
   });
   res.status(200).json(device);
 });
