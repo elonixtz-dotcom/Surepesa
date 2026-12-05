@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { AppError } from '../lib/errors';
@@ -88,6 +89,38 @@ meRouter.put('/pin', async (req, res) => {
 meRouter.post('/pin/verify', async (req, res) => {
   const { pin } = pinSchema.pick({ pin: true }).parse(req.body);
   await verifyPin(req.user!.id, pin);
+  res.status(204).end();
+});
+
+const pushDeviceSchema = z.object({
+  token: z.string().trim().min(32).max(4096),
+  platform: z.enum(['ANDROID', 'IOS']),
+  deviceId: z.string().trim().min(1).max(200).optional(),
+});
+
+/** Register/update this signed-in user's FCM device. Raw tokens are never stored in plaintext. */
+meRouter.post('/devices/push', async (req, res) => {
+  const input = pushDeviceSchema.parse(req.body);
+  const tokenHash = createHash('sha256').update(input.token).digest('hex');
+  const key = createHash('sha256').update('surepesa-fcm-token-v1:').update(process.env.ADMIN_JWT_SECRET ?? '').digest();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(input.token, 'utf8'), cipher.final()]);
+  const encryptedToken = [iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), encrypted.toString('base64url')].join('.');
+  const device = await prisma.pushDevice.upsert({
+    where: { tokenHash },
+    create: { userId: req.user!.id, tokenHash, encryptedToken, platform: input.platform, deviceId: input.deviceId, active: true, lastSeenAt: new Date() },
+    update: { userId: req.user!.id, encryptedToken, platform: input.platform, deviceId: input.deviceId, active: true, lastSeenAt: new Date() },
+    select: { id: true, platform: true, active: true, lastSeenAt: true },
+  });
+  res.status(200).json(device);
+});
+
+/** Remove only this user's device registration. */
+meRouter.delete('/devices/push', async (req, res) => {
+  const { token } = z.object({ token: z.string().trim().min(32).max(4096) }).parse(req.body);
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+  await prisma.pushDevice.updateMany({ where: { userId: req.user!.id, tokenHash }, data: { active: false } });
   res.status(204).end();
 });
 
