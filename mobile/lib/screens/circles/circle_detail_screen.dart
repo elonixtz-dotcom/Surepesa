@@ -13,9 +13,7 @@ import 'funded_goal_screen.dart';
 import 'exit_settlement_screen.dart';
 
 
-/// One Circle: goals with confirmed vs self-reported progress, members, and the
-/// organiser actions (invite, goals). Contributions are records — money stays in
-/// each member's own wallet.
+/// Circle dashboard with separate funded wallet balances and contribution records.
 class CircleDetailScreen extends StatefulWidget {
   const CircleDetailScreen({super.key, required this.circleId});
 
@@ -239,6 +237,13 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                   )),
                   if (detail.summary.isOrganiser && detail.summary.status == 'ACTIVE') OutlinedButton.icon(onPressed: _addGoal, icon: const Icon(Icons.flag_outlined), label: const Text('New goal')),
                   const SizedBox(height: 12),
+                  SpCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('Total funded goal balances', style: TextStyle(fontWeight: FontWeight.w600)),
+                    Text(progress.fundedBalanceMinor == null ? 'Balance unavailable' : formatMinorUnits(progress.fundedBalanceMinor, progress.currencyCode),
+                      style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
+                    const Text('Simulated funds across separate goal wallets, including any reserved funds.'),
+                  ])),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
@@ -269,7 +274,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  const InfoNotice(text: 'These totals are contribution records, not available pooled balances. Open each funded goal to view its separate verified wallet balance.'),
+                  const InfoNotice(text: 'Contribution records show historical activity. They are not current wallet balances. Reserved goal funds are not freely spendable.'),
                   const SizedBox(height: 20),
                   Row(
                     children: [
@@ -279,6 +284,13 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                     ],
                   ),
                   for (final goal in detail.goals.where((g) => g.isFunded)) ...[
+                    Builder(builder: (context) {
+                      final p = progress.goals.where((g) => g.goalId == goal.id).firstOrNull;
+                      final balance = BigInt.tryParse(p?.walletBalanceMinor ?? '');
+                      final target = BigInt.tryParse(goal.targetAmountMinor ?? '');
+                      final ratio = balance != null && target != null && target > BigInt.zero
+                        ? (balance.toDouble() / target.toDouble()).clamp(0.0, 1.0).toDouble() : 0.0;
+                      return
                     SpCard(
                       onTap: () async {
                         await Navigator.of(context).push(MaterialPageRoute<void>(
@@ -292,11 +304,14 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text(goal.title, style: const TextStyle(fontWeight: FontWeight.bold)),
                           Text('Funded goal · Target ${formatMinorUnits(goal.targetAmountMinor, progress.currencyCode)}'),
-                          const Text('Open verified wallet balance'),
+                          Text(balance == null ? 'Wallet balance unavailable' : 'Current balance: ${formatMinorUnits(p?.walletBalanceMinor, progress.currencyCode)}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                          if (balance != null) ...[const SizedBox(height: 8), LinearProgressIndicator(value: ratio)],
+                          const Text('Open goal for withdrawal and reservation details'),
                         ])),
                         const Icon(Icons.chevron_right_rounded),
                       ]),
-                    ),
+                    );
+                    }),
                     const SizedBox(height: 10),
                   ],
                   if (detail.goals.isEmpty)
@@ -349,11 +364,11 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                   for (final m in detail.members)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: InitialsAvatar(name: m.name ?? 'Member'),
                       title: Text(m.name ?? 'Circle member', style: const TextStyle(fontSize: 13)),
                       subtitle: Text(m.role.toLowerCase(), style: const TextStyle(fontSize: 11)),
+                      leading: InitialsAvatar(name: m.name ?? 'Member'),
                       onTap: () => _memberActions(m, detail.summary.name),
-                      trailing: const Icon(Icons.chevron_right_rounded),
+                      trailing: Text(formatMinorUnits(progress.members.where((p) => p.userId == m.userId).firstOrNull?.confirmed, progress.currencyCode)),
                     ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
