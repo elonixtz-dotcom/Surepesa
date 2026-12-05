@@ -77,6 +77,9 @@ async function assertNoUnsettledGoalFunds(tx: Prisma.TransactionClient, circleId
     select: { id: true, walletId: true },
   });
   const ids = goals.map(g => g.id);
+  if (await tx.circleSettlementAgreement.count({ where: { goalId: { in: ids }, status: { in: ['PROPOSED', 'AGREED'] } } })) {
+    throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Complete or safely cancel active collective settlements before changing membership or archiving', 409);
+  }
   if (await tx.circleGoalDispute.count({ where: { goalId: { in: ids }, status: 'OPEN' } })) {
     throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Resolve open financial disputes before changing membership or archiving', 409);
   }
@@ -405,6 +408,9 @@ export async function requestCircleExit(userId: string, circleId: string, reason
 async function assertMemberSettlement(tx: Prisma.TransactionClient, circleId: string, member: CircleMember) {
   const goals = await tx.circleGoal.findMany({ where: { circleId, funding: 'FUNDED' }, include: { wallet: true } });
   const ids = goals.map(g => g.id);
+  if (await tx.circleSettlementAgreement.count({ where: { goalId: { in: ids }, status: { in: ['PROPOSED', 'AGREED'] } } })) {
+    throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Complete or safely cancel active collective settlements before changing membership or archiving', 409);
+  }
   if (await tx.circleGoalDispute.count({ where: { goalId: { in: ids }, status: 'OPEN' } })) {
     throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Resolve open financial disputes before changing membership or archiving', 409);
   }
