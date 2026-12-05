@@ -410,6 +410,70 @@ export async function loadBusinessActivity(input: BusinessActivityInput) {
   };
 }
 
+export async function loadBusinessReconciliation(input: { businessId: string; dayStart: Date; dayEnd: Date }) {
+  const wallet = await getOrCreateBusinessWallet(prisma, input.businessId, 'TZS');
+  const rows = await prisma.transaction.findMany({
+    where: {
+      OR: [{ destinationWalletId: wallet.id }, { sourceWalletId: wallet.id }],
+      createdAt: { gte: input.dayStart, lt: input.dayEnd },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 500,
+    select: {
+      id: true, reference: true, type: true, status: true, amount: true, fee: true, currencyCode: true,
+      description: true, providerName: true, providerReference: true, sourceWalletId: true, destinationWalletId: true,
+      railStatus: true, escalatedAt: true, failureCode: true, createdAt: true, completedAt: true,
+    },
+  });
+  const units = await minorUnitsOf('TZS');
+  const settled = rows.filter((row) => row.status === 'SUCCESS' || row.status === 'REVERSED');
+  const gross = settled
+    .filter((row) => row.destinationWalletId === wallet.id && ['MERCHANT_PAYMENT', 'MERCHANT_COLLECTION'].includes(String(row.type)))
+    .reduce((sum, row) => sum + row.amount, 0n);
+  const refunds = settled
+    .filter((row) => row.sourceWalletId === wallet.id && String(row.type) === 'REFUND')
+    .reduce((sum, row) => sum + row.amount, 0n);
+  const counts = {
+    total: rows.length,
+    successful: rows.filter((row) => row.status === 'SUCCESS').length,
+    pending: rows.filter((row) => row.status === 'PENDING' || row.status === 'PROCESSING').length,
+    failed: rows.filter((row) => row.status === 'FAILED' || row.status === 'CANCELLED').length,
+    reversed: rows.filter((row) => row.status === 'REVERSED').length,
+    escalated: rows.filter((row) => Boolean(row.escalatedAt)).length,
+  };
+  return {
+    day: input.dayStart.toISOString().slice(0, 10),
+    mode: 'SIMULATED_LEDGER' as const,
+    bankStatementConnected: false as const,
+    note: 'Internal ledger review only. No bank statement or NBC settlement confirmation is connected in this test environment.',
+    summary: {
+      ...counts,
+      gross: fromMinorUnits(gross, units),
+      refunds: fromMinorUnits(refunds, units),
+      net: fromMinorUnits(gross - refunds, units),
+      walletBalance: fromMinorUnits(wallet.balance, units),
+    },
+    items: rows.map((row) => ({
+      id: row.id,
+      reference: row.reference,
+      type: row.type,
+      status: row.status,
+      direction: row.destinationWalletId === wallet.id ? 'IN' as const : 'OUT' as const,
+      amount: fromMinorUnits(row.amount, units),
+      fee: fromMinorUnits(row.fee, units),
+      currency: row.currencyCode,
+      description: row.description,
+      provider: row.providerName,
+      providerReference: row.providerReference,
+      railStatus: row.railStatus,
+      failureCode: row.failureCode,
+      createdAt: row.createdAt,
+      completedAt: row.completedAt,
+      requiresReview: row.status !== 'SUCCESS' || Boolean(row.escalatedAt) || row.railStatus === 'AMBIGUOUS',
+      matchStatus: 'NOT_MATCHED' as const,
+    })),
+  };
+}
 export async function presentIntent(intent: PaymentIntent) {
   const units = await minorUnitsOf(intent.currencyCode);
   return {
