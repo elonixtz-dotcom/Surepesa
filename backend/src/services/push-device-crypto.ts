@@ -21,14 +21,28 @@ export function decryptPushDeviceToken(value: string): string {
   const prefix = parts.length === 4 ? parts[0] : 'v1';
   const [ivPart, tagPart, cipherPart] = parts.length === 4 ? parts.slice(1) : parts;
   if (!ivPart || !tagPart || !cipherPart) throw new Error('Invalid encrypted device token');
-  // v2 was briefly used with the admin key before key-source versioning was added.
-  const version = prefix === 'v2' || prefix === 'v2a' ? 'v2a' : prefix === 'v2d' ? 'v2d' : 'v1';
-  const secret = version === 'v2d' ? env.PUSH_TOKEN_ENCRYPTION_KEY : env.ADMIN_JWT_SECRET;
-  if (!secret) throw new Error('Push token encryption key is unavailable');
-  const decipher = createDecipheriv('aes-256-gcm', keyFor(secret, version === 'v2a' ? 'v2' : version), Buffer.from(ivPart, 'base64url'));
-  decipher.setAuthTag(Buffer.from(tagPart, 'base64url'));
-  return Buffer.concat([
-    decipher.update(Buffer.from(cipherPart, 'base64url')),
-    decipher.final(),
-  ]).toString('utf8');
+  const iv = Buffer.from(ivPart, 'base64url');
+  const tag = Buffer.from(tagPart, 'base64url');
+  const ciphertext = Buffer.from(cipherPart, 'base64url');
+
+  const decrypt = (secret: string, version: string): string => {
+    const decipher = createDecipheriv('aes-256-gcm', keyFor(secret, version), iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  };
+
+  if (prefix === 'v2d') {
+    if (!env.PUSH_TOKEN_ENCRYPTION_KEY) throw new Error('Push token encryption key is unavailable');
+    return decrypt(env.PUSH_TOKEN_ENCRYPTION_KEY, 'v2d');
+  }
+  if (prefix === 'v2a') return decrypt(env.ADMIN_JWT_SECRET, 'v2');
+  if (prefix === 'v2') {
+    // Compatibility with the brief rollout format: v2 may have used either key source.
+    try { return decrypt(env.ADMIN_JWT_SECRET, 'v2'); } catch {
+      if (!env.PUSH_TOKEN_ENCRYPTION_KEY) throw new Error('Push token encryption key is unavailable');
+      return decrypt(env.PUSH_TOKEN_ENCRYPTION_KEY, 'v2');
+    }
+  }
+  if (prefix !== 'v1') throw new Error('Unsupported encrypted device token version');
+  return decrypt(env.ADMIN_JWT_SECRET, 'v1');
 }
