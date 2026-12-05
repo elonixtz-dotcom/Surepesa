@@ -277,6 +277,45 @@ function PageHeading({ title, description, action }: { title: string; descriptio
 function ErrorNote({ value }: { value: string }) { return value ? <div className="workspace-error">{value}</div> : null; }
 function Empty({ title, detail }: { title: string; detail: string }) { return <div className="workspace-empty"><span>◇</span><b>{title}</b><p>{detail}</p></div>; }
 
+function ReconciliationPage({ businessId }: { businessId: string }) {
+  const [day, setDay] = useState(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date()));
+  const [data, setData] = useState<MerchantReconciliation | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const refresh = useCallback(() => {
+    setBusy(true);
+    setError('');
+    loadMerchantReconciliation(businessId, day)
+      .then(setData)
+      .catch(e => setError(e instanceof Error ? e.message : 'Could not load reconciliation'))
+      .finally(() => setBusy(false));
+  }, [businessId, day]);
+  useEffect(() => { refresh(); }, [refresh]);
+  return <div className="merchant-reconciliation">
+    <PageHeading title="Daily reconciliation" description="Review the internal business ledger for a selected business day." action={<button className="btn" onClick={refresh} disabled={busy}>Refresh</button>}/>
+    <div className="notice-inline reconciliation-notice"><b>Simulation / internal ledger only.</b> This is not a bank statement match or NBC settlement confirmation. External settlement reconciliation will be connected only after the bank and compliance arrangements are approved.</div>
+    <section className="workspace-card reconciliation-filter"><label>Business day<input className="text-input" type="date" value={day} onChange={e=>setDay(e.target.value)}/></label></section>
+    {error && <ErrorNote value={error}/>}
+    {busy ? <p className="muted">Loading ledger reconciliation…</p> : data && <>
+      <div className="activity-counts">
+        {[{label:'Ledger entries',value:data.summary.total},{label:'Successful',value:data.summary.successful},{label:'Pending',value:data.summary.pending},{label:'Needs review',value:data.summary.failed+data.summary.reversed+data.summary.escalated}].map(item=><section className="workspace-card" key={item.label}><small>{item.label}</small><strong>{item.value}</strong></section>)}
+      </div>
+      <div className="report-summary">
+        <section className="workspace-card"><small>Gross received</small><strong>{money(data.summary.gross)}</strong></section>
+        <section className="workspace-card"><small>Refunds</small><strong>{money(data.summary.refunds)}</strong></section>
+        <section className="workspace-card"><small>Net ledger movement</small><strong>{money(data.summary.net)}</strong></section>
+        <section className="workspace-card"><small>Business wallet balance</small><strong>{money(data.summary.walletBalance)}</strong></section>
+      </div>
+      <section className="workspace-card">
+        <div className="table-title"><b>Ledger transactions</b><span className="muted">{data.items.length} records</span></div>
+        {data.items.length ? <div className="table-scroll"><table><thead><tr><th>Time</th><th>Reference</th><th>Type</th><th>Direction</th><th>Amount</th><th>Status</th><th>Provider ref</th><th>Review</th></tr></thead><tbody>
+          {data.items.map(item=><tr key={item.id}><td>{date(item.createdAt)}</td><td className="mono">{item.reference}</td><td>{item.type}</td><td>{item.direction}</td><td>{money(item.amount)}</td><td><span className={statusClass(item.status)}>{item.status}</span></td><td className="mono">{item.providerReference || '—'}</td><td>{item.requiresReview ? <span className="pill warn">{item.railStatus === 'AMBIGUOUS' ? 'Ambiguous' : item.failureCode || 'Review'}</span> : <span className="pill good">Clear</span>}</td></tr>)}
+        </tbody></table></div> : <Empty title="No ledger transactions" detail="No business-wallet transactions were recorded for this day."/>}
+      </section>
+    </>}
+  </div>;
+}
+
 function ActivityPage({ businessId, access }: { businessId: string; access: MerchantBusinessAccess }) {
   const [day, setDay] = useState(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date()));
   const [status, setStatus] = useState<'' | MerchantIntent['status']>('');
