@@ -1,4 +1,5 @@
 import { Prisma, PushBillSession, PushBillState } from '@prisma/client';
+import { createHash } from 'node:crypto';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError, PaymentRejectedError } from '../../lib/errors';
 import { newPushBillReference } from '../../lib/reference';
@@ -65,6 +66,35 @@ function termsOf(session: PushBillSession): PushBillTerms {
     amount: session.amount,
     currencyCode: session.currencyCode,
   };
+}
+
+type VerifiedBill = Awaited<ReturnType<typeof loadInquiry>>;
+
+/** Canonical, versioned commitment to the exact bill and designated parties. */
+function billTermsHash(session: Pick<PushBillSession, 'requesterId' | 'payerId' | 'businessId' | 'amount' | 'currencyCode' | 'mode' | 'note' | 'expiresAt'>, inquiry: VerifiedBill): string {
+  return 'bill-v2:' + createHash('sha256').update(JSON.stringify([
+    session.requesterId, session.payerId, session.businessId, session.amount.toString(),
+    session.currencyCode, session.mode, session.note ?? null, session.expiresAt.toISOString(),
+    inquiry.id, inquiry.userId, inquiry.billerId, inquiry.biller.code, inquiry.biller.name,
+    inquiry.biller.businessId, inquiry.reference, inquiry.beneficiaryName, inquiry.description,
+    inquiry.amountType, inquiry.amount?.toString() ?? null, inquiry.minAmount?.toString() ?? null,
+    inquiry.maxAmount?.toString() ?? null, inquiry.currencyCode,
+    inquiry.validUntil?.toISOString() ?? null, inquiry.providerRef, inquiry.fingerprint,
+  ])).digest('hex');
+}
+
+export async function verifiedPushBillInquiry(session: PushBillSession): Promise<VerifiedBill | null> {
+  if (session.destinationKind !== 'CONTROL_NUMBER') return null;
+  if (!session.billInquiryId || session.destinationInput !== session.billInquiryId) {
+    throw new AppError('PUSHBILL_TERMS_CHANGED', 'Bill reference requires fresh verification', 409);
+  }
+  const inquiry = await loadInquiry(session.billInquiryId);
+  if (inquiry.status !== 'VERIFIED' || inquiry.userId !== session.requesterId ||
+      inquiry.biller.businessId !== session.businessId || inquiry.currencyCode !== session.currencyCode ||
+      session.termsHash !== billTermsHash(session, inquiry)) {
+    throw new AppError('PUSHBILL_TERMS_CHANGED', 'Verified bill details changed or predate the current security rules; create a new request', 409);
+  }
+  return inquiry;
 }
 
 async function resolveDestination(
@@ -199,6 +229,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
   let destination: ResolvedDestination;
   let amount: bigint;
   let billInquiryId: string | undefined;
+  let verifiedBill: VerifiedBill | undefined;
   let billValidUntil: Date | null = null;
   if (input.destinationKind === 'CONTROL_NUMBER') {
     const inquiry = await loadInquiry(input.destination).catch(() => null);
@@ -211,6 +242,8 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
       businessId: inquiry.biller.businessId,
       label: `${inquiry.biller.name}${inquiry.beneficiaryName ? ` — ${inquiry.beneficiaryName}` : ''} (${inquiry.reference})`,
     };
+    if (!inquiry.biller.isActive || inquiry.currencyCode !== 'TZS' || amount <= 0n) throw new AppError('BILL_NOT_PAYABLE', 'This bill cannot be paid', 409);
+    verifiedBill = inquiry;
     billInquiryId = inquiry.id;
     billValidUntil = inquiry.validUntil;
   } else {
@@ -256,7 +289,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
       billValidUntil,
     }),
   };
-  const termsHash = computeTermsHash({
+  const termsHash = verifiedBill ? billTermsHash({ ...base, currencyCode: 'TZS', note: base.note ?? null }, verifiedBill) : computeTermsHash({
     destinationKind: input.destinationKind,
     destination: destination.businessId,
     amount,
@@ -475,15 +508,17 @@ export async function authorisePushBill(
   if (session.state !== 'AWAITING_PAYER_AUTH') {
     throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'Review the request before authorising payment', 409);
   }
-  assertTermsUnchanged(session.termsHash!, termsOf(session));
+  if (session.destinationKind !== 'CONTROL_NUMBER') assertTermsUnchanged(session.termsHash!, termsOf(session));
   await verifyPin(payerId, pin);
 
   // A bill must still be the bill the payer reviewed; otherwise end the request (no payment).
-  if (session.billInquiryId) {
+  if (session.destinationKind === 'CONTROL_NUMBER') {
     try {
-      await assertBillStillValid(await loadInquiry(session.billInquiryId));
+      const inquiry = await verifiedPushBillInquiry(session);
+      if (!inquiry) throw new AppError('BILL_NOT_PAYABLE', 'Bill details unavailable', 409);
+      await assertBillStillValid(inquiry);
     } catch (err) {
-      if (err instanceof AppError && session.state === 'AWAITING_PAYER_AUTH') {
+      if ((err instanceof AppError || err instanceof PaymentRejectedError) && session.state === 'AWAITING_PAYER_AUTH') {
         await transition(session.id, session.state, 'MISMATCH', 'SYSTEM', null, err.message).catch(() => null);
       }
       throw err;
