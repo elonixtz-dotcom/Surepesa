@@ -8,7 +8,14 @@
 **/*.local.md
 
 # Not needed by any Vercel project
-mobile/
+# Include the Flutter application for the dedicated feature preview build.
+!mobile/
+!mobile/**
+mobile/**/.env
+mobile/**/.env.*
+!mobile/**/.env.example
+mobile/**/.dart_tool/
+mobile/**/build/
 evidence/
 docs/
 payment-providers-teardown.md
