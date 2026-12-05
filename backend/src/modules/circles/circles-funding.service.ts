@@ -80,6 +80,70 @@ async function assertGoalNotDisputed(tx: Prisma.TransactionClient, goalId: strin
   if (open) throw new AppError('GOAL_DISPUTED', 'This goal has an open dispute. New contributions and releases are paused until resolution.', 409);
 }
 
+// Caller holds the Circle lifecycle lock. Verify recorded payouts against the
+// actual ledger, destination ownership and the remaining reserved balance.
+async function inspectSettlementRecovery(tx: Prisma.TransactionClient, agreementId: string, goalId: string) {
+  const a = await tx.circleSettlementAgreement.findFirstOrThrow({
+    where: { id: agreementId, goalId }, include: { allocations: { include: {
+      withdrawal: { include: { transaction: { include: { destinationWallet: true, ledgerEntries: true, reversedBy: true } } } },
+    } } },
+  });
+  const goal = await tx.circleGoal.findUniqueOrThrow({ where: { id: goalId }, include: { wallet: true } });
+  const review = (message: string): never => { throw new AppError('SETTLEMENT_REVIEW_REQUIRED', message, 409); };
+  if (!goal.wallet || goal.wallet.currencyCode !== a.currencyCode || goal.policyVersion !== a.policyVersion ||
+      goal.releasePolicy !== a.releasePolicy) review('Settlement wallet or policy requires reconciliation');
+  const wallet = goal.wallet!;
+  const roster = await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, select: { userId: true } });
+  if (roster.length !== a.allocations.length || roster.some(m => !a.allocations.some(x => x.userId === m.userId)) ||
+      a.allocations.some(x => !x.acceptedAt || x.amount < 0n) ||
+      a.allocations.reduce((sum, x) => sum + x.amount, 0n) !== a.balance) review('Settlement allocations or consent require reconciliation');
+  let paid = 0n;
+  const rows: { userId: string; amountMinor: string; state: string; withdrawalId: string | null; transactionId: string | null }[] = [];
+  for (const x of a.allocations) {
+    const w = x.withdrawal;
+    let state = x.amount === 0n ? 'NO_PAYOUT' : 'NOT_REQUESTED';
+    if (w) {
+      if (x.amount <= 0n || w.goalId !== goalId || w.requesterId !== x.userId || w.amount !== x.amount ||
+          w.currencyCode !== a.currencyCode || w.policy !== a.releasePolicy || w.destination !== 'MEMBER_WALLET') review('A linked withdrawal does not match its allocation');
+      const attempt = await tx.transaction.findUnique({ where: { initiatorUserId_idempotencyKey: {
+        initiatorUserId: x.userId, idempotencyKey: 'circle-release:' + w.id,
+      } } });
+      if (w.status === 'EXECUTED') {
+        const t = w.transaction;
+        if (!t || !attempt || attempt.id !== t.id || t.status !== 'SUCCESS' || t.reversedBy ||
+            t.type !== 'CIRCLE_RELEASE' || t.sourceWalletId !== wallet.id || t.initiatorUserId !== x.userId ||
+            t.amount !== x.amount || t.currencyCode !== a.currencyCode || t.fee !== 0n ||
+            !t.destinationWallet || t.destinationWallet.userId !== x.userId ||
+            t.destinationWallet.currencyCode !== a.currencyCode ||
+            t.ledgerEntries.length !== 2 ||
+            !t.ledgerEntries.some(e => e.walletId === wallet.id && e.currencyCode === a.currencyCode && e.amount === -x.amount) ||
+            !t.ledgerEntries.some(e => e.walletId === t.destinationWalletId && e.currencyCode === a.currencyCode && e.amount === x.amount)) {
+          review('A recorded settlement payout requires ledger reconciliation');
+        }
+        paid += x.amount;
+        state = 'PAID';
+      } else {
+        if (w.transactionId || attempt) review('An earlier withdrawal attempt requires reconciliation before retrying');
+        if (w.status === 'PENDING_APPROVAL') state = 'AWAITING_APPROVAL';
+        else if (w.status === 'APPROVED') state = 'AWAITING_PIN';
+        else if (w.status === 'REJECTED' || w.status === 'CANCELLED') state = 'RETRY_REQUEST';
+        else review('Unknown settlement withdrawal state requires reconciliation');
+      }
+    }
+    rows.push({ userId: x.userId, amountMinor: x.amount.toString(), state, withdrawalId: w?.id ?? null,
+      transactionId: state === 'PAID' ? w!.transactionId : null });
+  }
+  const outstanding = a.balance - paid;
+  const ledger = await tx.ledgerEntry.aggregate({ where: { walletId: wallet.id }, _sum: { amount: true } });
+  const unresolved = await tx.transaction.count({ where: {
+    OR: [{ sourceWalletId: wallet.id }, { destinationWalletId: wallet.id }], status: { notIn: ['SUCCESS', 'FAILED'] },
+  } });
+  if (outstanding < 0n || wallet.balance !== outstanding || (ledger._sum.amount ?? 0n) !== wallet.balance || unresolved) {
+    review('Remaining settlement balance or unresolved transactions require reconciliation');
+  }
+  return { paidMinor: paid.toString(), outstandingMinor: outstanding.toString(), allocations: rows };
+}
+
 async function assertNoActiveSettlement(tx: Prisma.TransactionClient, goalId: string) {
   if (await tx.circleSettlementAgreement.count({ where: { goalId, status: { in: ['PROPOSED', 'AGREED'] } } })) {
     throw new AppError('SETTLEMENT_ACTIVE', 'This goal is reserved for a collective settlement', 409);
@@ -376,6 +440,7 @@ export async function requestWithdrawal(userId: string, goalId: string, input: R
       }
       if (allocation.withdrawal && ['PENDING_APPROVAL', 'APPROVED', 'EXECUTED'].includes(allocation.withdrawal.status)) return allocation.withdrawal;
       if (allocation.agreement.status !== 'AGREED') throw new AppError('SETTLEMENT_NOT_AGREED', 'All members must consent first', 409);
+      await inspectSettlementRecovery(tx, allocation.agreementId, goal.id);
       if (allocation.withdrawal && !['REJECTED', 'CANCELLED'].includes(allocation.withdrawal.status)) throw new AppError('SETTLEMENT_REVIEW_REQUIRED', 'Earlier withdrawal requires reconciliation', 409);
       if (allocation.withdrawal) {
         const prior = await tx.transaction.findUnique({ where: { initiatorUserId_idempotencyKey: {
@@ -540,6 +605,7 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
           w.policy !== goal.releasePolicy || w.destination !== 'MEMBER_WALLET' || linked.agreement.currencyCode !== w.currencyCode) {
         throw new AppError('SETTLEMENT_ALLOCATION_INVALID', 'Settlement terms require review', 409);
       }
+      await inspectSettlementRecovery(tx, linked.agreementId, goal.id);
       const roster = await tx.circleSettlementAllocation.findMany({ where: { agreementId: linked.agreementId } });
       const active = await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, select: { userId: true } });
       if (roster.some(a => !a.acceptedAt) || active.length !== roster.length || active.some(m => !roster.some(a => a.userId === m.userId))) {
@@ -604,15 +670,8 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
     });
     await event(tx, goal.circleId, 'WITHDRAWAL_EXECUTED', userId, { withdrawalId: w.id, transactionId: txn.id });
     if (linked) {
-      const rows = await tx.circleSettlementAllocation.findMany({ where: { agreementId: linked.agreementId }, include: { withdrawal: { include: { transaction: true } } } });
-      const allPaid = rows.every(a => a.amount === 0n || (a.withdrawal?.status === 'EXECUTED' &&
-        a.withdrawal.requesterId === a.userId && a.withdrawal.amount === a.amount &&
-        a.withdrawal.transaction?.status === 'SUCCESS' && a.withdrawal.transaction.amount === a.amount &&
-        a.withdrawal.transaction.sourceWalletId === goal.wallet.id &&
-        a.withdrawal.transaction.initiatorUserId === a.userId && a.withdrawal.transaction.type === 'CIRCLE_RELEASE'));
-      if (allPaid) {
-        const wallet = await tx.wallet.findUniqueOrThrow({ where: { id: goal.wallet.id } });
-        if (wallet.balance !== 0n) throw new AppError('SETTLEMENT_REVIEW_REQUIRED', 'Final settlement balance must be zero', 409);
+      const verified = await inspectSettlementRecovery(tx, linked.agreementId, goal.id);
+      if (verified.outstandingMinor === '0') {
         await tx.circleSettlementAgreement.update({ where: { id: linked.agreementId }, data: { status: 'COMPLETED', completedAt: new Date() } });
         await event(tx, goal.circleId, 'SETTLEMENT_COMPLETED', userId, { goalId: goal.id, agreementId: linked.agreementId });
       }
@@ -872,6 +931,20 @@ export async function requestSettlementWithdrawal(userId: string, goalId: string
     throw new AppError('SETTLEMENT_ALLOCATION_INVALID', 'No positive allocation for you', 404);
   }
   return requestWithdrawal(userId, goalId, { amount: allocation.amount, destination: 'MEMBER_WALLET', reason: 'Collective settlement ' + agreementId }, agreementId);
+}
+
+export async function getSettlementRecovery(userId: string, goalId: string, agreementId: string) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  return prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const agreement = await tx.circleSettlementAgreement.findFirst({ where: { id: agreementId, goalId, status: 'AGREED' } });
+    if (!agreement) throw new AppError('SETTLEMENT_NOT_AGREED', 'No active agreed settlement', 409);
+    const recovery = await inspectSettlementRecovery(tx, agreementId, goalId);
+    const disputed = await tx.circleGoalDispute.count({ where: { goalId, status: 'OPEN' } }) > 0;
+    return { ...recovery, disputed, canResume: !disputed };
+  }, TX_OPTIONS);
 }
 
 export async function listCollectiveSettlements(userId: string, goalId: string) {
