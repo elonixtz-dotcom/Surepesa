@@ -16,6 +16,11 @@ import {
   withdrawGoalDispute,
   proposeDisputeResolution,
   decideDisputeResolution,
+  proposeCollectiveSettlement,
+  decideCollectiveSettlement,
+  listCollectiveSettlements,
+  cancelAgreedSettlement,
+  requestSettlementWithdrawal,
 } from './circles-funding.service';
 
 /**
@@ -166,6 +171,45 @@ circlesFundingRouter.post('/goals/:goalId/disputes/:disputeId/resolutions', asyn
 circlesFundingRouter.post('/goals/:goalId/disputes/:disputeId/resolutions/:resolutionId/decide', async (req, res) => {
   const input = z.object({ decision: z.enum(['ACCEPT', 'REJECT']) }).parse(req.body);
   res.json(await decideDisputeResolution(req.user!.id, z.string().uuid().parse(req.params.goalId), z.string().uuid().parse(req.params.disputeId), z.string().uuid().parse(req.params.resolutionId), input.decision));
+});
+
+// Serialize minor-unit BigInts explicitly, including nested withdrawal summaries.
+const presentSettlement = (a: Awaited<ReturnType<typeof listCollectiveSettlements>>[number] | Awaited<ReturnType<typeof proposeCollectiveSettlement>>) => ({
+  id: a.id, goalId: a.goalId, proposedById: a.proposedById, status: a.status,
+  balanceMinor: a.balance.toString(), currencyCode: a.currencyCode,
+  policyVersion: a.policyVersion, releasePolicy: a.releasePolicy, reason: a.reason,
+  createdAt: a.createdAt, agreedAt: a.agreedAt, completedAt: a.completedAt, cancelledAt: a.cancelledAt,
+  allocations: a.allocations.map(row => ({
+    userId: row.userId, amountMinor: row.amount.toString(), acceptedAt: row.acceptedAt,
+    withdrawalId: row.withdrawalId,
+    withdrawal: 'withdrawal' in row && row.withdrawal ? presentWithdrawal(row.withdrawal as CircleWithdrawal) : null,
+  })),
+});
+
+circlesFundingRouter.get('/goals/:goalId/settlements', async (req, res) => {
+  res.json({ items: (await listCollectiveSettlements(req.user!.id, z.string().uuid().parse(req.params.goalId))).map(presentSettlement) });
+});
+circlesFundingRouter.post('/goals/:goalId/settlements', async (req, res) => {
+  const input = z.object({
+    reason: z.string().trim().min(1).max(1000),
+    allocations: z.array(z.object({ userId: z.string().uuid(), amount: z.string().regex(/^(0|[1-9]\d{0,17})$/) })).min(2).max(500),
+  }).parse(req.body);
+  const a = await proposeCollectiveSettlement(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    input.reason, input.allocations.map(row => ({ userId: row.userId, amount: BigInt(row.amount) })));
+  res.status(201).json(presentSettlement(a));
+});
+circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/decide', async (req, res) => {
+  const input = z.object({ decision: z.enum(['ACCEPT', 'REJECT']) }).parse(req.body);
+  res.json(presentSettlement(await decideCollectiveSettlement(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId), input.decision)));
+});
+circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/cancel', async (req, res) => {
+  res.json(presentSettlement(await cancelAgreedSettlement(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId))));
+});
+circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/withdrawal', async (req, res) => {
+  res.json(presentWithdrawal(await requestSettlementWithdrawal(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId))));
 });
 
 circlesFundingRouter.post('/goals/:goalId/withdrawals', async (req, res) => {
