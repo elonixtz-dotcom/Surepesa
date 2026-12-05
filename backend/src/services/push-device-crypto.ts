@@ -11,7 +11,7 @@ export function encryptPushDeviceToken(token: string): string {
   const version = dedicated ? 'v2d' : 'v2a';
   const secret = env.PUSH_TOKEN_ENCRYPTION_KEY ?? env.ADMIN_JWT_SECRET;
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', keyFor(secret, version), iv);
+  const cipher = createCipheriv('aes-256-gcm', keyFor(secret, version === 'v2a' ? 'v2' : version), iv);
   const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
   return [version, iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), ciphertext.toString('base64url')].join('.');
 }
