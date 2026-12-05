@@ -1,4 +1,5 @@
-import { createCipheriv, createDecipheriv, createHash, createSign } from 'node:crypto';
+import { createSign } from 'node:crypto';
+import { decryptPushDeviceToken } from './push-device-crypto';
 import { prisma } from '../lib/prisma';
 import { env } from '../config/env';
 
@@ -46,20 +47,6 @@ async function googleAccessToken(): Promise<string | null> {
   return accessToken;
 }
 
-function decryptDeviceToken(value: string): string {
-  const [ivPart, tagPart, cipherPart] = value.split('.');
-  if (!ivPart || !tagPart || !cipherPart) throw new Error('Invalid encrypted device token');
-  const key = createHash('sha256')
-    .update('surepesa-fcm-token-v1:')
-    .update(process.env.ADMIN_JWT_SECRET ?? '')
-    .digest();
-  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivPart, 'base64url'));
-  decipher.setAuthTag(Buffer.from(tagPart, 'base64url'));
-  return Buffer.concat([
-    decipher.update(Buffer.from(cipherPart, 'base64url')),
-    decipher.final(),
-  ]).toString('utf8');
-}
 
 export interface PushDelivery {
   title: string;
@@ -79,7 +66,7 @@ export async function sendPushToUser(userId: string, message: PushDelivery): Pro
   await Promise.all(devices.map(async device => {
     let token: string;
     try {
-      token = decryptDeviceToken(device.encryptedToken);
+      token = decryptPushDeviceToken(device.encryptedToken);
     } catch {
       await prisma.pushDevice.update({ where: { id: device.id }, data: { active: false } }).catch(() => undefined);
       failed++;
@@ -137,6 +124,8 @@ export async function sendPushToUser(userId: string, message: PushDelivery): Pro
  */
 export async function deliverDuePushNotifications(limit = 100): Promise<{ checked: number; sent: number; retried: number; dead: number; errors: number }> {
   const summary = { checked: 0, sent: 0, retried: 0, dead: 0, errors: 0 };
+  // Do not consume retry attempts until the Firebase project and service account are configured.
+  if (!env.FIREBASE_PROJECT_ID || !env.FIREBASE_CLIENT_EMAIL || !env.FIREBASE_PRIVATE_KEY) return summary;
   const now = new Date();
   const jobs = await prisma.pushNotificationDelivery.findMany({
     where: {
@@ -173,12 +162,13 @@ export async function deliverDuePushNotifications(limit = 100): Promise<{ checke
         if (job.attempts >= 8) summary.dead++; else summary.retried++;
         continue;
       }
-      const token = decryptDeviceToken(job.device.encryptedToken);
-      const data = job.notification.data && typeof job.notification.data === 'object'
-        ? Object.fromEntries(Object.entries(job.notification.data as Record<string, unknown>)
-            .filter(([, v]) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
-            .map(([k, v]) => [k, String(v)]))
-        : {};
+      const token = decryptPushDeviceToken(job.device.encryptedToken);
+      const rawData = job.notification.data && typeof job.notification.data === 'object'
+        ? job.notification.data as Record<string, unknown> : {};
+      // Strict allowlist: never forward arbitrary notification metadata to device lock screens.
+      const data = Object.fromEntries(['type', 'pushBillSessionId', 'reference', 'mode']
+        .filter(key => typeof rawData[key] === 'string')
+        .map(key => [key, String(rawData[key])]));
       const response = await fetch(
         'https://fcm.googleapis.com/v1/projects/' + encodeURIComponent(env.FIREBASE_PROJECT_ID!) + '/messages:send',
         {
