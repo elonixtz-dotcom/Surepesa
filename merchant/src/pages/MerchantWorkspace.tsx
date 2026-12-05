@@ -9,7 +9,7 @@ import {
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, loadSession, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
-  MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember, MerchantPosCharge, MerchantActivity, MerchantReconciliation,
+  MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember, MerchantPosCharge, MerchantActivity, MerchantReconciliation, MerchantPaymentReceipt,
 } from '../lib/api';
 
 type Page = 'home' | 'payments' | 'activity' | 'reconciliation' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
@@ -323,6 +323,7 @@ function ActivityPage({ businessId, access }: { businessId: string; access: Merc
   const [data, setData] = useState<MerchantActivity | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     setBusy(true);
@@ -360,9 +361,46 @@ function ActivityPage({ businessId, access }: { businessId: string; access: Merc
           <td>{item.channel}</td>
           <td>{money(item.amount)}</td>
           <td><span className={statusClass(item.status)}>{item.status}</span></td>
-          <td>{item.transaction ? <span className="mono">{item.transaction.reference}</span> : '—'}</td>
+          <td><button className="text-action" onClick={()=>setSelected(item.id)}>View receipt</button></td>
         </tr>)}
       </tbody></table></div> : <Empty title="No payment activity" detail="There are no payment requests matching this date and filter."/>}
+    </section>
+    {selected && <PaymentReceiptDrawer businessId={businessId} intentId={selected} onClose={()=>setSelected(null)}/>}
+  </div>;
+}
+
+function PaymentReceiptDrawer({ businessId, intentId, onClose }: { businessId: string; intentId: string; onClose: () => void }) {
+  const [receipt, setReceipt] = useState<MerchantPaymentReceipt | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    loadPaymentIntent(businessId, intentId)
+      .then(value => { if (active) setReceipt(value); })
+      .catch(e => { if (active) setError(e instanceof Error ? e.message : 'Could not load receipt details'); })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [businessId, intentId]);
+  return <div className="workspace-modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&onClose()}>
+    <section className="workspace-modal receipt-drawer" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
+      <button className="modal-x" onClick={onClose} aria-label="Close receipt">×</button>
+      <span className="eyebrow">SUREPESA PAYMENT RECORD</span><h2 id="receipt-title">Payment receipt</h2>
+      {busy ? <p className="muted">Loading payment details…</p> : error ? <ErrorNote value={error}/> : receipt && <>
+        <div className="receipt-total"><small>Requested amount</small><strong>{money(receipt.amount)}</strong><span className={statusClass(receipt.status)}>{receipt.status}</span></div>
+        <dl className="receipt-fields">
+          <div><dt>Payment reference</dt><dd className="mono">{receipt.reference}</dd></div>
+          <div><dt>Transaction ID</dt><dd className="mono">{receipt.transactionId || 'Not settled'}</dd></div>
+          <div><dt>Channel</dt><dd>{receipt.channel}</dd></div>
+          <div><dt>Created</dt><dd>{date(receipt.createdAt)}</dd></div>
+          <div><dt>Expires</dt><dd>{date(receipt.expiresAt)}</dd></div>
+          {receipt.succeededAt && <div><dt>Confirmed</dt><dd>{date(receipt.succeededAt)}</dd></div>}
+          {receipt.description && <div><dt>Description</dt><dd>{receipt.description}</dd></div>}
+        </dl>
+        <h3>Payment attempts</h3>
+        {receipt.attempts.length ? <div className="receipt-attempts">{receipt.attempts.map((attempt,i)=><div key={i}><b>{attempt.method}</b><span className={statusClass(attempt.status)}>{attempt.status}</span><small>{attempt.payerPhone || 'Payer not identified'} · {date(attempt.createdAt)}</small>{attempt.failureReason && <small>{attempt.failureReason}</small>}</div>)}</div> : <p className="muted">No payer attempt has been recorded.</p>}
+        <p className="notice-inline">Sandbox payment record. This receipt does not replace external bank settlement confirmation.</p>
+      </>}
+      <div className="modal-actions"><button className="btn" onClick={onClose}>Close</button></div>
     </section>
   </div>;
 }
