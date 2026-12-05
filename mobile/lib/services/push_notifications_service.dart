@@ -25,19 +25,24 @@ class PushNotificationsService {
   StreamSubscription<RemoteMessage>? _foreground;
   StreamSubscription<RemoteMessage>? _opened;
   bool _started = false;
+  bool _stopping = false;
+  int _generation = 0;
+  Future<void> _registrationQueue = Future<void>.value();
 
   Future<void> start() async {
-    if (kIsWeb || _started) return;
+    if (kIsWeb || _started || _stopping) return;
+    final generation = ++_generation;
     try {
       // Native google-services.json / GoogleService-Info.plist must be configured.
       if (Firebase.apps.isEmpty) await Firebase.initializeApp();
       final messaging = FirebaseMessaging.instance;
       final settings = await messaging.requestPermission(alert: true, badge: true, sound: true);
-      if (settings.authorizationStatus == AuthorizationStatus.denied) return;
+      if (generation != _generation || settings.authorizationStatus == AuthorizationStatus.denied) return;
       _started = true;
       final token = await messaging.getToken();
-      if (token != null) await _register(token);
-      _refresh = messaging.onTokenRefresh.listen((token) => _register(token));
+      if (generation != _generation) return;
+      if (token != null) await _register(token, generation);
+      _refresh = messaging.onTokenRefresh.listen((token) => _register(token, generation));
       _foreground = FirebaseMessaging.onMessage.listen((message) {
         final title = message.notification?.title ?? 'SurePesa notification';
         final body = message.notification?.body ?? 'Open SurePesa to view the latest activity.';
@@ -58,16 +63,24 @@ class PushNotificationsService {
     }
   }
 
-  Future<void> _register(String token) async {
-    try {
-      final platform = defaultTargetPlatform == TargetPlatform.iOS ? 'IOS' : 'ANDROID';
-      await _api.registerPushDevice(token: token, platform: platform);
-    } catch (_) {
-      // Retry registration on the next app start/token refresh.
-    }
+  Future<void> _register(String token, int generation) async {
+    _registrationQueue = _registrationQueue.then((_) async {
+      if (_stopping || generation != _generation) return;
+      try {
+        final platform = defaultTargetPlatform == TargetPlatform.iOS ? 'IOS' : 'ANDROID';
+        await _api.registerPushDevice(token: token, platform: platform);
+        // If logout/account switching began while the request was in flight, revoke it again.
+        if (_stopping || generation != _generation) await _api.unregisterPushDevice(token);
+      } catch (_) {
+        // Retry registration on the next app start/token refresh.
+      }
+    });
+    await _registrationQueue;
   }
 
   Future<void> stop() async {
+    _stopping = true;
+    _generation++;
     await _refresh?.cancel();
     await _foreground?.cancel();
     await _opened?.cancel();
@@ -78,9 +91,15 @@ class PushNotificationsService {
     if (kIsWeb) return;
     try {
       final token = await FirebaseMessaging.instance.getToken();
+      // Wait for any in-flight registration, then revoke before local token deletion.
+      await _registrationQueue;
       if (token != null) await _api.unregisterPushDevice(token);
     } catch (_) {
-      // Server-side account revocation remains authoritative.
+      // Continue with local token deletion even if the backend is temporarily unreachable.
+    } finally {
+      try { await FirebaseMessaging.instance.deleteToken(); } catch (_) {}
+      _started = false;
+      _stopping = false;
     }
   }
 
