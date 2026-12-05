@@ -176,6 +176,7 @@ class CircleProgress {
     required this.goals,
     required this.members,
     this.targetAmount,
+    this.fundedBalanceMinor,
   });
 
   final String currencyCode;
@@ -184,6 +185,7 @@ class CircleProgress {
   final List<GoalProgress> goals;
   final List<MemberProgress> members;
   final String? targetAmount;
+  final String? fundedBalanceMinor;
 
   factory CircleProgress.fromJson(Map<String, dynamic> j) => CircleProgress(
         currencyCode: j['currencyCode'] as String? ?? 'TZS',
@@ -196,12 +198,14 @@ class CircleProgress {
             .map((e) => MemberProgress.fromJson(e as Map<String, dynamic>))
             .toList(),
         targetAmount: j['targetAmount'] as String?,
+        fundedBalanceMinor: j['fundedBalanceMinor'] as String?,
       );
 }
 
 class GoalProgress {
-  GoalProgress({required this.goalId, required this.title, required this.target, required this.confirmed, required this.unverified, required this.status});
+  GoalProgress({required this.goalId, required this.title, required this.target, required this.confirmed, required this.unverified, required this.status, this.walletBalanceMinor});
   final String goalId;
+  final String? walletBalanceMinor;
   final String title;
   final String target;
   final String confirmed;
@@ -217,6 +221,7 @@ class GoalProgress {
 
   factory GoalProgress.fromJson(Map<String, dynamic> j) => GoalProgress(
         goalId: j['goalId'] as String,
+        walletBalanceMinor: j['walletBalanceMinor'] as String?,
         title: j['title'] as String,
         target: j['targetAmount'] as String? ?? '0',
         confirmed: j['confirmed'] as String? ?? '0',
