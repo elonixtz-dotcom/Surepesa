@@ -47,6 +47,7 @@ class AppState extends ChangeNotifier {
   ({String title, String body, String? sessionId})? _pendingForegroundNotification;
 
   void queueForegroundNotification(String title, String body, String? sessionId) {
+    if (stage == AppStage.signedOut || stage == AppStage.onboarding || stage == AppStage.setPin) return;
     _pendingForegroundNotification = (title: title, body: body, sessionId: sessionId);
     notifyListeners();
   }
@@ -194,6 +195,7 @@ class AppState extends ChangeNotifier {
     await _biometricStorage.delete(key: _biometricKey);
     me = null;
     _pendingPushBillSessionId = null;
+    _pendingForegroundNotification = null;
     _setStage(AppStage.signedOut);
   }
 
