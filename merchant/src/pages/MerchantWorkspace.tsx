@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import { Brand } from '../components/Brand';
 import { Dashboard } from './Dashboard';
 import {
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice,
-  createPaymentIntent, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember,
+  createPaymentIntent, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
@@ -55,7 +57,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
         <span className="eyebrow">BUSINESS WORKSPACE</span>
         <div className="workspace-switch-row">
           <button className={mode === 'standard' ? 'selected' : ''} onClick={() => { setMode('standard'); setPage('home'); }}>Standard</button>
-          <button className={mode === 'enterprise' ? 'selected' : ''} onClick={() => { setMode('enterprise'); setPage('home'); }}>Enterprise</button>
+          <button className={mode === 'enterprise' ? 'selected' : ''} onClick={() => { setShowUpgrade(true); }}>Enterprise</button>
         </div>
         <small>{mode === 'standard' ? 'Essential tools for your business' : 'Advanced business operations'}</small>
       </div>
@@ -98,7 +100,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
   </div>;
 }
 
-function PageHeading({ title, description, action }: { title: string; description: string; action?: React.ReactNode }) {
+function PageHeading({ title, description, action }: { title: string; description: string; action?: ReactNode }) {
   return <div className="page-heading"><div><h2>{title}</h2><p>{description}</p></div>{action}</div>;
 }
 function ErrorNote({ value }: { value: string }) { return value ? <div className="workspace-error">{value}</div> : null; }
@@ -109,14 +111,17 @@ function PaymentsPage({ businessId }: { businessId: string }) {
   const refresh=useCallback(()=>{setBusy(true);loadPaymentIntents(businessId).then(setItems).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
   useEffect(()=>{refresh();},[refresh]);
   const [amount,setAmount]=useState(''),[description,setDescription]=useState('');
-  async function create(e:React.FormEvent){e.preventDefault();try{await createPaymentIntent(businessId,{amount,description});setShow(false);setAmount('');setDescription('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create payment request');}}
+  async function create(e:FormEvent){e.preventDefault();try{await createPaymentIntent(businessId,{amount,description});setShow(false);setAmount('');setDescription('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create payment request');}}
   return <><PageHeading title="Payments" description="Payment requests and collection activity for this business." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Request payment</button>}/><ErrorNote value={error}/><section className="workspace-card"><div className="table-title"><b>Payment requests</b><button className="btn sm" onClick={refresh}>Refresh</button></div>{busy?<p className="muted">Loading payment requests…</p>:items.length?<div className="table-scroll"><table><thead><tr><th>Reference</th><th>Description</th><th>Amount</th><th>Channel</th><th>Status</th><th>Created</th><th/></tr></thead><tbody>{items.map(i=><tr key={i.id}><td className="mono">{i.reference}</td><td>{i.description||'—'}</td><td>{money(i.amount)}</td><td>{i.channel}</td><td><span className={statusClass(i.status)}>{i.status}</span></td><td>{date(i.createdAt)}</td><td>{i.status==='CREATED'?<button className="text-action" onClick={()=>cancelPaymentIntent(businessId,i.id).then(refresh).catch(e=>setError(e.message))}>Cancel</button>:null}</td></tr>)}</tbody></table></div>:<Empty title="No payment requests yet" detail="Create a request and share the checkout link with your customer."/>}</section>
   {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Create payment request</h2><label>Amount (TZS)<input required min="100" type="number" value={amount} onChange={e=>setAmount(e.target.value)}/></label><label>Description<input value={description} maxLength={140} onChange={e=>setDescription(e.target.value)}/></label><button className="btn primary">Create request</button></form></div>}</>;
 }
 
 function QrPage({ businessName }: { businessName: string }) {
+  const [qr,setQr]=useState<{type:'STATIC';merchantCode:string;payload:string}|null>(null);
+  const [error,setError]=useState('');
+  useEffect(()=>{loadStaticMerchantQr(businessName).then(setQr).catch(e=>setError(e instanceof Error?e.message:'Could not load static QR'));},[businessName]);
   return <><PageHeading title="QR payments" description="Accept customer payments with a reusable till QR or a single-use amount request."/><div className="workspace-grid two">
-    <section className="workspace-card"><span className="feature-icon">▦</span><h3>Merchant QR</h3><p>Display your merchant QR at the counter. Customers scan it and enter the amount in a supported payment app.</p><div className="qr-placeholder"><div className="qr-faux">▦<small>SUREPESA</small></div><b>{businessName}</b><small>Merchant QR setup depends on your enabled QR rail.</small></div><span className="pill warn">Activation status needs checking</span></section>
+    <section className="workspace-card"><span className="feature-icon">▦</span><h3>Merchant QR</h3><p>Display your merchant QR at the counter. Customers scan it and enter the amount in a supported payment app.</p>{qr?<div className="qr-placeholder"><div className="qr-frame"><QRCodeSVG value={qr.payload} size={184} level="M" title={`Static merchant QR for ${qr.merchantCode}`}/></div><b>{businessName}</b><small>Till {qr.merchantCode}</small><button className="btn sm" onClick={()=>navigator.clipboard.writeText(qr.payload)}>Copy QR payload</button></div>:<div className="qr-placeholder"><b>{businessName}</b><small>{error||'Loading your merchant QR…'}</small></div>}<span className={qr?'pill good':'pill warn'}>{qr?'Static TANQR loaded':'QR unavailable'}</span></section>
     <section className="workspace-card"><span className="feature-icon">◩</span><h3>Dynamic payment QR</h3><p>Create a fixed-amount, single-use request from your dashboard. The QR expires after 15 minutes.</p><p className="muted">Use the existing Request Payment action on your dashboard to generate a real test QR request.</p><span className="pill good">Existing TANQR request flow</span></section>
   </div></>;
 }
@@ -153,7 +158,7 @@ function TeamPage({ businessId }: { businessId: string }) {
   const [items,setItems]=useState<MerchantTeamMember[]>([]),[outlets,setOutlets]=useState<MerchantOutlet[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false),[phone,setPhone]=useState(''),[role,setRole]=useState<'FINANCE'|'CASHIER'|'DEVELOPER'>('CASHIER'),[outletId,setOutletId]=useState('');
   const refresh=useCallback(()=>{setBusy(true);Promise.all([loadTeam(businessId),loadOutlets(businessId)]).then(([m,o])=>{setItems(m);setOutlets(o);}).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
   useEffect(()=>{refresh();},[refresh]);
-  async function add(e:React.FormEvent){e.preventDefault();try{await inviteTeamMember(businessId,{phoneNumber:phone.startsWith('+')?phone:`+255${phone.replace(/^0/,'')}`,role,outletId:role==='CASHIER'?outletId||undefined:undefined});setShow(false);setPhone('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not add team member');}}
+  async function add(e:FormEvent){e.preventDefault();try{await inviteTeamMember(businessId,{phoneNumber:phone.startsWith('+')?phone:`+255${phone.replace(/^0/,'')}`,role,outletId:role==='CASHIER'?outletId||undefined:undefined});setShow(false);setPhone('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not add team member');}}
   return <><PageHeading title="Team & access" description="Give employees individual access and assign only the permissions they need." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Add team member</button>}/><ErrorNote value={error}/><section className="workspace-card"><div className="table-scroll"><table><thead><tr><th>Member</th><th>Phone</th><th>Role</th><th>Assigned outlet</th><th/></tr></thead><tbody>{items.map(m=><tr key={m.userId}><td><b>{m.name||'Team member'}</b></td><td>{m.phone||'—'}</td><td><span className="pill">{m.role}</span></td><td>{m.outlet?.name||'All business'}</td><td>{m.role!=='OWNER'?<button className="text-action danger-text" onClick={()=>removeTeamMember(businessId,m.userId).then(refresh).catch(e=>setError(e.message))}>Remove</button>:null}</td></tr>)}</tbody></table></div>{busy?<p>Loading team…</p>:!items.length?<Empty title="No team members yet" detail="Add a manager, cashier, finance officer or developer with an individual account."/>:null}</section>
   {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={add}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Add team member</h2><label>Mobile number<input required placeholder="+255712345678" value={phone} onChange={e=>setPhone(e.target.value)}/></label><label>Role<select value={role} onChange={e=>setRole(e.target.value as typeof role)}><option value="CASHIER">Cashier</option><option value="FINANCE">Finance officer</option><option value="DEVELOPER">Developer</option></select></label>{role==='CASHIER'&&<label>Outlet (optional)<select value={outletId} onChange={e=>setOutletId(e.target.value)}><option value="">All outlets / not assigned</option>{outlets.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}<button className="btn primary">Add member</button></form></div>}</>;
 }
