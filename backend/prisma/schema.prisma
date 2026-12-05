@@ -219,6 +219,7 @@ model User {
   initiatedTransactions Transaction[]                @relation("TransactionInitiator")
   notifications         Notification[]
   pushDevices           PushDevice[]
+  pushDevices           PushDevice[]
   refreshTokens         RefreshToken[]
   supportCases          SupportCase[]
   virtualCards          VirtualCard[]
@@ -762,6 +763,7 @@ model Notification {
   createdAt DateTime            @default(now()) @map("created_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pushDeliveries PushNotificationDelivery[]
 
   @@index([userId, createdAt])
   @@map("notifications")
@@ -2252,7 +2254,36 @@ model PushDevice {
   updatedAt      DateTime          @updatedAt @map("updated_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries PushNotificationDelivery[]
 
   @@index([userId, active])
   @@map("push_devices")
+}
+
+enum PushDeliveryStatus {
+  PENDING
+  SENDING
+  RETRY
+  SENT
+  DEAD
+}
+
+model PushNotificationDelivery {
+  id             String             @id @default(uuid()) @db.Uuid
+  notificationId String             @map("notification_id") @db.Uuid
+  deviceId       String             @map("device_id") @db.Uuid
+  status         PushDeliveryStatus @default(PENDING)
+  attempts       Int                @default(0)
+  nextAttemptAt  DateTime           @default(now()) @map("next_attempt_at")
+  sentAt         DateTime?          @map("sent_at")
+  lastError      String?            @map("last_error")
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  device       PushDevice   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([notificationId, deviceId])
+  @@index([status, nextAttemptAt])
+  @@map("push_notification_deliveries")
 }
