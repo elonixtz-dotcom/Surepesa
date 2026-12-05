@@ -6,10 +6,18 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 
 import 'notifications_api.dart';
 
+String? _pushBillId(RemoteMessage message) {
+  final value = message.data['pushBillSessionId'];
+  return value != null && RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(value)
+      ? value : null;
+}
+
 /// FCM transport for authenticated devices. Financial details are fetched from
 /// SurePesa after opening the app; push payloads are routing hints only.
 class PushNotificationsService {
-  PushNotificationsService(this._api);
+  PushNotificationsService(this._api, {required this.onPushBillTap});
+
+  final void Function(String sessionId) onPushBillTap;
 
   final NotificationsApi _api;
   StreamSubscription<String>? _refresh;
@@ -33,12 +41,13 @@ class PushNotificationsService {
         // The durable in-app notification is authoritative; app screens refresh on resume.
       });
       _opened = FirebaseMessaging.onMessageOpenedApp.listen((message) {
-        // The payload is intentionally not used to authorize or display bill details.
-        // The notification inbox deep-link opens the authenticated session.
+        final id = _pushBillId(message);
+        if (id != null) onPushBillTap(id);
       });
       final initial = await messaging.getInitialMessage();
       if (initial != null) {
-        // The app can safely refresh its authenticated inbox after launch.
+        final id = _pushBillId(initial);
+        if (id != null) onPushBillTap(id);
       }
     } catch (_) {
       // Missing Firebase project files/credentials must not prevent sign-in or payments.
