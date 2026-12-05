@@ -110,6 +110,12 @@ export async function loadOverview(businessId?: string): Promise<MerchantOvervie
 }
 
 /** A single-use TANQR payment request for a fixed amount (expires after 15 minutes). */
+export interface StaticMerchantQr { type: 'STATIC'; merchantCode: string; payload: string; }
+export async function loadStaticMerchantQr(merchantCode: string): Promise<StaticMerchantQr> {
+  if (DEMO) throw new ApiError('A verified static TANQR payload is not available in demo mode.', 400, 'DEMO_ONLY');
+  return api<StaticMerchantQr>(`/v1/merchants/${encodeURIComponent(merchantCode)}/qr`);
+}
+
 export async function createPaymentRequest(merchantCode: string, amount: string): Promise<PaymentRequest> {
   if (DEMO) return demoPaymentRequest(merchantCode, amount);
   return api<PaymentRequest>(`/v1/merchants/${encodeURIComponent(merchantCode)}/qr?amount=${encodeURIComponent(amount)}`);
