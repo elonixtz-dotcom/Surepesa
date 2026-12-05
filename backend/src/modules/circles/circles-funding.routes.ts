@@ -49,7 +49,7 @@ function idempotencyKey(req: Request): string {
   return key;
 }
 
-const presentWithdrawal = (w: CircleWithdrawal & { approvals?: { approverId: string; decision: string }[]; business?: { tradingName: string; merchantCode: string | null } | null }) => ({
+const presentWithdrawal = (w: CircleWithdrawal & { settlementAllocation?: { agreementId: string } | null; approvals?: { approverId: string; decision: string }[]; business?: { tradingName: string; merchantCode: string | null } | null }) => ({
   id: w.id,
   goalId: w.goalId,
   requesterId: w.requesterId,
@@ -62,6 +62,7 @@ const presentWithdrawal = (w: CircleWithdrawal & { approvals?: { approverId: str
   policy: w.policy,
   approvalsRequired: w.approvalsRequired,
   votes: w.approvals?.map((a) => ({ userId: a.approverId, decision: a.decision })),
+  settlementAgreementId: w.settlementAllocation?.agreementId ?? null,
   transactionId: w.transactionId,
   createdAt: w.createdAt,
   executedAt: w.executedAt,
@@ -137,6 +138,8 @@ circlesFundingRouter.get('/goals/:goalId/funding', async (req, res) => {
     balanceMinor: f.balance.toString(),
     openDisputeCount: f.openDisputeCount,
     disputed: f.openDisputeCount > 0,
+    settlementReserved: f.activeSettlement !== null,
+    activeSettlement: f.activeSettlement,
     confirmedContributionsMinor: f.confirmedContributions.toString(),
     remainingMinor: f.remaining.toString(),
     milestone: f.milestone,
