@@ -5,11 +5,11 @@ import { Brand } from '../components/Brand';
 import { Dashboard } from './Dashboard';
 import {
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice,
-  createPaymentIntent, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr,
+  createPaymentIntent, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
-  MerchantWebhook, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent,
+  MerchantWebhook, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember,
 } from '../lib/api';
 
 type Page = 'home' | 'payments' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
@@ -109,7 +109,7 @@ function Empty({ title, detail }: { title: string; detail: string }) { return <d
 
 function PaymentsPage({ businessId }: { businessId: string }) {
   const [items,setItems]=useState<MerchantIntent[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false);
-  const refresh=useCallback(()=>{setBusy(true);loadPaymentIntents(businessId).then(setItems).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
+  const refresh=useCallback(()=>{setBusy(true);loadPaymentIntents(businessId).then(setItems).catch((e: unknown)=>setError(e instanceof Error ? e.message : 'The operation could not be completed')).finally(()=>setBusy(false));},[businessId]);
   useEffect(()=>{refresh();},[refresh]);
   const [amount,setAmount]=useState(''),[description,setDescription]=useState('');
   async function create(e:FormEvent){e.preventDefault();try{await createPaymentIntent(businessId,{amount,description});setShow(false);setAmount('');setDescription('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create payment request');}}
