@@ -5,19 +5,19 @@ import type { MerchantOverview, Money, OnboardingStep, Receipt } from '../lib/ty
 import { RequestPaymentDialog } from '../components/RequestPaymentDialog';
 import { Brand } from '../components/Brand';
 
-export function Dashboard({ onSignOut }: { onSignOut: () => void }) {
+export function Dashboard({ onSignOut, businessId }: { onSignOut: () => void; businessId?: string }) {
   const [data, setData] = useState<MerchantOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
 
   const load = useCallback(() => {
-    loadOverview()
+    loadOverview(businessId)
       .then((d) => {
         setData(d);
         setError(null);
       })
       .catch((e) => (e?.status === 401 ? onSignOut() : setError(e instanceof Error ? e.message : 'Could not load your dashboard')));
-  }, [onSignOut]);
+  }, [onSignOut, businessId]);
   useEffect(load, [load]);
 
   if (error) {
