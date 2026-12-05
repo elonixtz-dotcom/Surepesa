@@ -298,15 +298,20 @@ export async function createFundedGoal(userId: string, circleId: string, input: 
 }
 
 /** A member accepts the goal's current rules; required before contributing or withdrawing. */
-export async function acceptGoalPolicy(userId: string, goalId: string): Promise<void> {
+export async function acceptGoalPolicy(userId: string, goalId: string, reviewedVersion?: number): Promise<void> {
   const goal = await loadFundedGoal(goalId);
-  await activeMember(goal.circleId, userId);
-  await prisma.circleGoalPolicyAcceptance.upsert({
-    where: { goalId_userId_policyVersion: { goalId, userId, policyVersion: goal.policyVersion } },
-    update: {},
-    create: { goalId, userId, policyVersion: goal.policyVersion },
-  });
-  await event(prisma, goal.circleId, 'GOAL_POLICY_ACCEPTED', userId, { goalId, policyVersion: goal.policyVersion });
+  await prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const current = await tx.circleGoal.findUniqueOrThrow({ where: { id: goalId } });
+    if (reviewedVersion !== undefined && reviewedVersion !== current.policyVersion) {
+      throw new AppError('GOAL_POLICY_CHANGED', 'Review the latest goal rules before accepting', 409);
+    }
+    if (current.status === 'CANCELLED') throw new AppError('GOAL_CLOSED', 'This goal is closed', 409);
+    if (await tx.circleGoalPolicyAcceptance.findUnique({ where: { goalId_userId_policyVersion: { goalId, userId, policyVersion: current.policyVersion } } })) return;
+    await tx.circleGoalPolicyAcceptance.create({ data: { goalId, userId, policyVersion: current.policyVersion } });
+    await event(tx, goal.circleId, 'GOAL_POLICY_ACCEPTED', userId, { goalId, policyVersion: current.policyVersion });
+  }, TX_OPTIONS);
 }
 
 // ─────────────────────── contributions ───────────────────────
@@ -673,6 +678,8 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
       const verified = await inspectSettlementRecovery(tx, linked.agreementId, goal.id);
       if (verified.outstandingMinor === '0') {
         await tx.circleSettlementAgreement.update({ where: { id: linked.agreementId }, data: { status: 'COMPLETED', completedAt: new Date() } });
+        // Preserve achieved status; a settled unfinished goal no longer accepts deposits.
+        await tx.circleGoal.updateMany({ where: { id: goal.id, status: 'ACTIVE' }, data: { status: 'CANCELLED' } });
         await event(tx, goal.circleId, 'SETTLEMENT_COMPLETED', userId, { goalId: goal.id, agreementId: linked.agreementId });
       }
     }
