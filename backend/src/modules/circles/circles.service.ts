@@ -292,6 +292,15 @@ export async function acceptInvitation(userId: string, token: string): Promise<C
       create: { circleId: inv.circleId, userId, role: 'MEMBER', status: 'ACTIVE' },
       update: { status: 'ACTIVE', leftAt: null, role: 'MEMBER' },
     });
+    if (existing) {
+      // Preserve historical consent rows: bump the current version on unfinished
+      // funded goals so every member reviews the current plan again.
+      const goals = await tx.circleGoal.findMany({ where: { circleId: inv.circleId, funding: 'FUNDED', status: 'ACTIVE' }, select: { id: true } });
+      for (const goal of goals) {
+        await tx.circleGoal.update({ where: { id: goal.id }, data: { policyVersion: { increment: 1 } } });
+        await recordEvent(tx, inv.circleId, 'GOAL_POLICY_REVIEW_REQUIRED', { type: 'USER', id: userId }, { goalId: goal.id, reason: 'MEMBER_REJOINED' });
+      }
+    }
     await recordEvent(tx, inv.circleId, 'MEMBER_JOINED', { type: 'USER', id: userId });
     return member;
   }, TX_OPTIONS);
@@ -337,6 +346,26 @@ export async function setMemberRole(
   return updated;
 }
 
+// Do not silently remove a designated approver or alter an existing goal's
+// accepted roster. Empty unfinished joint goals can be closed before departure;
+// funded or unresolved goals require explicit settlement first.
+async function protectApproverDeparture(tx: Prisma.TransactionClient, circleId: string, userId: string) {
+  const goals = await tx.circleGoal.findMany({
+    where: { circleId, funding: 'FUNDED', releasePolicy: 'JOINT_APPROVAL',
+      status: { in: ['ACTIVE', 'ACHIEVED'] }, approvers: { some: { userId } } },
+    include: { wallet: true },
+  });
+  for (const goal of goals) {
+    if (!goal.wallet || goal.wallet.balance !== 0n) {
+      throw new AppError('APPROVER_SETTLEMENT_REQUIRED', 'Settle this designated-approval goal before changing its approver membership', 409);
+    }
+    if (goal.status === 'ACTIVE') {
+      await tx.circleGoal.update({ where: { id: goal.id }, data: { status: 'CANCELLED' } });
+      await recordEvent(tx, circleId, 'GOAL_CLOSED_APPROVER_DEPARTURE', { type: 'USER', id: userId }, { goalId: goal.id });
+    }
+  }
+}
+
 export async function leaveCircle(userId: string, circleId: string): Promise<void> {
   const member = await requireMember(circleId, userId);
   if (member.role === 'OWNER') {
@@ -348,6 +377,7 @@ export async function leaveCircle(userId: string, circleId: string): Promise<voi
     const pending = await tx.circleExitRequest.findFirst({ where: { circleId, userId, status: 'PENDING_SETTLEMENT' } });
     if (pending) throw new AppError('EXIT_SETTLEMENT_PENDING', 'Complete your pending exit using Exit & settlement', 409);
     await assertNoUnsettledGoalFunds(tx, circleId);
+    await protectApproverDeparture(tx, circleId, userId);
     await tx.circleMember.update({
       where: { id: current.id },
       data: { status: 'LEFT', leftAt: new Date() },
@@ -374,6 +404,7 @@ export async function removeMember(actorUserId: string, circleId: string, target
     if (currentTarget.role === 'OWNER' || (currentTarget.role === 'ADMIN' && currentActor.role !== 'OWNER')) throw new AppError('CIRCLE_FORBIDDEN', 'Cannot remove this member', 403);
     const pending = await tx.circleExitRequest.findFirst({ where: { circleId, userId: targetUserId, status: 'PENDING_SETTLEMENT' } });
     if (pending) throw new AppError('EXIT_SETTLEMENT_PENDING', 'The member has a pending voluntary exit. Resolve it before removal.', 409);
+    await protectApproverDeparture(tx, circleId, targetUserId);
     await tx.circleMember.update({ where: { id: currentTarget.id }, data: { status: 'REMOVED', leftAt: new Date() } });
     await recordEvent(tx, circleId, 'MEMBER_REMOVED', { type: 'USER', id: actorUserId }, { targetUserId });
   }, TX_OPTIONS);
@@ -520,6 +551,7 @@ export async function resolveCircleExit(userId: string, circleId: string, reques
     const member = await exitMember(tx, circleId, userId);
     if (action === 'COMPLETE') {
       await assertMemberSettlement(tx, circleId, member);
+      await protectApproverDeparture(tx, circleId, userId);
       await tx.circleMember.update({ where: { id: member.id }, data: { status: 'LEFT', leftAt: new Date() } });
     }
     const result = await tx.circleExitRequest.update({
