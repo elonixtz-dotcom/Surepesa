@@ -10,6 +10,7 @@ import '../services/circles_api.dart';
 import '../services/escrow_api.dart';
 import '../services/kyc_api.dart';
 import '../services/notifications_api.dart';
+import '../services/push_notifications_service.dart';
 import '../services/payments_api.dart';
 import '../services/pushbill_api.dart';
 import 'models.dart';
@@ -27,6 +28,7 @@ class AppState extends ChangeNotifier {
     escrow = EscrowApi(api);
     borderless = BorderlessApi(api);
     notifications = NotificationsApi(api);
+    pushNotifications = PushNotificationsService(notifications);
     kyc = KycApi(api);
   }
 
@@ -39,6 +41,8 @@ class AppState extends ChangeNotifier {
   late final EscrowApi escrow;
   late final BorderlessApi borderless;
   late final NotificationsApi notifications;
+  late final PushNotificationsService pushNotifications;
+  bool _pushStartPending = false;
   late final KycApi kyc;
 
   AppStage stage = AppStage.starting;
@@ -159,6 +163,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    await pushNotifications.stop();
     await auth.signOut();
     _locked = false;
     biometricUnlock = false;
@@ -169,12 +174,17 @@ class AppState extends ChangeNotifier {
 
   void _applyMe(Me value) {
     me = value;
-    _setStage(switch (value) {
+    final nextStage = switch (value) {
       Me(needsOnboarding: true) => AppStage.onboarding,
       Me(hasPin: false) => AppStage.setPin,
       _ when _locked => AppStage.locked,
       _ => AppStage.ready,
-    });
+    };
+    _setStage(nextStage);
+    if (nextStage == AppStage.ready && !_pushStartPending) {
+      _pushStartPending = true;
+      pushNotifications.start().whenComplete(() => _pushStartPending = false);
+    }
   }
 
   void _setStage(AppStage value) {
