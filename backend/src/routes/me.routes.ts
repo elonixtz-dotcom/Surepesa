@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { encryptPushDeviceToken } from '../services/push-device-crypto';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { AppError } from '../lib/errors';
@@ -102,11 +103,7 @@ const pushDeviceSchema = z.object({
 meRouter.post('/devices/push', async (req, res) => {
   const input = pushDeviceSchema.parse(req.body);
   const tokenHash = createHash('sha256').update(input.token).digest('hex');
-  const key = createHash('sha256').update('surepesa-fcm-token-v1:').update(process.env.ADMIN_JWT_SECRET ?? '').digest();
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  const encrypted = Buffer.concat([cipher.update(input.token, 'utf8'), cipher.final()]);
-  const encryptedToken = [iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), encrypted.toString('base64url')].join('.');
+  const encryptedToken = encryptPushDeviceToken(input.token);
   const device = await prisma.$transaction(async tx => {
     const previous = await tx.pushDevice.findUnique({ where: { tokenHash }, select: { id: true, userId: true } });
     if (previous && previous.userId !== req.user!.id) {
