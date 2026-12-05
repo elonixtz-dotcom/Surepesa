@@ -30,6 +30,12 @@ function App() {
   const route = useCallback(async () => {
     try {
       if (!(await hasSession())) {
+        if (path === '/workspace') {
+          window.history.replaceState({}, '', '/login');
+          setPath('/login');
+          setState({ kind: 'out' });
+          return;
+        }
         setState(path === '/login' || path === '/register' ? { kind: 'out' } : { kind: 'public' });
         return;
       }
