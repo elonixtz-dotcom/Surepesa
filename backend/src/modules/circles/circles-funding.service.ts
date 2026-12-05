@@ -80,6 +80,12 @@ async function assertGoalNotDisputed(tx: Prisma.TransactionClient, goalId: strin
   if (open) throw new AppError('GOAL_DISPUTED', 'This goal has an open dispute. New contributions and releases are paused until resolution.', 409);
 }
 
+async function assertNoActiveSettlement(tx: Prisma.TransactionClient, goalId: string) {
+  if (await tx.circleSettlementAgreement.count({ where: { goalId, status: { in: ['PROPOSED', 'AGREED'] } } })) {
+    throw new AppError('SETTLEMENT_ACTIVE', 'This goal is reserved for a collective settlement', 409);
+  }
+}
+
 async function activeMember(circleId: string, userId: string, db: Db = prisma): Promise<CircleMember> {
   const m = await db.circleMember.findUnique({ where: { circleId_userId: { circleId, userId } } });
   if (!m || m.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
@@ -284,6 +290,7 @@ export async function contributeToGoal(
       return existing;
     }
     await assertGoalNotDisputed(tx, goal.id);
+    await assertNoActiveSettlement(tx, goal.id);
     const pendingExit = await tx.circleExitRequest.findFirst({
       where: { circleId: goal.circleId, userId, status: 'PENDING_SETTLEMENT' },
     });
@@ -357,6 +364,7 @@ export async function requestWithdrawal(userId: string, goalId: string, input: R
     await lockActiveCircle(tx, goal.circleId);
     await activeMember(goal.circleId, userId, tx);
     await assertGoalNotDisputed(tx, goal.id);
+    await assertNoActiveSettlement(tx, goal.id);
     const currentGoal = await tx.circleGoal.findUniqueOrThrow({ where: { id: goal.id } });
     if (currentGoal.policyVersion !== goal.policyVersion || currentGoal.releasePolicy !== policy) {
       throw new AppError('GOAL_POLICY_CHANGED', 'Review the current goal rules', 409);
@@ -501,6 +509,7 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
   return prisma.$transaction(async (tx) => {
     await lockActiveCircle(tx, goal.circleId);
     await assertGoalNotDisputed(tx, goal.id);
+    await assertNoActiveSettlement(tx, goal.id);
     // Competing execution/cancellation requests serialize on this conditional row update.
     const claim = await tx.circleWithdrawal.updateMany({
       where: { id: w.id, requesterId: userId, status: 'APPROVED' }, data: { status: 'EXECUTED' },
@@ -704,6 +713,103 @@ export async function decideDisputeResolution(userId: string, goalId: string, di
       }
     }
     return tx.circleDisputeResolution.findUniqueOrThrow({ where: { id: resolutionId }, include: { consents: true } });
+  }, TX_OPTIONS);
+}
+
+/** Full-balance settlement for collective personal-wallet release policies only.
+ * No debit occurs during proposal or consent. Ordinary financial movements remain
+ * blocked until a linked withdrawal execution path is implemented.
+ */
+export async function proposeCollectiveSettlement(userId: string, goalId: string, reason: string, allocations: { userId: string; amount: bigint }[]) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  if (goal.releasePolicy !== 'JOINT_APPROVAL' && goal.releasePolicy !== 'MAJORITY_APPROVAL') {
+    throw new AppError('SETTLEMENT_POLICY_UNSUPPORTED', 'Use individual allocation or direct merchant payment under the existing goal rules', 409);
+  }
+  const details = reason.trim();
+  if (!details || details.length > 1000 || !allocations.length || allocations.length > 500 ||
+      allocations.some(a => a.amount < 0n || a.amount > 999999999999999999n || a.amount % 100n !== 0n) ||
+      new Set(allocations.map(a => a.userId)).size !== allocations.length) {
+    throw new AppError('INVALID_SETTLEMENT', 'Provide one valid whole-shilling allocation per active member and a reason', 400);
+  }
+  return prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    await assertGoalNotDisputed(tx, goalId);
+    await assertNoActiveSettlement(tx, goalId);
+    const current = await tx.circleGoal.findUniqueOrThrow({ where: { id: goalId } });
+    if (current.policyVersion !== goal.policyVersion || current.releasePolicy !== goal.releasePolicy || current.walletId !== goal.wallet.id) {
+      throw new AppError('GOAL_POLICY_CHANGED', 'Review the current goal rules', 409);
+    }
+    const members = await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, select: { userId: true } });
+    const ids = new Set(allocations.map(a => a.userId));
+    if (members.length < 2 || members.length !== ids.size || members.some(m => !ids.has(m.userId))) {
+      throw new AppError('INVALID_SETTLEMENT_ROSTER', 'Include every active member, even members receiving zero', 409);
+    }
+    const accepted = await tx.circleGoalPolicyAcceptance.findMany({ where: { goalId, policyVersion: current.policyVersion }, select: { userId: true } });
+    const acceptedIds = new Set(accepted.map(m => m.userId));
+    if (members.some(m => !acceptedIds.has(m.userId))) throw new AppError('GOAL_POLICY_NOT_ACCEPTED', 'All active members must accept the current goal rules first', 409);
+    const pending = await tx.circleWithdrawal.count({ where: { goalId, status: { in: ['PENDING_APPROVAL', 'APPROVED'] } } });
+    if (pending) throw new AppError('WITHDRAWALS_PENDING', 'Resolve existing withdrawal requests before proposing settlement', 409);
+    const unresolved = await tx.transaction.count({ where: {
+      OR: [{ sourceWalletId: goal.wallet.id }, { destinationWalletId: goal.wallet.id }],
+      status: { notIn: ['SUCCESS', 'FAILED'] },
+    } });
+    if (unresolved) throw new AppError('SETTLEMENT_REVIEW_REQUIRED', 'Reconcile unresolved wallet transactions first', 409);
+    const wallet = await tx.wallet.findUniqueOrThrow({ where: { id: goal.wallet.id } });
+    if (wallet.balance <= 0n || allocations.reduce((sum, a) => sum + a.amount, 0n) !== wallet.balance) {
+      throw new AppError('SETTLEMENT_BALANCE_MISMATCH', 'Allocations must equal the entire confirmed goal balance', 409);
+    }
+    const agreement = await tx.circleSettlementAgreement.create({
+      data: { goalId, proposedById: userId, balance: wallet.balance, currencyCode: wallet.currencyCode,
+        policyVersion: current.policyVersion, releasePolicy: goal.releasePolicy, reason: details,
+        allocations: { create: allocations.map(a => ({ userId: a.userId, amount: a.amount })) } },
+      include: { allocations: true },
+    });
+    await event(tx, goal.circleId, 'SETTLEMENT_PROPOSED', userId, { goalId, agreementId: agreement.id });
+    await tx.notification.createMany({ data: members.map(m => ({
+      userId: m.userId, channel: 'IN_APP' as const, title: 'Collective settlement proposal',
+      body: 'Review every allocation before consenting. No payment is authorized by consent.',
+      data: { circleId: goal.circleId, goalId, agreementId: agreement.id },
+    })) });
+    return agreement;
+  }, TX_OPTIONS);
+}
+
+export async function decideCollectiveSettlement(userId: string, goalId: string, agreementId: string, decision: 'ACCEPT' | 'REJECT') {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  return prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const agreement = await tx.circleSettlementAgreement.findFirst({ where: { id: agreementId, goalId }, include: { allocations: true } });
+    if (!agreement || !agreement.allocations.some(a => a.userId === userId)) throw new AppError('SETTLEMENT_NOT_FOUND', 'Settlement not found', 404);
+    if (agreement.status === 'AGREED' && decision === 'ACCEPT') return agreement;
+    if (agreement.status === 'CANCELLED' && decision === 'REJECT') return agreement;
+    if (agreement.status !== 'PROPOSED') throw new AppError('SETTLEMENT_NOT_PENDING', 'This agreement is no longer pending', 409);
+    const now = new Date();
+    if (decision === 'REJECT') {
+      await tx.circleSettlementAgreement.update({ where: { id: agreementId }, data: { status: 'CANCELLED', cancelledAt: now } });
+      await event(tx, goal.circleId, 'SETTLEMENT_REJECTED', userId, { goalId, agreementId });
+    } else {
+      await assertGoalNotDisputed(tx, goalId);
+      const current = await tx.circleGoal.findUniqueOrThrow({ where: { id: goalId } });
+      const wallet = await tx.wallet.findUniqueOrThrow({ where: { id: goal.wallet.id } });
+      const members = await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, select: { userId: true } });
+      const ids = new Set(agreement.allocations.map(a => a.userId));
+      if (members.length !== ids.size || members.some(m => !ids.has(m.userId)) ||
+          current.policyVersion !== agreement.policyVersion || current.releasePolicy !== agreement.releasePolicy ||
+          current.walletId !== wallet.id || wallet.balance !== agreement.balance || wallet.currencyCode !== agreement.currencyCode) {
+        throw new AppError('SETTLEMENT_TERMS_CHANGED', 'Reject this proposal and create a new agreement with current terms', 409);
+      }
+      const recorded = await tx.circleSettlementAllocation.updateMany({ where: { agreementId, userId, acceptedAt: null }, data: { acceptedAt: now } });
+      if (recorded.count) await event(tx, goal.circleId, 'SETTLEMENT_CONSENTED', userId, { goalId, agreementId });
+      if (!(await tx.circleSettlementAllocation.count({ where: { agreementId, acceptedAt: null } }))) {
+        await tx.circleSettlementAgreement.update({ where: { id: agreementId }, data: { status: 'AGREED', agreedAt: now } });
+        await event(tx, goal.circleId, 'SETTLEMENT_AGREED', userId, { goalId, agreementId });
+      }
+    }
+    return tx.circleSettlementAgreement.findUniqueOrThrow({ where: { id: agreementId }, include: { allocations: true } });
   }, TX_OPTIONS);
 }
 
