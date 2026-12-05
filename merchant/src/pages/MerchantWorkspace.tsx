@@ -4,12 +4,12 @@ import { QRCodeSVG } from 'qrcode.react';
 import { Brand } from '../components/Brand';
 import { Dashboard } from './Dashboard';
 import {
-  createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice,
-  createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv,
+  createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice, createPosCharge,
+  createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv, loadPaymentIntent,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, loadSession, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
-  MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember,
+  MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember, MerchantPosCharge,
 } from '../lib/api';
 
 type Page = 'home' | 'payments' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
@@ -252,6 +252,7 @@ function StaffHome({ businessId, access, onOpenDeveloperTools }: {
       {canManageIntegrations && integrations && <section className="workspace-card"><small>Active webhooks</small><strong>{integrations.activeWebhooks} / {integrations.totalWebhooks}</strong></section>}
       {access.outletId && <section className="workspace-card"><small>Outlet access</small><strong className="staff-role">Assigned outlet</strong></section>}
     </div>
+    {canAcceptPayments && <CashierPosDesk businessId={businessId} access={access} />}
     {canAcceptPayments && <section className="workspace-card">
       <h3>Recent payment requests</h3>
       {busy ? <p className="muted">Loading payment requests…</p> : items.length
@@ -271,6 +272,96 @@ function PageHeading({ title, description, action }: { title: string; descriptio
 }
 function ErrorNote({ value }: { value: string }) { return value ? <div className="workspace-error">{value}</div> : null; }
 function Empty({ title, detail }: { title: string; detail: string }) { return <div className="workspace-empty"><span>◇</span><b>{title}</b><p>{detail}</p></div>; }
+
+function CashierPosDesk({ businessId, access }: { businessId: string; access: MerchantBusinessAccess }) {
+  const [outlets, setOutlets] = useState<MerchantOutlet[]>([]);
+  const [devices, setDevices] = useState<MerchantPosDevice[]>([]);
+  const [deviceId, setDeviceId] = useState('');
+  const [amount, setAmount] = useState('');
+  const [description, setDescription] = useState('');
+  const [charge, setCharge] = useState<MerchantPosCharge | null>(null);
+  const [status, setStatus] = useState<MerchantIntent | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState('');
+
+  const refreshDevices = useCallback(() => {
+    setBusy(true);
+    setError('');
+    loadOutlets(businessId)
+      .then(values => {
+        const allowed = values.flatMap(outlet => (outlet.devices ?? [])
+          .filter(device => device.status === 'ACTIVE')
+          .filter(device => !access.outletId || outlet.id === access.outletId)
+          .map(device => ({ ...device, outletName: outlet.name })));
+        setOutlets(values);
+        setDevices(allowed);
+        setDeviceId(current => allowed.some(device => device.id === current) ? current : allowed[0]?.id ?? '');
+      })
+      .catch(e => setError(e instanceof Error ? e.message : 'Could not load your assigned POS devices'))
+      .finally(() => setBusy(false));
+  }, [businessId, access.outletId]);
+
+  useEffect(() => { refreshDevices(); }, [refreshDevices]);
+
+  async function createCharge(e: FormEvent) {
+    e.preventDefault();
+    if (!deviceId || !/^\\d+$/.test(amount) || Number(amount) < 100) {
+      setError('Select an active POS device and enter an amount of at least TZS 100.');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    setCharge(null);
+    setStatus(null);
+    try {
+      const result = await createPosCharge(businessId, { deviceId, amount, description: description.trim() || undefined });
+      setCharge(result);
+      setStatus(result);
+      setAmount('');
+      setDescription('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not create the POS charge');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function checkStatus() {
+    if (!charge) return;
+    setChecking(true);
+    setError('');
+    try {
+      const current = await loadPaymentIntent(businessId, charge.id);
+      setStatus(current);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not check payment status');
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return <section className="workspace-card cashier-pos">
+    <div className="card-title-row"><div><span className="eyebrow">CHECKOUT</span><h3>POS payment desk</h3></div><button className="btn sm" onClick={refreshDevices} disabled={busy}>Refresh devices</button></div>
+    <p>Create a payment request for the customer to scan. The cashier can only use active devices assigned to this business or outlet.</p>
+    {error && <ErrorNote value={error}/>}
+    {busy ? <p className="muted">Loading assigned POS devices…</p> : devices.length ? <form className="cashier-pos-form" onSubmit={createCharge}>
+      <label>POS device<select className="text-input" required value={deviceId} onChange={e=>setDeviceId(e.target.value)}>{devices.map(device=><option key={device.id} value={device.id}>{device.label} · {device.serial}</option>)}</select></label>
+      <label>Amount (TZS)<input className="text-input" required min="100" step="1" inputMode="numeric" type="number" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+      <label>Description (optional)<input className="text-input" maxLength={140} value={description} onChange={e=>setDescription(e.target.value)} placeholder="Sale description"/></label>
+      <button className="btn primary" disabled={submitting || !deviceId || !amount}>{submitting ? 'Creating request…' : 'Create POS payment'}</button>
+    </form> : <Empty title="No active POS device assigned" detail="Ask the business owner to register and activate a terminal or smartphone POS device for your outlet."/>}
+    {charge && <div className="cashier-charge-result">
+      <div className="qr-frame"><QRCodeSVG value={charge.qrPayload} size={196} level="M" title={`POS payment ${charge.reference}`}/></div>
+      <div><span className="eyebrow">PAYMENT REQUEST</span><h3>{money(charge.amount)}</h3><p className="mono">{charge.reference}</p><span className={statusClass(status?.status ?? charge.status)}>{status?.status ?? charge.status}</span></div>
+      <p className="muted">Ask the customer to scan this TANQR. Do not treat a pending request as paid.</p>
+      <button className="btn" onClick={checkStatus} disabled={checking}>{checking ? 'Checking…' : 'Check payment status'}</button>
+      {status?.status === 'SUCCEEDED' && <span className="pill good">Payment confirmed by the server</span>}
+      {status && ['FAILED','EXPIRED','CANCELLED'].includes(status.status) && <span className="pill bad">This request was not paid. Create a new request if needed.</span>}
+    </div>}
+  </section>;
+}
 
 function PaymentsPage({ businessId }: { businessId: string }) {
   const [items,setItems]=useState<MerchantIntent[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false);
