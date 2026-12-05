@@ -22,6 +22,7 @@ import {
   cancelAgreedSettlement,
   requestSettlementWithdrawal,
   getSettlementRecovery,
+  requestSettlementEscalation,
 } from './circles-funding.service';
 
 /**
@@ -184,6 +185,7 @@ const presentSettlement = (a: Awaited<ReturnType<typeof listCollectiveSettlement
   balanceMinor: a.balance.toString(), currencyCode: a.currencyCode,
   policyVersion: a.policyVersion, releasePolicy: a.releasePolicy, reason: a.reason,
   createdAt: a.createdAt, agreedAt: a.agreedAt, completedAt: a.completedAt, cancelledAt: a.cancelledAt,
+  escalations: 'escalations' in a ? a.escalations : [],
   allocations: a.allocations.map(row => ({
     userId: row.userId, amountMinor: row.amount.toString(), acceptedAt: row.acceptedAt,
     withdrawalId: row.withdrawalId,
@@ -211,6 +213,12 @@ circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/decide', asyn
 circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/cancel', async (req, res) => {
   res.json(presentSettlement(await cancelAgreedSettlement(req.user!.id, z.string().uuid().parse(req.params.goalId),
     z.string().uuid().parse(req.params.agreementId))));
+});
+circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/escalations', async (req, res) => {
+  const input = z.object({ reason: z.string().trim().min(1).max(1000) }).parse(req.body);
+  const entry = await requestSettlementEscalation(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId), input.reason);
+  res.json({ id: entry.id, createdAt: entry.createdAt });
 });
 circlesFundingRouter.get('/goals/:goalId/settlements/:agreementId/recovery', async (req, res) => {
   res.json(await getSettlementRecovery(req.user!.id, z.string().uuid().parse(req.params.goalId),
