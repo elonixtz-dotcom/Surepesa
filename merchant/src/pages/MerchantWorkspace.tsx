@@ -5,11 +5,11 @@ import { Brand } from '../components/Brand';
 import { Dashboard } from './Dashboard';
 import {
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice,
-  createPaymentIntent, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr,
+  createPaymentIntent, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
-  MerchantWebhook, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember,
+  MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember,
 } from '../lib/api';
 
 type Page = 'home' | 'payments' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
@@ -37,6 +37,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
   const [businessId, setBusinessId] = useState('');
   const [businessName, setBusinessName] = useState('Your business');
   const [merchantCode, setMerchantCode] = useState('');
+  const [access, setAccess] = useState<MerchantBusinessAccess | null>(null);
   const [owner, setOwner] = useState('Merchant');
   const [error, setError] = useState('');
   const [mobileNav, setMobileNav] = useState(false);
@@ -45,10 +46,21 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
   useEffect(() => {
     import('../lib/api').then(({ loadOverview }) => loadOverview()).then(d => {
       setBusinessId(d.business.id); setBusinessName(d.business.tradingName); setMerchantCode(d.business.merchantCode); setOwner(d.owner.name || 'Merchant');
+      return loadMerchantBusinessAccess(d.business.id).then(setAccess);
     }).catch(e => setError(e instanceof Error ? e.message : 'Could not load business workspace'));
   }, []);
 
-  const visibleNav = nav.filter(n => mode === 'enterprise' || !n.enterprise);
+  const canManage = access?.permissions.manageBusiness ?? false;
+  const canFinance = access?.permissions.viewFinance ?? false;
+  const canIntegrate = access?.permissions.manageIntegrations ?? false;
+  const visibleNav = nav.filter(n => {
+    if (mode === 'standard' && n.enterprise) return false;
+    if (n.id === 'team' || n.id === 'outlets' || n.id === 'pos') return canManage;
+    if (n.id === 'reports') return canFinance;
+    if (n.id === 'developers') return canIntegrate;
+    if (n.id === 'payments' || n.id === 'qr' || n.id === 'links') return access?.permissions.acceptPayments ?? true;
+    return true;
+  });
   const groups = [...new Set(visibleNav.map(n => n.group))];
 
   return <div className="merchant-workspace">
@@ -70,7 +82,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
           </button>)}
         </div>)}
       </nav>
-      {mode === 'standard' && <div className="upgrade-card">
+      {mode === 'standard' && access?.role === 'OWNER' && <div className="upgrade-card">
         <span className="upgrade-mark">✦</span><b>Growing business?</b>
         <p>Unlock outlets, team controls, POS management and advanced insights.</p>
         <button onClick={() => setShowUpgrade(true)}>Explore Enterprise <span>→</span></button>
@@ -167,7 +179,7 @@ function TeamPage({ businessId }: { businessId: string }) {
 function ReportsPage({ businessId }: { businessId: string }) {
   const [report,setReport]=useState<Awaited<ReturnType<typeof loadMerchantSettlements>>|null>(null),[error,setError]=useState('');
   useEffect(()=>{loadMerchantSettlements(businessId).then(setReport).catch(e=>setError(e.message));},[businessId]);
-  return <><PageHeading title="Reports" description="Daily collection and settlement summaries, based on confirmed ledger transactions."/><ErrorNote value={error}/>{report&&<><div className="report-summary"><div className="workspace-card"><small>Business wallet balance</small><strong>{money(report.walletBalance)}</strong></div><div className="workspace-card"><small>Settlement mode</small><strong>{report.settlementMode}</strong></div></div><section className="workspace-card"><h3>Daily settlements · last 30 days</h3>{report.days.length?<div className="table-scroll"><table><thead><tr><th>Date</th><th>Gross</th><th>Refunds</th><th>Net</th><th>Transactions</th></tr></thead><tbody>{report.days.map(d=><tr key={d.day}><td>{d.day}</td><td>{money(d.gross)}</td><td>{money(d.refunds)}</td><td>{money(d.net)}</td><td>{d.transactions}</td></tr>)}</tbody></table></div>:<Empty title="No settlement activity" detail="Confirmed merchant transactions will appear here."/>}</section></>}</>;
+  return <><PageHeading title="Reports" description="Daily collection and settlement summaries, based on confirmed ledger transactions." action={<button className="btn" onClick={()=>downloadMerchantTransactionsCsv(businessId).catch(e=>setError(e instanceof Error?e.message:'Could not export CSV'))}>Export transactions CSV</button>}/><ErrorNote value={error}/>{report&&<><div className="report-summary"><div className="workspace-card"><small>Business wallet balance</small><strong>{money(report.walletBalance)}</strong></div><div className="workspace-card"><small>Settlement mode</small><strong>{report.settlementMode}</strong></div></div><section className="workspace-card"><h3>Daily settlements · last 30 days</h3>{report.days.length?<div className="table-scroll"><table><thead><tr><th>Date</th><th>Gross</th><th>Refunds</th><th>Net</th><th>Transactions</th></tr></thead><tbody>{report.days.map(d=><tr key={d.day}><td>{d.day}</td><td>{money(d.gross)}</td><td>{money(d.refunds)}</td><td>{money(d.net)}</td><td>{d.transactions}</td></tr>)}</tbody></table></div>:<Empty title="No settlement activity" detail="Confirmed merchant transactions will appear here."/>}</section></>}</>;
 }
 
 function DevelopersPage({ businessId }: { businessId: string }) {
