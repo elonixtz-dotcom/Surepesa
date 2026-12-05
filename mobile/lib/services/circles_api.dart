@@ -1,8 +1,7 @@
 import '../state/circle_models.dart';
 import 'api_client.dart';
 
-/// Circles ★ endpoints (/v1/circles). Circles track goals and contributions; they
-/// never hold or move members' money.
+/// Circles endpoints: tracking-only goals and simulated ledger-backed funded goals.
 class CirclesApi {
   CirclesApi(this._api);
 
@@ -157,6 +156,27 @@ class CirclesApi {
   Future<Map<String, dynamic>> decideDisputeResolution(String goalId, String disputeId, String resolutionId, {required bool accept}) =>
       _api.post('${_disputesPath(goalId)}/${Uri.encodeComponent(disputeId)}/resolutions/${Uri.encodeComponent(resolutionId)}/decide',
         {'decision': accept ? 'ACCEPT' : 'REJECT'});
+
+  String _settlementsPath(String goalId) =>
+      '/v1/circles/goals/${Uri.encodeComponent(goalId)}/settlements';
+
+  Future<List<Map<String, dynamic>>> goalSettlements(String goalId) async {
+    final data = await _api.get(_settlementsPath(goalId));
+    return (data['items'] as List<dynamic>).cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> proposeSettlement(String goalId, String reason, List<Map<String, String>> allocations) =>
+      _api.post(_settlementsPath(goalId), {'reason': reason, 'allocations': allocations});
+
+  Future<Map<String, dynamic>> decideSettlement(String goalId, String agreementId, {required bool accept}) =>
+      _api.post('${_settlementsPath(goalId)}/${Uri.encodeComponent(agreementId)}/decide',
+        {'decision': accept ? 'ACCEPT' : 'REJECT'});
+
+  Future<Map<String, dynamic>> cancelSettlement(String goalId, String agreementId) =>
+      _api.post('${_settlementsPath(goalId)}/${Uri.encodeComponent(agreementId)}/cancel', const {});
+
+  Future<Map<String, dynamic>> requestSettlementWithdrawal(String goalId, String agreementId) =>
+      _api.post('${_settlementsPath(goalId)}/${Uri.encodeComponent(agreementId)}/withdrawal', const {});
 
   Future<Map<String, dynamic>> exitSettlement(String id) =>
       _api.get('/v1/circles/${Uri.encodeComponent(id)}/exit-settlement');
