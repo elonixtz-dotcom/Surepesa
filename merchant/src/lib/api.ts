@@ -299,9 +299,9 @@ export async function createPosCharge(businessId: string, input: { deviceId: str
   return api<MerchantPosCharge>(businessPath(businessId, 'pos/charges'), { method: 'POST', body: input });
 }
 
-export async function loadPaymentIntent(businessId: string, intentId: string): Promise<MerchantIntent> {
+export async function loadPaymentIntent(businessId: string, intentId: string): Promise<MerchantPaymentReceipt> {
   if (DEMO) throw new ApiError('Payment status checks require the connected sandbox API.', 400, 'DEMO_ONLY');
-  return api<MerchantIntent>(businessPath(businessId, `payment-intents/${encodeURIComponent(intentId)}`));
+  return api<MerchantPaymentReceipt>(businessPath(businessId, `payment-intents/${encodeURIComponent(intentId)}`));
 }
 
 export interface MerchantPaymentReceipt extends MerchantIntent {
