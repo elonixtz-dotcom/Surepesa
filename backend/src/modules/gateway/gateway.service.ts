@@ -393,8 +393,8 @@ export async function loadBusinessActivity(input: BusinessActivityInput) {
       expired: counts.get('EXPIRED') ?? 0,
       cancelled: counts.get('CANCELLED') ?? 0,
     },
-    items: rows.map((intent) => ({
-      ...presentIntent(intent),
+    items: await Promise.all(rows.map(async (intent) => ({
+      ...(await presentIntent(intent)),
       outletName: intent.outlet?.name ?? null,
       deviceLabel: intent.posDevice?.label ?? null,
       deviceSerial: intent.posDevice?.serial ?? null,
@@ -406,7 +406,7 @@ export async function loadBusinessActivity(input: BusinessActivityInput) {
         createdAt: intent.transaction.createdAt,
         completedAt: intent.transaction.completedAt,
       } : null,
-    })),
+    }))),
   };
 }
 
