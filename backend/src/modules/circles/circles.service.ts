@@ -655,12 +655,14 @@ export interface CircleProgress {
   circleId: string;
   currencyCode: string;
   targetAmount: bigint | null;
+  fundedBalance: bigint | null;
   confirmedTotal: bigint;
   unverifiedTotal: bigint;
   goals: {
     goalId: string;
     title: string;
     targetAmount: bigint;
+    walletBalance: bigint | null;
     confirmed: bigint;
     unverified: bigint;
     status: string;
@@ -689,7 +691,10 @@ export async function getProgress(userId: string, circleId: string): Promise<Cir
     select: { memberId: true, goalId: true, amount: true, verification: true, recordedAt: true },
   });
   const members = await prisma.circleMember.findMany({ where: { circleId, status: 'ACTIVE' } });
-  const goals = await prisma.circleGoal.findMany({ where: { circleId } });
+  const goals = await prisma.circleGoal.findMany({ where: { circleId }, include: { wallet: { select: { balance: true, currencyCode: true } } } });
+  const funded = goals.filter(g => g.funding === 'FUNDED');
+  const validWallet = (g: typeof goals[number]) => g.wallet && g.wallet.currencyCode === circle.currencyCode && g.wallet.balance >= 0n;
+  const fundedBalance = funded.every(validWallet) ? funded.reduce((sum, g) => sum + g.wallet!.balance, 0n) : null;
 
   const sum = (rows: typeof contributions, verification: string) =>
     rows.filter((r) => r.verification === verification).reduce((acc, r) => acc + r.amount, 0n);
@@ -698,6 +703,7 @@ export async function getProgress(userId: string, circleId: string): Promise<Cir
     circleId,
     currencyCode: circle.currencyCode,
     targetAmount: circle.targetAmount,
+    fundedBalance,
     confirmedTotal: sum(contributions, 'PROVIDER_CONFIRMED'),
     unverifiedTotal: sum(contributions, 'UNVERIFIED'),
     goals: goals.map((g) => {
@@ -706,6 +712,7 @@ export async function getProgress(userId: string, circleId: string): Promise<Cir
         goalId: g.id,
         title: g.title,
         targetAmount: g.targetAmount,
+        walletBalance: g.funding === 'FUNDED' && validWallet(g) ? g.wallet!.balance : null,
         confirmed: sum(rows, 'PROVIDER_CONFIRMED'),
         unverified: sum(rows, 'UNVERIFIED'),
         status: g.status,
