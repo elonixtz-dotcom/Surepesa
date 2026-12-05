@@ -63,6 +63,20 @@ class PushNotificationsService {
     }
   }
 
+  /// Refresh registration after the app returns from background or connectivity resumes.
+  Future<void> refreshRegistration() async {
+    if (kIsWeb || !_started || _stopping) return;
+    final generation = _generation;
+    try {
+      final settings = await FirebaseMessaging.instance.getNotificationSettings();
+      if (generation != _generation || settings.authorizationStatus == AuthorizationStatus.denied) return;
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token != null) await _register(token, generation);
+    } catch (_) {
+      // The next resume or FCM token refresh will retry.
+    }
+  }
+
   Future<void> _register(String token, int generation) async {
     _registrationQueue = _registrationQueue.then((_) async {
       if (_stopping || generation != _generation) return;
