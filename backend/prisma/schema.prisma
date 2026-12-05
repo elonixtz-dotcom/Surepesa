@@ -1305,6 +1305,7 @@ model CircleSettlementAgreement {
   cancelledAt   DateTime? @map("cancelled_at")
   goal          CircleGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
   allocations   CircleSettlementAllocation[]
+  escalations   CircleSettlementEscalation[]
 
   @@index([goalId, status])
   @@map("circle_settlement_agreements")
@@ -2217,4 +2218,17 @@ model UssdSession {
 
   @@index([phoneNumber, createdAt])
   @@map("ussd_sessions")
+}
+
+model CircleSettlementEscalation {
+  id           String   @id @default(uuid()) @db.Uuid
+  agreementId  String   @map("agreement_id") @db.Uuid
+  requestedById String  @map("requested_by_id") @db.Uuid
+  reason       String
+  createdAt    DateTime @default(now()) @map("created_at")
+  agreement    CircleSettlementAgreement @relation(fields: [agreementId], references: [id], onDelete: Restrict)
+
+  @@unique([agreementId, requestedById])
+  @@index([createdAt])
+  @@map("circle_settlement_escalations")
 }
