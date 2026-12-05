@@ -438,7 +438,11 @@ export async function requestCall(
 ): Promise<{ session: PushBillSession; providerCallId: string }> {
   let session = await participantSession(userId, sessionId);
   if (session.mode === 'STANDARD') throw new AppError('PUSHBILL_CALL_NOT_ALLOWED', 'Standard PushBill does not require a call', 409);
-  const actor: PushBillActor = session.payerId === userId ? 'PAYER' : 'REQUESTER';
+  if (session.destinationKind === 'CONTROL_NUMBER') {
+    const inquiry = await verifiedPushBillInquiry(session);
+    if (!inquiry) throw new AppError('BILL_NOT_PAYABLE', 'Bill details unavailable', 409);
+    await assertBillStillValid(inquiry);
+  }
 
   const [requester, payer] = await Promise.all([
     prisma.user.findUniqueOrThrow({ where: { id: session.requesterId } }),
@@ -448,30 +452,36 @@ export async function requestCall(
     throw new AppError('CALL_NOT_POSSIBLE', 'Both parties need a verified phone number for the call', 422);
   }
 
-  // accept() may already have moved the session to CALL_REQUESTED; only transition if needed.
-  if (session.state !== 'CALL_REQUESTED') {
-    session = await transition(session.id, session.state, 'CALL_REQUESTED', actor, userId, 'Call requested');
-  }
-
   const carrier: VoiceCarrier = getVoiceCarrier(carrierName);
+  // Persist a single dispatch claim BEFORE calling the external carrier.
+  const claim = await prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', sessionId);
+    const current = await tx.pushBillSession.findUniqueOrThrow({ where: { id: sessionId } });
+    assertParticipant(current, userId);
+    if (current.mode !== 'LIVE' || current.expiresAt <= new Date()) throw new AppError('PUSHBILL_EXPIRED', 'Live request expired', 409);
+    const previous = await tx.voiceCallAttempt.findFirst({ where: { sessionId }, orderBy: { requestedAt: 'desc' } });
+    if (previous) {
+      if (previous.providerCallId) return { attempt: previous, session: current, dispatch: false };
+      throw new AppError('CALL_DISPATCH_PENDING', 'Call dispatch already recorded; refresh status rather than starting another call', 409);
+    }
+    // Payer must explicitly accept before either participant starts a bridge.
+    if (current.state !== 'CALL_REQUESTED') throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'The payer must accept the Live request before a call starts', 409);
+    const attempt = await tx.voiceCallAttempt.create({ data: { sessionId, provider: carrier.name, status: 'REQUESTED' } });
+    return { attempt, session: current, dispatch: true };
+  }, TX_OPTIONS);
+  if (!claim.dispatch) return { session: claim.session, providerCallId: claim.attempt.providerCallId! };
   try {
     const bridge = await carrier.startBridge({
       sessionReference: session.reference,
       requesterPhone: requester.phoneNumber,
       payerPhone: payer.phoneNumber,
     });
-    await prisma.voiceCallAttempt.create({
-      data: {
-        sessionId: session.id,
-        provider: carrier.name,
-        providerCallId: bridge.providerCallId,
-        status: 'REQUESTED',
-      },
-    });
-    session = await transition(session.id, 'CALL_REQUESTED', 'CALLING', 'VOICE_PROVIDER', null, 'Carrier is ringing both parties');
+    await prisma.voiceCallAttempt.update({ where: { id: claim.attempt.id }, data: { providerCallId: bridge.providerCallId } });
+    session = await transition(session.id, 'CALL_REQUESTED', 'CALLING', 'VOICE_PROVIDER', null, 'Carrier accepted bridge request');
     return { session, providerCallId: bridge.providerCallId };
   } catch (err) {
-    await transition(session.id, 'CALL_REQUESTED', 'CALL_FAILED', 'SYSTEM', null, 'Carrier refused the call').catch(() => null);
+    // A timeout is ambiguous. Keep the dispatch claim; never initiate another call.
+    // Expiry or verified carrier events determine the outcome.
     throw err;
   }
 }
