@@ -230,6 +230,63 @@ casesRouter.post('/circle-settlement-escalations/:id/case', requirePermission('c
   res.json(presentCase(result));
 });
 
+/** Read-only PushBill financial investigation queue. */
+casesRouter.get('/pushbill-reconciliation', requirePermission('cases:view'), async (req, res) => {
+  const { skip, take, page, pageSize } = pageParams(req.query);
+  const where: Prisma.PushBillSessionWhereInput = { state: { in: ['PAYMENT_UNKNOWN', 'REVIEW_REQUIRED'] } };
+  const [total, entries] = await Promise.all([
+    prisma.pushBillSession.count({ where }),
+    prisma.pushBillSession.findMany({ where, skip, take, orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, reference: true, state: true, mode: true, amount: true, currencyCode: true,
+        destinationLabel: true, updatedAt: true, createdAt: true,
+        paymentTransaction: { select: { id: true, reference: true, status: true } },
+      } }),
+  ]);
+  const logs = await prisma.auditLog.findMany({
+    where: { entityType: 'PushBillSession', action: 'PUSHBILL_RECONCILIATION_CASE_OPENED',
+      entityId: { in: entries.map(e => e.id) } }, select: { entityId: true, after: true },
+  });
+  const links = new Map(logs.map(l => [l.entityId, l.after]));
+  res.json({ page, pageSize, total, items: entries.map(e => ({
+    ...e, amount: e.amount.toString(), supportCase: links.get(e.id) ?? null,
+  })) });
+});
+
+casesRouter.post('/pushbill-reconciliation/:id/case', requirePermission('cases:manage'), async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const result = await prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', id);
+    const session = await tx.pushBillSession.findUnique({ where: { id } });
+    if (!session || !session.payerId) throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill not found', 404);
+    const linked = await tx.auditLog.findFirst({ where: {
+      entityType: 'PushBillSession', entityId: id, action: 'PUSHBILL_RECONCILIATION_CASE_OPENED',
+    }, orderBy: { id: 'desc' } });
+    if (linked) {
+      const data = linked.after as { caseId?: string } | null;
+      if (!data?.caseId) throw new AppError('PUSHBILL_REVIEW_REQUIRED', 'Existing case link requires review', 409);
+      return tx.supportCase.findUniqueOrThrow({ where: { id: data.caseId }, include: caseInclude });
+    }
+    if (!['PAYMENT_UNKNOWN', 'REVIEW_REQUIRED'].includes(session.state)) {
+      throw new AppError('PUSHBILL_STATE_CHANGED', 'Request is no longer awaiting investigation', 409);
+    }
+    const c = await tx.supportCase.create({ data: {
+      reference: newCaseReference(), userId: session.payerId,
+      category: 'PAYMENT_ISSUE', subject: 'PushBill reconciliation ' + session.reference,
+      createdById: req.admin!.id, assignedToId: req.admin!.id,
+      notes: { create: { authorId: req.admin!.id, body:
+        'Investigate PushBill ' + session.reference + ' (' + id + '). State: ' + session.state +
+        '. Amount in minor units: ' + session.amount.toString() + ' ' + session.currencyCode +
+        '. Verify transaction, ledger and applicable provider evidence. Do not retry or adjust funds from this case.' } },
+    }, include: caseInclude });
+    await audit({ actorId: req.admin!.id, action: 'CASE_OPENED', entityType: 'SupportCase', entityId: c.id,
+      after: { reference: c.reference } }, tx);
+    await audit({ actorId: req.admin!.id, action: 'PUSHBILL_RECONCILIATION_CASE_OPENED', entityType: 'PushBillSession',
+      entityId: id, after: { caseId: c.id, reference: c.reference } }, tx);
+    return c;
+  }, TX_OPTIONS);
+  res.json(presentCase(result));
+});
+
 /** Staff directory for case assignment. */
 casesRouter.get('/staff', requirePermission('cases:view'), async (_req, res) => {
   const staff = await prisma.adminUser.findMany({
