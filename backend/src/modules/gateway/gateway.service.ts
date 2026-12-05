@@ -423,6 +423,10 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
       id: true, reference: true, type: true, status: true, amount: true, fee: true, currencyCode: true,
       description: true, providerName: true, providerReference: true, sourceWalletId: true, destinationWalletId: true,
       railStatus: true, escalatedAt: true, failureCode: true, createdAt: true, completedAt: true,
+      refundedBy: { where: { status: 'SUCCESS' }, select: { id: true, reference: true, amount: true, createdAt: true } },
+      refunds: { select: { id: true, reference: true } },
+      reversedBy: { select: { id: true, reference: true } },
+      reverses: { select: { id: true, reference: true } },
     },
   });
   const units = await minorUnitsOf('TZS');
@@ -453,7 +457,10 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
       net: fromMinorUnits(gross - refunds, units),
       walletBalance: fromMinorUnits(wallet.balance, units),
     },
-    items: rows.map((row) => ({
+    items: rows.map((row) => {
+      const refundedAmount = row.refundedBy.reduce((sum, refund) => sum + refund.amount, 0n);
+      const remainingRefundable = row.type === 'MERCHANT_PAYMENT' && row.status === 'SUCCESS' ? row.amount - refundedAmount : 0n;
+      return {
       id: row.id,
       reference: row.reference,
       type: row.type,
@@ -469,9 +476,17 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
       failureCode: row.failureCode,
       createdAt: row.createdAt,
       completedAt: row.completedAt,
+      refundedAmount: fromMinorUnits(refundedAmount, units),
+      remainingRefundable: fromMinorUnits(remainingRefundable, units),
+      refundable: remainingRefundable > 0n,
+      refunds: row.refundedBy.map((refund) => ({ id: refund.id, reference: refund.reference, amount: fromMinorUnits(refund.amount, units), createdAt: refund.createdAt })),
+      refundOf: row.refunds,
+      reversedBy: row.reversedBy,
+      reverses: row.reverses,
       requiresReview: row.status !== 'SUCCESS' || Boolean(row.escalatedAt) || row.railStatus === 'AMBIGUOUS',
       matchStatus: 'NOT_MATCHED' as const,
-    })),
+      };
+    }),
   };
 }
 export async function presentIntent(intent: PaymentIntent) {
