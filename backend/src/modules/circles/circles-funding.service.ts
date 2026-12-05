@@ -75,6 +75,11 @@ async function lockActiveCircle(tx: Prisma.TransactionClient, circleId: string) 
   const circle = await tx.circle.findUniqueOrThrow({ where: { id: circleId } });
   if (circle.status !== 'ACTIVE') throw new AppError('CIRCLE_ARCHIVED', 'This Circle is archived and read-only', 409);
 }
+async function assertGoalNotDisputed(tx: Prisma.TransactionClient, goalId: string) {
+  const open = await tx.circleGoalDispute.count({ where: { goalId, status: 'OPEN' } });
+  if (open) throw new AppError('GOAL_DISPUTED', 'This goal has an open dispute. New contributions and releases are paused until resolution.', 409);
+}
+
 async function activeMember(circleId: string, userId: string, db: Db = prisma): Promise<CircleMember> {
   const m = await db.circleMember.findUnique({ where: { circleId_userId: { circleId, userId } } });
   if (!m || m.status !== 'ACTIVE') throw new AppError('CIRCLE_NOT_FOUND', 'Circle not found', 404);
@@ -278,6 +283,7 @@ export async function contributeToGoal(
       }
       return existing;
     }
+    await assertGoalNotDisputed(tx, goal.id);
     const pendingExit = await tx.circleExitRequest.findFirst({
       where: { circleId: goal.circleId, userId, status: 'PENDING_SETTLEMENT' },
     });
@@ -350,6 +356,7 @@ export async function requestWithdrawal(userId: string, goalId: string, input: R
   return prisma.$transaction(async (tx) => {
     await lockActiveCircle(tx, goal.circleId);
     await activeMember(goal.circleId, userId, tx);
+    await assertGoalNotDisputed(tx, goal.id);
     const currentGoal = await tx.circleGoal.findUniqueOrThrow({ where: { id: goal.id } });
     if (currentGoal.policyVersion !== goal.policyVersion || currentGoal.releasePolicy !== policy) {
       throw new AppError('GOAL_POLICY_CHANGED', 'Review the current goal rules', 409);
@@ -493,6 +500,7 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
 
   return prisma.$transaction(async (tx) => {
     await lockActiveCircle(tx, goal.circleId);
+    await assertGoalNotDisputed(tx, goal.id);
     // Competing execution/cancellation requests serialize on this conditional row update.
     const claim = await tx.circleWithdrawal.updateMany({
       where: { id: w.id, requesterId: userId, status: 'APPROVED' }, data: { status: 'EXECUTED' },
