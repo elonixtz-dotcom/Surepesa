@@ -137,6 +137,27 @@ class CirclesApi {
     return data['verification'] as String? ?? 'UNVERIFIED';
   }
 
+  String _disputesPath(String goalId) =>
+      '/v1/circles/goals/${Uri.encodeComponent(goalId)}/disputes';
+
+  Future<List<Map<String, dynamic>>> goalDisputes(String goalId) async {
+    final data = await _api.get(_disputesPath(goalId));
+    return (data['items'] as List<dynamic>).cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> raiseDispute(String goalId, String reason) =>
+      _api.post(_disputesPath(goalId), {'reason': reason});
+
+  Future<Map<String, dynamic>> withdrawDispute(String goalId, String disputeId) =>
+      _api.post('${_disputesPath(goalId)}/${Uri.encodeComponent(disputeId)}/withdraw', const {});
+
+  Future<Map<String, dynamic>> proposeDisputeResolution(String goalId, String disputeId, String terms) =>
+      _api.post('${_disputesPath(goalId)}/${Uri.encodeComponent(disputeId)}/resolutions', {'terms': terms});
+
+  Future<Map<String, dynamic>> decideDisputeResolution(String goalId, String disputeId, String resolutionId, {required bool accept}) =>
+      _api.post('${_disputesPath(goalId)}/${Uri.encodeComponent(disputeId)}/resolutions/${Uri.encodeComponent(resolutionId)}/decide',
+        {'decision': accept ? 'ACCEPT' : 'REJECT'});
+
   Future<Map<String, dynamic>> exitSettlement(String id) =>
       _api.get('/v1/circles/${Uri.encodeComponent(id)}/exit-settlement');
 
