@@ -77,6 +77,9 @@ async function assertNoUnsettledGoalFunds(tx: Prisma.TransactionClient, circleId
     select: { id: true, walletId: true },
   });
   const ids = goals.map(g => g.id);
+  if (await tx.circleGoalDispute.count({ where: { goalId: { in: ids }, status: 'OPEN' } })) {
+    throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Resolve open financial disputes before changing membership or archiving', 409);
+  }
   const walletIds = goals.flatMap(g => g.walletId ? [g.walletId] : []);
   const [funded, pending, unresolved] = await Promise.all([
     tx.wallet.count({ where: { id: { in: walletIds }, balance: { not: 0n } } }),
@@ -402,6 +405,9 @@ export async function requestCircleExit(userId: string, circleId: string, reason
 async function assertMemberSettlement(tx: Prisma.TransactionClient, circleId: string, member: CircleMember) {
   const goals = await tx.circleGoal.findMany({ where: { circleId, funding: 'FUNDED' }, include: { wallet: true } });
   const ids = goals.map(g => g.id);
+  if (await tx.circleGoalDispute.count({ where: { goalId: { in: ids }, status: 'OPEN' } })) {
+    throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Resolve open financial disputes before changing membership or archiving', 409);
+  }
   const walletIds = goals.flatMap(g => g.walletId ? [g.walletId] : []);
   const unsettled = await tx.transaction.count({ where: {
     type: { in: ['CIRCLE_CONTRIBUTION', 'CIRCLE_RELEASE'] },
