@@ -162,9 +162,12 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
     final verifiedRows = _rows(recovery?['allocations']);
     final paid = verifiedRows.where((r) => r['state'] == 'PAID').length;
     final canResume = recovery?['canResume'] == true;
+    final reviewRequired = recovery?['reviewRequired'] == true;
+    final verified = recovery != null && !reviewRequired && recovery['paidMinor'] != null && recovery['outstandingMinor'] != null;
     String paymentState(Map<String, dynamic> r) {
       final verified = verifiedRows.where((v) => v['userId'] == r['userId']).firstOrNull;
       if (verified != null) return verified['state'].toString().replaceAll('_', ' ').toLowerCase();
+      if (status == 'AGREED' && !verified) return 'Payment verification pending';
       return r['withdrawal']?['status']?.toString() ?? 'Not requested';
     }
     final w = own?['withdrawal'] as Map<String, dynamic>?;
@@ -187,7 +190,11 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
         const InfoNotice(text: 'Agreed allocations are reserved. Existing withdrawal approvals and PIN authorization still apply.'),
         if (recovery == null)
           const InfoNotice(text: 'Recovery verification unavailable. Refresh or contact support for reconciliation. No new allocation request is permitted here.')
-        else ...[
+        else if (reviewRequired) ...[
+          const InfoNotice(text: 'Financial reconciliation required. Remaining funds stay reserved; no new payout can be requested.'),
+          Text(recovery['reviewReason']?.toString() ?? 'Settlement records require review.'),
+          SelectableText('Settlement reference: ${a['id']}'),
+        ] else if (verified) ...[
           Text('Verified payouts: ${_money(recovery['paidMinor'])}'),
           Text('Outstanding reserved funds: ${_money(recovery['outstandingMinor'])}'),
           if (!canResume) const InfoNotice(text: 'Settlement remains on hold. Resolve the dispute before resuming.'),
@@ -196,7 +203,7 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
           FilledButton(onPressed: _ready && !_disputed && canResume ? () => _request(a, own) : null, child: const Text('Request my allocation')),
         if (w != null && const {'PENDING_APPROVAL', 'APPROVED'}.contains(w['status']))
           OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Review goal withdrawals')),
-        if (recovery != null && paid == 0) TextButton(onPressed: _ready ? () => _cancel(a) : null, child: const Text('Stop settlement before payment')),
+        if (verified && paid == 0) TextButton(onPressed: _ready ? () => _cancel(a) : null, child: const Text('Stop settlement before payment')),
         if (paid > 0) InfoNotice(text: '$paid allocation payment(s) recorded. Remaining funds stay reserved. Review pending allocations or register a dispute if reconciliation is needed.'),
       ],
       if (status == 'COMPLETED') const InfoNotice(text: 'Settlement completed. All required payments confirmed.'),
