@@ -455,7 +455,6 @@ async function assertMemberSettlement(tx: Prisma.TransactionClient, circleId: st
   }
   const walletIds = goals.flatMap(g => g.walletId ? [g.walletId] : []);
   const unsettled = await tx.transaction.count({ where: {
-    type: { in: ['CIRCLE_CONTRIBUTION', 'CIRCLE_RELEASE'] },
     OR: [{ sourceWalletId: { in: walletIds } }, { destinationWalletId: { in: walletIds } }],
     status: { notIn: ['SUCCESS', 'FAILED'] },
   } });
@@ -464,27 +463,53 @@ async function assertMemberSettlement(tx: Prisma.TransactionClient, circleId: st
   if (pending) throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Resolve outstanding withdrawal requests before leaving', 409);
   for (const goal of goals) {
     if (!goal.wallet) throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Goal wallet requires reconciliation', 409);
+    const ledger = await tx.ledgerEntry.aggregate({ where: { walletId: goal.wallet.id }, _sum: { amount: true } });
+    if ((ledger._sum.amount ?? 0n) !== goal.wallet.balance || goal.wallet.balance < 0n) {
+      throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Goal wallet ledger requires reconciliation', 409);
+    }
     if (goal.releasePolicy !== 'INDIVIDUAL_ALLOCATION') {
       if (goal.wallet.balance !== 0n) throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'Collectively controlled goals still hold funds', 409);
       continue;
     }
     // Verify the entire individual-allocation goal, not just the exiting member:
     // confirmed deposits less confirmed personal releases must equal the wallet.
-    const deposits = await tx.contributionRecord.groupBy({
-      by: ['memberId'], where: { goalId: goal.id, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true },
+    const deposits = await tx.contributionRecord.findMany({
+      where: { goalId: goal.id, verification: 'PROVIDER_CONFIRMED' },
+      include: { transaction: { include: { sourceWallet: true, ledgerEntries: true, reversedBy: true } } },
     });
     const members = await tx.circleMember.findMany({ where: { circleId }, select: { id: true, userId: true } });
     const memberByUser = new Map(members.map(m => [m.userId, m.id]));
-    const net = new Map(deposits.map(d => [d.memberId, d._sum.amount ?? 0n]));
+    const net = new Map<string, bigint>();
+    const memberById = new Map(members.map(m => [m.id, m.userId]));
+    for (const d of deposits) {
+      const t = d.transaction;
+      const owner = memberById.get(d.memberId);
+      if (!owner || d.amount <= 0n || !t || t.status !== 'SUCCESS' || t.reversedBy ||
+          t.type !== 'CIRCLE_CONTRIBUTION' || t.initiatorUserId !== owner || t.sourceWallet?.userId !== owner ||
+          t.destinationWalletId !== goal.wallet.id || t.amount !== d.amount ||
+          t.currencyCode !== goal.wallet.currencyCode || t.sourceWallet.currencyCode !== goal.wallet.currencyCode ||
+          t.fee !== 0n || t.ledgerEntries.length !== 2 ||
+          !t.ledgerEntries.some(e => e.walletId === goal.wallet!.id && e.currencyCode === t.currencyCode && e.amount === d.amount) ||
+          !t.ledgerEntries.some(e => e.walletId === t.sourceWalletId && e.currencyCode === t.currencyCode && e.amount === -d.amount)) {
+        throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'An earlier contribution requires ledger reconciliation', 409);
+      }
+      net.set(d.memberId, (net.get(d.memberId) ?? 0n) + d.amount);
+    }
     const releases = await tx.circleWithdrawal.findMany({
-      where: { goalId: goal.id, status: 'EXECUTED' }, include: { transaction: true },
+      where: { goalId: goal.id, status: 'EXECUTED' }, include: { transaction: { include: { destinationWallet: true, ledgerEntries: true, reversedBy: true } } },
     });
     for (const w of releases) {
       const t = w.transaction;
       const id = memberByUser.get(w.requesterId);
       if (!id || w.destination !== 'MEMBER_WALLET' || !t || t.status !== 'SUCCESS' ||
           t.type !== 'CIRCLE_RELEASE' || t.sourceWalletId !== goal.wallet.id ||
-          t.amount !== w.amount || t.initiatorUserId !== w.requesterId) {
+          t.amount !== w.amount || t.initiatorUserId !== w.requesterId || t.reversedBy ||
+          w.amount <= 0n || w.currencyCode !== goal.wallet.currencyCode ||
+          t.currencyCode !== goal.wallet.currencyCode || t.fee !== 0n ||
+          t.destinationWallet?.userId !== w.requesterId || t.destinationWallet.currencyCode !== t.currencyCode ||
+          t.ledgerEntries.length !== 2 ||
+          !t.ledgerEntries.some(e => e.walletId === goal.wallet!.id && e.currencyCode === t.currencyCode && e.amount === -w.amount) ||
+          !t.ledgerEntries.some(e => e.walletId === t.destinationWalletId && e.currencyCode === t.currencyCode && e.amount === w.amount)) {
         throw new AppError('CIRCLE_SETTLEMENT_REQUIRED', 'An earlier goal release requires reconciliation', 409);
       }
       net.set(id, (net.get(id) ?? 0n) - w.amount);
