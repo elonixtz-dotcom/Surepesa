@@ -568,11 +568,16 @@ export async function authorisePushBill(
   idempotencyKey: string,
 ): Promise<PushBillSession> {
   const session = await participantSession(payerId, sessionId, 'PAYER');
+  // A client retry (even from a different device) must never dispatch a second payment.
+  if (['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'REVIEW_REQUIRED', 'PAID', 'PAYMENT_FAILED'].includes(session.state)) return session;
   if (session.state !== 'AWAITING_PAYER_AUTH') {
     throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'Review the request before authorising payment', 409);
   }
   if (session.destinationKind !== 'CONTROL_NUMBER') assertTermsUnchanged(session.termsHash!, termsOf(session));
   await verifyPin(payerId, pin);
+  // The public request key is accepted for API compatibility; financial identity is the session.
+  void idempotencyKey;
+  const paymentKey = 'pushbill:' + session.id;
 
   // A bill must still be the bill the payer reviewed; otherwise end the request (no payment).
   if (session.destinationKind === 'CONTROL_NUMBER') {
@@ -581,14 +586,21 @@ export async function authorisePushBill(
       if (!inquiry) throw new AppError('BILL_NOT_PAYABLE', 'Bill details unavailable', 409);
       await assertBillStillValid(inquiry);
     } catch (err) {
-      if ((err instanceof AppError || err instanceof PaymentRejectedError) && session.state === 'AWAITING_PAYER_AUTH') {
+      if (err instanceof PaymentRejectedError || (err instanceof AppError && ['PUSHBILL_TERMS_CHANGED', 'BILL_INQUIRY_NOT_FOUND', 'BILL_NOT_PAYABLE'].includes(err.code))) {
         await transition(session.id, session.state, 'MISMATCH', 'SYSTEM', null, err.message).catch(() => null);
       }
       throw err;
     }
   }
 
-  await transition(session.id, session.state, 'PAYMENT_PROCESSING', 'PAYER', payerId, 'Payer authorised');
+  try {
+    await transition(session.id, session.state, 'PAYMENT_PROCESSING', 'PAYER', payerId, 'Payer authorised');
+  } catch (err) {
+    if (!(err instanceof AppError) || err.code !== 'PUSHBILL_STATE_CHANGED') throw err;
+    const current = await participantSession(payerId, sessionId, 'PAYER');
+    if (['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'REVIEW_REQUIRED', 'PAID', 'PAYMENT_FAILED'].includes(current.state)) return current;
+    throw err;
+  }
 
   try {
     const txn = session.billInquiryId
@@ -598,7 +610,7 @@ export async function authorisePushBill(
             inquiryId: session.billInquiryId,
             amount: session.amount,
             pin,
-            idempotencyKey: `pushbill:${session.id}:${idempotencyKey}`,
+            idempotencyKey: paymentKey,
             pushBillSessionId: session.id,
             preAuthorised: true,
             alreadyValidated: true,
@@ -608,26 +620,30 @@ export async function authorisePushBill(
           payerUserId: payerId,
           businessId: session.businessId!,
           amount: session.amount,
-          idempotencyKey: `pushbill:${session.id}:${idempotencyKey}`,
+          idempotencyKey: paymentKey,
           qrCodeId: session.qrCodeId ?? undefined,
           description: `PushBill ${session.reference}${session.note ? ` — ${session.note}` : ''}`,
         });
-    if (txn.status !== 'SUCCESS') {
-      throw new PaymentRejectedError(txn.failureCode ?? 'PAYMENT_FAILED', txn.failureReason ?? 'The payment did not go through');
-    }
-    await transition(session.id, 'PAYMENT_PROCESSING', 'PAID', 'SYSTEM', null, `Payment verified: ${txn.reference}`);
-    return prisma.pushBillSession.update({
-      where: { id: session.id },
-      data: { paymentTransactionId: txn.id },
-    });
+    // Persist the transaction link and state in a single commit. A pending or
+    // unfamiliar status is not evidence of failure.
+    return await prisma.$transaction(async tx => {
+      await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', session.id);
+      const current = await tx.pushBillSession.findUniqueOrThrow({ where: { id: session.id } });
+      if (current.state !== 'PAYMENT_PROCESSING') return current;
+      const next: PushBillState = txn.status === 'SUCCESS' ? 'PAID' : 'PAYMENT_UNKNOWN';
+      assertTransition(current.state, next, 'SYSTEM');
+      await tx.pushBillEvent.create({ data: {
+        sessionId: session.id, fromState: current.state, toState: next, actorType: 'SYSTEM',
+        note: next === 'PAID' ? 'Payment verified: ' + txn.reference : 'Transaction outcome requires reconciliation',
+        data: { transactionId: txn.id, transactionStatus: txn.status },
+      } });
+      return tx.pushBillSession.update({ where: { id: session.id }, data: { state: next, paymentTransactionId: txn.id } });
+    }, TX_OPTIONS);
   } catch (err) {
-    if (err instanceof PaymentRejectedError) {
-      await transition(session.id, 'PAYMENT_PROCESSING', 'PAYMENT_FAILED', 'SYSTEM', null, err.message).catch(() => null);
-    } else {
-      // Uncertain outcome: reconcile before any retry; never pay twice.
-      await transition(session.id, 'PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'SYSTEM', null, 'Payment outcome uncertain').catch(() => null);
-    }
-    throw err;
+    // After dispatch begins, even a thrown rejection can follow a committed
+    // financial operation. Reconcile the ledger before asserting failure.
+    await transition(session.id, 'PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'SYSTEM', null, 'Payment outcome requires reconciliation').catch(() => null);
+    return participantSession(payerId, sessionId, 'PAYER');
   }
 }
 
