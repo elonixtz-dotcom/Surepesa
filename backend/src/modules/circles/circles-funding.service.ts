@@ -617,7 +617,7 @@ export async function raiseGoalDispute(userId: string, goalId: string, reason: s
 export async function listGoalDisputes(userId: string, goalId: string) {
   const goal = await loadFundedGoal(goalId);
   await activeMember(goal.circleId, userId);
-  return prisma.circleGoalDispute.findMany({ where: { goalId }, orderBy: { createdAt: 'desc' } });
+  return prisma.circleGoalDispute.findMany({ where: { goalId }, orderBy: { createdAt: 'desc' }, include: { resolutions: { orderBy: { createdAt: 'desc' }, include: { consents: true } } } });
 }
 
 export async function withdrawGoalDispute(userId: string, goalId: string, disputeId: string) {
@@ -630,11 +630,80 @@ export async function withdrawGoalDispute(userId: string, goalId: string, disput
     if (!dispute) throw new AppError('DISPUTE_NOT_FOUND', 'Dispute not found', 404);
     if (dispute.status === 'WITHDRAWN') return dispute;
     if (dispute.status !== 'OPEN') throw new AppError('DISPUTE_NOT_OPEN', 'This dispute is no longer open', 409);
+    await tx.circleDisputeResolution.updateMany({ where: { disputeId, cancelledAt: null, acceptedAt: null }, data: { cancelledAt: new Date() } });
     const result = await tx.circleGoalDispute.update({
       where: { id: dispute.id }, data: { status: 'WITHDRAWN', resolvedAt: new Date() },
     });
     await event(tx, goal.circleId, 'GOAL_DISPUTE_WITHDRAWN', userId, { goalId, disputeId });
     return result;
+  }, TX_OPTIONS);
+}
+
+/** Unanimous consent of every active Circle member is required. Written terms are
+ * immutable and do not authorize any money movement or change withdrawal policy.
+ * All resolution changes serialize on the same Circle lock as financial operations.
+ */
+export async function proposeDisputeResolution(userId: string, goalId: string, disputeId: string, terms: string) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  const text = terms.trim();
+  if (!text || text.length > 2000) throw new AppError('INVALID_RESOLUTION_TERMS', 'Enter resolution terms (1 to 2000 characters)', 400);
+  return prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const dispute = await tx.circleGoalDispute.findFirst({ where: { id: disputeId, goalId, status: 'OPEN' } });
+    if (!dispute) throw new AppError('DISPUTE_NOT_OPEN', 'No open dispute found', 409);
+    const pending = await tx.circleDisputeResolution.findFirst({ where: { disputeId, acceptedAt: null, cancelledAt: null }, include: { consents: true } });
+    if (pending) {
+      if (pending.proposedBy === userId && pending.terms === text) return pending;
+      throw new AppError('RESOLUTION_PENDING', 'Cancel or decide the existing proposal before creating another', 409);
+    }
+    const members = await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, select: { userId: true } });
+    if (!members.some(m => m.userId === dispute.raisedById)) throw new AppError('DISPUTE_REVIEW_REQUIRED', 'Dispute member is unavailable; reconciliation required', 409);
+    const proposal = await tx.circleDisputeResolution.create({
+      data: { disputeId, proposedBy: userId, terms: text, consents: { create: members.map(m => ({ userId: m.userId })) } },
+      include: { consents: true },
+    });
+    await event(tx, goal.circleId, 'DISPUTE_RESOLUTION_PROPOSED', userId, { goalId, disputeId, resolutionId: proposal.id });
+    await tx.notification.createMany({ data: members.map(m => ({
+      userId: m.userId, channel: 'IN_APP' as const, title: 'Review dispute resolution',
+      body: 'A written resolution is available. Every required member must explicitly consent. No money is moved by consent.',
+      data: { circleId: goal.circleId, goalId, disputeId, resolutionId: proposal.id },
+    })) });
+    return proposal;
+  }, TX_OPTIONS);
+}
+
+export async function decideDisputeResolution(userId: string, goalId: string, disputeId: string, resolutionId: string, decision: 'ACCEPT' | 'REJECT') {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  return prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const dispute = await tx.circleGoalDispute.findFirst({ where: { id: disputeId, goalId } });
+    const proposal = await tx.circleDisputeResolution.findFirst({ where: { id: resolutionId, disputeId }, include: { consents: true } });
+    if (!dispute || !proposal || !proposal.consents.some(v => v.userId === userId)) throw new AppError('RESOLUTION_NOT_FOUND', 'Resolution not found', 404);
+    if (proposal.acceptedAt && decision === 'ACCEPT') return proposal;
+    if (proposal.cancelledAt && decision === 'REJECT') return proposal;
+    if (dispute.status !== 'OPEN' || proposal.acceptedAt || proposal.cancelledAt) throw new AppError('RESOLUTION_NOT_PENDING', 'This proposal is no longer pending', 409);
+    const members = await tx.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, select: { userId: true } });
+    const electorate = new Set(proposal.consents.map(v => v.userId));
+    if (members.length !== electorate.size || members.some(m => !electorate.has(m.userId))) throw new AppError('RESOLUTION_ROSTER_CHANGED', 'Membership changed; review a new resolution proposal', 409);
+    const now = new Date();
+    if (decision === 'REJECT') {
+      await tx.circleDisputeResolution.update({ where: { id: resolutionId }, data: { cancelledAt: now } });
+      await event(tx, goal.circleId, 'DISPUTE_RESOLUTION_REJECTED', userId, { goalId, disputeId, resolutionId });
+    } else {
+      const recorded = await tx.circleDisputeConsent.updateMany({ where: { resolutionId, userId, acceptedAt: null }, data: { acceptedAt: now } });
+      if (recorded.count) await event(tx, goal.circleId, 'DISPUTE_RESOLUTION_CONSENTED', userId, { goalId, disputeId, resolutionId });
+      const remaining = await tx.circleDisputeConsent.count({ where: { resolutionId, acceptedAt: null } });
+      if (!remaining) {
+        await tx.circleDisputeResolution.update({ where: { id: resolutionId }, data: { acceptedAt: now } });
+        await tx.circleGoalDispute.update({ where: { id: disputeId }, data: { status: 'RESOLVED', resolvedAt: now } });
+        await event(tx, goal.circleId, 'GOAL_DISPUTE_RESOLVED', userId, { goalId, disputeId, resolutionId });
+      }
+    }
+    return tx.circleDisputeResolution.findUniqueOrThrow({ where: { id: resolutionId }, include: { consents: true } });
   }, TX_OPTIONS);
 }
 
