@@ -219,7 +219,6 @@ model User {
   initiatedTransactions Transaction[]                @relation("TransactionInitiator")
   notifications         Notification[]
   pushDevices           PushDevice[]
-  pushDevices           PushDevice[]
   refreshTokens         RefreshToken[]
   supportCases          SupportCase[]
   virtualCards          VirtualCard[]
