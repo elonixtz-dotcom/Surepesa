@@ -6,6 +6,7 @@ import '../../state/app_state.dart';
 import '../../widgets/common.dart';
 import '../pay/pin_sheet.dart';
 import 'goal_disputes_screen.dart';
+import 'goal_settlements_screen.dart';
 
 class FundedGoalScreen extends StatefulWidget {
   const FundedGoalScreen({super.key, required this.goalId});
@@ -59,6 +60,23 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
 
   // Fail closed if the server has not supplied the hold status.
   bool get _financialHold => _funding?['disputed'] != false;
+  bool get _settlementReserved => _funding?['settlementReserved'] != false;
+  bool get _ordinaryHold => _financialHold || _settlementReserved;
+
+  bool _releaseAllowed(Map<String, dynamic> w) {
+    if (_financialHold) return false;
+    if (!_settlementReserved) return w['settlementAgreementId'] == null;
+    final a = _funding?['activeSettlement'];
+    return a is Map && a['status'] == 'AGREED' && w['settlementAgreementId'] != null && w['settlementAgreementId'] == a['id'];
+  }
+
+  Future<void> _openSettlements() async {
+    if (_busy || _loading) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => GoalSettlementsScreen(goalId: widget.goalId),
+    ));
+    if (mounted) await _load();
+  }
 
   Future<void> _openDisputes() async {
     if (_busy || _loading) return;
@@ -120,7 +138,7 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
   }
 
   Future<void> _contribute() async {
-    if (_busy || _loading || _error != null || (_financialHold && _pendingKey == null)) return;
+    if (_busy || _loading || _error != null || (_ordinaryHold && _pendingKey == null)) return;
     setState(() => _busy = true);
     try {
       final app = AppScope.read(context);
@@ -191,7 +209,7 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
   }
 
   Future<void> _requestRelease() async {
-    if (_busy || _loading || _error != null || _financialHold) return;
+    if (_busy || _loading || _error != null || _ordinaryHold) return;
     final policy = _funding?['releasePolicy'];
     final amount = TextEditingController();
     final code = TextEditingController();
@@ -291,7 +309,7 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
   }
 
   Future<void> _authorizeRelease(Map<String, dynamic> w) async {
-    if (_busy || _loading || _error != null || _financialHold || w['status'] != 'APPROVED') return;
+    if (_busy || _loading || _error != null || !_releaseAllowed(w) || w['status'] != 'APPROVED') return;
     final app = AppScope.read(context);
     if (app.me?.id == null || app.me?.id != w['requesterId']) return;
     if (!_members.any((m) => m['userId'] == app.me?.id && m['acceptedPolicy'] == true)) return;
@@ -343,6 +361,7 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
       Text('Status: ${status.replaceAll('_', ' ').toLowerCase()}'),
       Text('Requested by: ${_memberName(w['requesterId'])}'),
       Text('Destination: ${_destination(w)}'),
+      if (w['settlementAgreementId'] != null) const Text('Collective settlement allocation'),
       Text('Purpose: ${w['reason'] ?? 'Not specified'}'),
       Text('Additional approvals: $approved / ${w['approvalsRequired']}'),
       for (final v in votes) Text("${_memberName(v['userId'])}: ${v['decision']}"),
@@ -353,10 +372,10 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
       if (own && (status == 'PENDING_APPROVAL' || status == 'APPROVED'))
         TextButton(onPressed: ready ? () => _withdrawalDecision(w, 'cancel') : null, child: const Text('Cancel request')),
       if (status == 'APPROVED') ...[
-        InfoNotice(text: _financialHold ? 'Approved, but release is paused until the goal hold is lifted.' : 'Approved. Only the requester can authorize the release using their SUREPESA transaction PIN.'),
+        InfoNotice(text: !_releaseAllowed(w) ? 'Approved, but release is paused until the relevant hold is resolved.' : 'Approved. Only the requester can authorize the release using their SUREPESA transaction PIN.'),
         if (own && accepted)
           FilledButton.icon(
-            onPressed: ready && !_financialHold && destinationKnown ? () => _authorizeRelease(w) : null,
+            onPressed: ready && _releaseAllowed(w) && destinationKnown ? () => _authorizeRelease(w) : null,
             icon: const Icon(Icons.lock_outline_rounded),
             label: const Text('Authorize release'),
           ),
@@ -404,6 +423,11 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
                 : 'Dispute status unavailable. Financial actions remain paused until verified.'),
             OutlinedButton.icon(onPressed: !_busy && !_loading ? _openDisputes : null,
               icon: const Icon(Icons.gavel_rounded), label: const Text('Goal disputes & resolution')),
+            if (_settlementReserved)
+              InfoNotice(text: f['settlementReserved'] == true ? 'Goal funds reserved for collective settlement. Only linked agreed allocations can be released.' : 'Settlement status unavailable. New financial movements remain paused.'),
+            if (const {'JOINT_APPROVAL', 'MAJORITY_APPROVAL'}.contains(f['releasePolicy']) || f['settlementReserved'] == true)
+              OutlinedButton.icon(onPressed: !_busy && !_loading ? _openSettlements : null,
+                icon: const Icon(Icons.handshake_outlined), label: const Text('Collective settlement')),
             const SizedBox(height: 12),
             Text(_planLabel, style: const TextStyle(fontWeight: FontWeight.bold)),
             if (f['dueDate'] != null)
@@ -418,12 +442,12 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
             if (!accepted && _knownPolicy)
               FilledButton(onPressed: ready ? _accept : null, child: const Text('Review and accept goal plan'))
             else if (accepted && (f['status'] == 'ACTIVE' || _pendingKey != null))
-              FilledButton(onPressed: ready && (!_financialHold || _pendingKey != null) ? _contribute : null, child: Text(_pendingKey == null ? 'Contribute' : 'Resume existing contribution attempt')),
+              FilledButton(onPressed: ready && (!_ordinaryHold || _pendingKey != null) ? _contribute : null, child: Text(_pendingKey == null ? 'Contribute' : 'Resume existing contribution attempt')),
             if (_pendingKey != null) const InfoNotice(text: 'An earlier payment attempt is unresolved. Resume the same attempt; do not start another.'),
             const SizedBox(height: 16),
             const Text('Withdrawals', style: TextStyle(fontWeight: FontWeight.bold)),
             if (accepted)
-              OutlinedButton.icon(onPressed: ready && !_financialHold && balance > BigInt.zero ? _requestRelease : null,
+              OutlinedButton.icon(onPressed: ready && !_ordinaryHold && balance > BigInt.zero ? _requestRelease : null,
                 icon: const Icon(Icons.outbox_outlined), label: const Text('Request withdrawal')),
             if (_withdrawals.isEmpty) const Text('No withdrawal requests yet'),
             for (final w in _withdrawals) ...[
