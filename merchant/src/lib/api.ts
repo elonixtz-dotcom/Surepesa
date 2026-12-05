@@ -132,14 +132,23 @@ export interface MerchantSession {
   name: string | null;
   phone: string | null;
   profileComplete: boolean;
-  businesses: { id: string; tradingName: string; merchantCode: string }[];
+  businesses: { id: string; tradingName: string; merchantCode: string; role?: string }[];
 }
 
 /** Also provisions the SurePesa user on the first call after sign-up. */
 export async function loadSession(): Promise<MerchantSession> {
-  if (DEMO) return { email: 'demo@surepesa.test', name: 'JUMA HAMISI', phone: '+255 69* *** 008', profileComplete: true, businesses: [{ id: 'demo', tradingName: 'Mama Ntilie Restaurant', merchantCode: 'SPM100001' }] };
+  if (DEMO) return { email: 'demo@surepesa.test', name: 'JUMA HAMISI', phone: '+255 69* *** 008', profileComplete: true, businesses: [{ id: 'demo', tradingName: 'Mama Ntilie Restaurant', merchantCode: 'SPM100001', role: 'OWNER' }] };
   await api('/v1/me');
-  return api<MerchantSession>('/v1/merchant/session');
+  const [session, workspaces] = await Promise.all([
+    api<MerchantSession>('/v1/merchant/session'),
+    api<{ items: { kind: string; id: string; name: string; role: string | null }[] }>('/v1/business/workspaces'),
+  ]);
+  const businessWorkspaces = workspaces.items.filter(w => w.kind === 'BUSINESS');
+  const businesses = businessWorkspaces.map(w => {
+    const owned = session.businesses.find(b => b.id === w.id);
+    return owned ? { ...owned, role: w.role ?? 'OWNER' } : { id: w.id, tradingName: w.name, merchantCode: '', role: w.role ?? 'MEMBER' };
+  });
+  return { ...session, businesses };
 }
 
 export async function saveProfile(input: { firstName: string; lastName: string; phoneNumber: string }): Promise<void> {
@@ -165,6 +174,17 @@ export async function registerBusiness(input: BusinessInput): Promise<{ id: stri
 
 
 // ───────────────── Merchant workspace APIs ─────────────────
+
+export interface MerchantBusinessAccess {
+  business: { id: string; tradingName: string; merchantCode: string };
+  role: 'OWNER' | 'FINANCE' | 'CASHIER' | 'DEVELOPER';
+  outletId: string | null;
+  permissions: { manageBusiness: boolean; viewFinance: boolean; acceptPayments: boolean; manageIntegrations: boolean };
+}
+export async function loadMerchantBusinessAccess(businessId: string): Promise<MerchantBusinessAccess> {
+  if (DEMO) return { business: { id: 'demo', tradingName: 'Mama Ntilie Restaurant', merchantCode: 'SPM100001' }, role: 'OWNER', outletId: null, permissions: { manageBusiness: true, viewFinance: true, acceptPayments: true, manageIntegrations: true } };
+  return api<MerchantBusinessAccess>(businessPath(businessId, 'me'));
+}
 
 export interface MerchantOutlet {
   id: string;
@@ -294,6 +314,23 @@ export async function createMerchantPaymentLink(businessId: string, input: { tit
 export async function deactivatePaymentLink(businessId: string, linkId: string): Promise<void> {
   if (DEMO) return;
   await api(businessPath(businessId, `payment-links/${encodeURIComponent(linkId)}/deactivate`), { method: 'POST', body: {} });
+}
+export async function downloadMerchantTransactionsCsv(businessId: string): Promise<void> {
+  if (DEMO) throw new ApiError('CSV export is available when connected to the merchant test API.', 400, 'DEMO_ONLY');
+  const token = await accessToken();
+  if (!token) throw new ApiError('Please sign in', 401, 'SIGNED_OUT');
+  const res = await fetch(businessPath(businessId, 'reports/transactions.csv'), { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new ApiError(body?.error?.message ?? 'Could not export transactions', res.status, body?.error?.code);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = 'surepesa-merchant-transactions.csv';
+  anchor.click();
+  URL.revokeObjectURL(url);
 }
 export async function loadMerchantSettlements(businessId: string): Promise<{ walletBalance: string; settlementMode: string; days: { day: string; gross: string; refunds: string; net: string; transactions: number }[] }> {
   if (DEMO) return { walletBalance: '0', settlementMode: 'SIMULATED', days: [] };
