@@ -106,7 +106,8 @@ circlesFundingRouter.post('/:id/funded-goals', async (req, res) => {
 });
 
 circlesFundingRouter.post('/goals/:goalId/accept-policy', async (req, res) => {
-  await acceptGoalPolicy(req.user!.id, String(req.params.goalId));
+  const input = z.object({ policyVersion: z.number().int().positive() }).parse(req.body);
+  await acceptGoalPolicy(req.user!.id, z.string().uuid().parse(req.params.goalId), input.policyVersion);
   res.json({ accepted: true });
 });
 
