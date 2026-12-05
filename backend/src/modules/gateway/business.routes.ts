@@ -352,7 +352,7 @@ const csvCell = (v: unknown) => {
 
 /** Transactions CSV (brief §1 Merchant operations). Finance and owners only. */
 businessRouter.post('/:businessId/transactions/:transactionId/refunds', async (req, res) => {
-  const access = await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
+  await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
   const transactionId = z.string().uuid().parse(req.params.transactionId);
   const input = z.object({
     amount: money,
