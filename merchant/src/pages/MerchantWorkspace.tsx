@@ -274,7 +274,6 @@ function ErrorNote({ value }: { value: string }) { return value ? <div className
 function Empty({ title, detail }: { title: string; detail: string }) { return <div className="workspace-empty"><span>◇</span><b>{title}</b><p>{detail}</p></div>; }
 
 function CashierPosDesk({ businessId, access }: { businessId: string; access: MerchantBusinessAccess }) {
-  const [outlets, setOutlets] = useState<MerchantOutlet[]>([]);
   const [devices, setDevices] = useState<MerchantPosDevice[]>([]);
   const [deviceId, setDeviceId] = useState('');
   const [amount, setAmount] = useState('');
@@ -293,9 +292,8 @@ function CashierPosDesk({ businessId, access }: { businessId: string; access: Me
       .then(values => {
         const allowed = values.flatMap(outlet => (outlet.devices ?? [])
           .filter(device => device.status === 'ACTIVE')
-          .filter(device => !access.outletId || outlet.id === access.outletId)
+          .filter(() => !access.outletId || outlet.id === access.outletId)
           .map(device => ({ ...device, outletName: outlet.name })));
-        setOutlets(values);
         setDevices(allowed);
         setDeviceId(current => allowed.some(device => device.id === current) ? current : allowed[0]?.id ?? '');
       })
