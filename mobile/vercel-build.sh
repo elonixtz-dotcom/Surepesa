@@ -7,6 +7,7 @@ if [ ! -x "$FLUTTER_DIR/bin/flutter" ]; then
 fi
 
 export PATH="$FLUTTER_DIR/bin:$PATH"
+cd "$(dirname "$0")"
 flutter config --enable-web
 flutter --version
 flutter pub get
