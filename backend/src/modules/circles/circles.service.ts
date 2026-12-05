@@ -322,7 +322,15 @@ export async function setMemberRole(
   const target = await requireMember(circleId, targetUserId);
   if (target.role === 'OWNER') throw new AppError('CIRCLE_FORBIDDEN', 'The owner role cannot be changed', 403);
   const updated = await prisma.$transaction(async (tx) => {
-    const row = await tx.circleMember.update({ where: { id: target.id }, data: { role } });
+    assertActive(await lockCircleLifecycle(tx, circleId));
+    const currentActor = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId, userId: actorUserId } } });
+    const currentTarget = await tx.circleMember.findUnique({ where: { circleId_userId: { circleId, userId: targetUserId } } });
+    if (currentActor?.status !== 'ACTIVE' || currentActor.role !== 'OWNER' ||
+        currentTarget?.status !== 'ACTIVE' || currentTarget.role === 'OWNER') {
+      throw new AppError('CIRCLE_FORBIDDEN', 'Membership or ownership changed', 403);
+    }
+    if (currentTarget.role === role) return currentTarget;
+    const row = await tx.circleMember.update({ where: { id: currentTarget.id }, data: { role } });
     await recordEvent(tx, circleId, 'ROLE_CHANGED', { type: 'USER', id: actorUserId }, { targetUserId, role });
     return row;
   }, TX_OPTIONS);
@@ -335,7 +343,7 @@ export async function leaveCircle(userId: string, circleId: string): Promise<voi
     throw new AppError('OWNER_CANNOT_LEAVE', 'Transfer ownership or archive the Circle first', 409);
   }
   await prisma.$transaction(async (tx) => {
-    await lockCircleLifecycle(tx, circleId);
+    assertActive(await lockCircleLifecycle(tx, circleId));
     const current = await exitMember(tx, circleId, userId);
     const pending = await tx.circleExitRequest.findFirst({ where: { circleId, userId, status: 'PENDING_SETTLEMENT' } });
     if (pending) throw new AppError('EXIT_SETTLEMENT_PENDING', 'Complete your pending exit using Exit & settlement', 409);
@@ -506,9 +514,10 @@ export async function getCircleExitSettlement(userId: string, circleId: string) 
 export async function resolveCircleExit(userId: string, circleId: string, requestId: string, action: 'COMPLETE' | 'CANCEL') {
   return prisma.$transaction(async tx => {
     assertActive(await lockCircleLifecycle(tx, circleId));
-    const member = await exitMember(tx, circleId, userId);
     const request = await tx.circleExitRequest.findFirst({ where: { id: requestId, circleId, userId } });
+    if (request && request.status === (action === 'COMPLETE' ? 'COMPLETED' : 'CANCELLED')) return request;
     if (!request || request.status !== 'PENDING_SETTLEMENT') throw new AppError('EXIT_NOT_PENDING', 'No pending exit request', 409);
+    const member = await exitMember(tx, circleId, userId);
     if (action === 'COMPLETE') {
       await assertMemberSettlement(tx, circleId, member);
       await tx.circleMember.update({ where: { id: member.id }, data: { status: 'LEFT', leftAt: new Date() } });
