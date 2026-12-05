@@ -77,8 +77,8 @@ class CirclesApi {
   Future<Map<String, dynamic>> goalFunding(String goalId) =>
       _api.get('/v1/circles/goals/${Uri.encodeComponent(goalId)}/funding');
 
-  Future<void> acceptGoalPolicy(String goalId) async {
-    await _api.post('/v1/circles/goals/${Uri.encodeComponent(goalId)}/accept-policy', const {});
+  Future<void> acceptGoalPolicy(String goalId, {required int policyVersion}) async {
+    await _api.post('/v1/circles/goals/${Uri.encodeComponent(goalId)}/accept-policy', {'policyVersion': policyVersion});
   }
 
   Future<Map<String, dynamic>> fundGoal(String goalId, {
