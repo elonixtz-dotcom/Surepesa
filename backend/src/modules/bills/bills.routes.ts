@@ -5,7 +5,7 @@ import { AppError } from '../../lib/errors';
 import { toMinorUnits } from '../../lib/money';
 import { requireAuth } from '../../middleware/auth';
 import { displayMoney, minorUnitsOf } from '../../services/receipt.service';
-import { deleteSavedBill, inquireBill, listBillers, listSavedBills, loadInquiry, payBill, saveBill } from './bills.service';
+import { deleteSavedBill, inquireBill, inquireControlNumber, listBillers, listSavedBills, loadInquiry, payBill, saveBill } from './bills.service';
 
 /**
  * Bills (MVP V2 Local payments): /v1/bills
@@ -58,8 +58,10 @@ billsRouter.get('/billers', async (_req, res) => {
 });
 
 billsRouter.post('/inquiries', async (req, res) => {
-  const input = z.object({ billerCode: z.string().trim().min(2).max(32), reference: z.string().trim().min(4).max(40) }).parse(req.body);
-  const inquiry = await inquireBill(req.user!.id, input.billerCode, input.reference);
+  const input = z.object({ billerCode: z.string().trim().min(2).max(32).optional(), reference: z.string().trim().min(4).max(40) }).parse(req.body);
+  const inquiry = input.billerCode
+    ? await inquireBill(req.user!.id, input.billerCode, input.reference)
+    : await inquireControlNumber(req.user!.id, input.reference);
   res.status(201).json(await presentInquiry(await loadInquiry(inquiry.id)));
 });
 
