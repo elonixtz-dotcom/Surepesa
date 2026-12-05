@@ -430,12 +430,15 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
     },
   });
   const units = await minorUnitsOf('TZS');
-  const settled = rows.filter((row) => row.status === 'SUCCESS' || row.status === 'REVERSED');
-  const gross = settled
+  const successful = rows.filter((row) => row.status === 'SUCCESS');
+  const gross = successful
     .filter((row) => row.destinationWalletId === wallet.id && ['MERCHANT_PAYMENT', 'MERCHANT_COLLECTION'].includes(String(row.type)))
     .reduce((sum, row) => sum + row.amount, 0n);
-  const refunds = settled
+  const refunds = successful
     .filter((row) => row.sourceWalletId === wallet.id && String(row.type) === 'REFUND')
+    .reduce((sum, row) => sum + row.amount, 0n);
+  const reversals = successful
+    .filter((row) => row.type === 'REVERSAL' && row.destinationWalletId === wallet.id)
     .reduce((sum, row) => sum + row.amount, 0n);
   const counts = {
     total: rows.length,
@@ -454,7 +457,7 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
       ...counts,
       gross: fromMinorUnits(gross, units),
       refunds: fromMinorUnits(refunds, units),
-      net: fromMinorUnits(gross - refunds, units),
+      net: fromMinorUnits(gross - refunds - reversals, units),
       walletBalance: fromMinorUnits(wallet.balance, units),
     },
     items: rows.map((row) => {
