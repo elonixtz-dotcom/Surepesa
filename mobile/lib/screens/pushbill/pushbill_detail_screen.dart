@@ -107,7 +107,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
   }
 
   Future<void> _authorize(PushBillSession s) async {
-    if (!mounted || _busy || !s.expiresAt.isAfter(DateTime.now())) return;
+    if (!mounted || _busy || _error != null || !s.hasReviewableBill || !s.expiresAt.isAfter(DateTime.now())) return;
     final app = AppScope.read(context);
     final idempotencyKey = _authorizationKey ??= newIdempotencyKey();
     _poll?.cancel();
@@ -153,6 +153,35 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
         _ => ('Request created', PillTone.info, Icons.receipt_long_outlined),
       };
 
+  Widget _verifiedBillCard(PushBillSession s) {
+    final bill = s.bill;
+    if (!s.hasReviewableBill || bill == null) {
+      return const InfoNotice(tone: PillTone.negative,
+        text: 'Verified bill details are unavailable or changed. Do not pay this request. Refresh or ask for a newly verified request.');
+    }
+    return SpCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Row(children: [
+        Icon(Icons.verified_user_outlined),
+        SizedBox(width: 8),
+        Expanded(child: Text('Verified bill details', style: TextStyle(fontWeight: FontWeight.bold))),
+      ]),
+      const SizedBox(height: 12),
+      DetailRow(label: 'Institution', value: bill.institution),
+      DetailRow(label: 'Control number', value: bill.reference),
+      if (bill.beneficiary != null) DetailRow(label: 'Beneficiary', value: bill.beneficiary!),
+      if (bill.description != null) DetailRow(label: 'Bill purpose', value: bill.description!),
+      DetailRow(label: 'Payment terms', value: bill.amountType == 'FIXED' ? 'Fixed amount' : 'Flexible amount'),
+      if (bill.amount != null) DetailRow(label: 'Bill amount', value: bill.amount!),
+      if (bill.minimum != null) DetailRow(label: 'Minimum', value: bill.minimum!),
+      if (bill.maximum != null) DetailRow(label: 'Maximum', value: bill.maximum!),
+      DetailRow(label: 'Requested payment', value: s.amountFormatted, bold: true),
+      if (bill.validUntil != null) DetailRow(label: 'Bill valid until', value: bill.validUntil!.toLocal().toString().split('.').first),
+      if (bill.verifiedAt != null) DetailRow(label: 'Verified at', value: bill.verifiedAt!.toLocal().toString().split('.').first),
+      const SizedBox(height: 8),
+      const InfoNotice(text: 'These bill details are shared by both participants. Payment goes directly to the verified collection destination.'),
+    ]));
+  }
+
   List<Widget> _actions(PushBillSession s) {
     final api = AppScope.read(context).pushBills;
     if (_awaitingResponse(s) && !s.expiresAt.isAfter(DateTime.now())) {
@@ -160,7 +189,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
     }
     return [
       if (s.isPayer && s.state == 'PAYER_NOTIFIED') ...[
-        BusyButton(label: s.mode == 'STANDARD' || s.canReviewWithoutCall ? 'Review payment' : 'Accept and continue to call', busy: _busy, onPressed: () => _act(() => s.mode == 'STANDARD' || s.canReviewWithoutCall ? api.review(s.id) : api.accept(s.id))),
+        if (s.hasReviewableBill) BusyButton(label: s.mode == 'STANDARD' || s.canReviewWithoutCall ? 'Review payment' : 'Accept and continue to call', busy: _busy, onPressed: () => _act(() => s.mode == 'STANDARD' || s.canReviewWithoutCall ? api.review(s.id) : api.accept(s.id))),
         const SizedBox(height: 10),
         OutlinedButton(
           style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(54)),
@@ -168,9 +197,9 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
           child: const Text('Decline'),
         ),
       ],
-      if (s.state == 'CALL_REQUESTED')
+      if (s.hasReviewableBill && s.state == 'CALL_REQUESTED')
         BusyButton(label: 'Start the phone call', busy: _busy, onPressed: () => _act(() => api.startCall(s.id))),
-      if (s.state == 'CALL_CONNECTED') ...[
+      if (s.hasReviewableBill && s.state == 'CALL_CONNECTED') ...[
         BusyButton(
           label: 'Details are correct',
           busy: _busy,
@@ -184,7 +213,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
         ),
       ],
       if (s.isPayer && s.state == 'AWAITING_PAYER_AUTH') ...[
-        BusyButton(label: 'Authorise payment', busy: _busy, onPressed: () => _authorize(s)),
+        if (s.hasReviewableBill) BusyButton(label: 'Authorise payment', busy: _busy, onPressed: () => _authorize(s)),
         const SizedBox(height: 10),
         OutlinedButton(
           style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(54)),
@@ -246,6 +275,10 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
             ),
           ),
           const SizedBox(height: 14),
+          if (s.destinationKind == 'CONTROL_NUMBER') ...[
+            _verifiedBillCard(s),
+            const SizedBox(height: 14),
+          ],
           if (s.state == 'CALL_CONNECTED' || s.state == 'CALLING')
             const InfoNotice(
               icon: Icons.shield_outlined,
