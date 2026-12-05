@@ -585,6 +585,59 @@ export async function cancelWithdrawal(userId: string, withdrawalId: string): Pr
 // ─────────────────────── dashboard ───────────────────────
 
 /** Goal dashboard: confirmed balance, milestones, paid / due / missed per member, withdrawals. */
+/** Goal disputes are member initiated; the Circle lock serializes holds with ledger writes.
+ * Withdrawal of a complaint is not a settlement agreement and moves no money.
+ */
+export async function raiseGoalDispute(userId: string, goalId: string, reason: string) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  return prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const accepted = await tx.circleGoalPolicyAcceptance.findUnique({
+      where: { goalId_userId_policyVersion: { goalId, userId, policyVersion: goal.policyVersion } },
+    });
+    if (!accepted) throw new AppError('GOAL_POLICY_NOT_ACCEPTED', 'Only a member who accepted the goal rules can register a financial dispute', 403);
+    const existing = await tx.circleGoalDispute.findFirst({ where: { goalId, raisedById: userId, status: 'OPEN' } });
+    if (existing) return existing;
+    const dispute = await tx.circleGoalDispute.create({ data: { goalId, raisedById: userId, reason } });
+    await event(tx, goal.circleId, 'GOAL_DISPUTE_OPENED', userId, { goalId, disputeId: dispute.id });
+    const members = await tx.circleMember.findMany({
+      where: { circleId: goal.circleId, status: 'ACTIVE', userId: { not: userId } }, select: { userId: true },
+    });
+    if (members.length) await tx.notification.createMany({ data: members.map(m => ({
+      userId: m.userId, channel: 'IN_APP' as const, title: 'Goal dispute opened',
+      body: 'Financial movements for this goal are paused. Review the dispute before proceeding.',
+      data: { circleId: goal.circleId, goalId, disputeId: dispute.id },
+    })) });
+    return dispute;
+  }, TX_OPTIONS);
+}
+
+export async function listGoalDisputes(userId: string, goalId: string) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  return prisma.circleGoalDispute.findMany({ where: { goalId }, orderBy: { createdAt: 'desc' } });
+}
+
+export async function withdrawGoalDispute(userId: string, goalId: string, disputeId: string) {
+  const goal = await loadFundedGoal(goalId);
+  await activeMember(goal.circleId, userId);
+  return prisma.$transaction(async tx => {
+    await lockActiveCircle(tx, goal.circleId);
+    await activeMember(goal.circleId, userId, tx);
+    const dispute = await tx.circleGoalDispute.findFirst({ where: { id: disputeId, goalId, raisedById: userId } });
+    if (!dispute) throw new AppError('DISPUTE_NOT_FOUND', 'Dispute not found', 404);
+    if (dispute.status === 'WITHDRAWN') return dispute;
+    if (dispute.status !== 'OPEN') throw new AppError('DISPUTE_NOT_OPEN', 'This dispute is no longer open', 409);
+    const result = await tx.circleGoalDispute.update({
+      where: { id: dispute.id }, data: { status: 'WITHDRAWN', resolvedAt: new Date() },
+    });
+    await event(tx, goal.circleId, 'GOAL_DISPUTE_WITHDRAWN', userId, { goalId, disputeId });
+    return result;
+  }, TX_OPTIONS);
+}
+
 export async function getGoalFunding(userId: string, goalId: string) {
   const goal = await loadFundedGoal(goalId);
   await activeMember(goal.circleId, userId);
