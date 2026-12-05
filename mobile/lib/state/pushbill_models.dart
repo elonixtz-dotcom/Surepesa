@@ -4,10 +4,49 @@ library;
 
 enum PushBillDestinationKind { qrCode, merchantCode, agentNumber }
 
+/// Provider-verified bill details shared by both participants. Never editable here.
+class PushBillVerifiedBill {
+  const PushBillVerifiedBill({
+    required this.institution, required this.reference, required this.beneficiary,
+    required this.description, required this.amountType, required this.amount,
+    required this.minimum, required this.maximum, required this.validUntil,
+    required this.verifiedAt,
+  });
+  final String institution;
+  final String reference;
+  final String? beneficiary;
+  final String? description;
+  final String amountType;
+  final String? amount;
+  final String? minimum;
+  final String? maximum;
+  final DateTime? validUntil;
+  final DateTime? verifiedAt;
+
+  factory PushBillVerifiedBill.fromJson(Map<String, dynamic> json) {
+    String? money(String key) => (json[key] as Map?)?['formatted']?.toString();
+    return PushBillVerifiedBill(
+      institution: (json['biller'] as Map?)?['name']?.toString() ?? '',
+      reference: json['reference']?.toString() ?? '',
+      beneficiary: json['beneficiaryName']?.toString(),
+      description: json['description']?.toString(),
+      amountType: json['amountType']?.toString() ?? '',
+      amount: money('amount'), minimum: money('minAmount'), maximum: money('maxAmount'),
+      validUntil: DateTime.tryParse(json['validUntil']?.toString() ?? ''),
+      verifiedAt: DateTime.tryParse(json['verifiedAt']?.toString() ?? ''),
+    );
+  }
+
+  bool get isComplete => institution.isNotEmpty && reference.isNotEmpty &&
+      (amountType == 'VARIABLE' || (amountType == 'FIXED' && amount != null));
+}
+
 class PushBillSession {
   PushBillSession({
     this.mode = 'LIVE',
     this.canReviewWithoutCall = false,
+    this.bill,
+    this.billVerificationRequired = false,
     required this.id,
     required this.reference,
     required this.state,
@@ -26,6 +65,10 @@ class PushBillSession {
 
   final String mode;
   final bool canReviewWithoutCall;
+  final PushBillVerifiedBill? bill;
+  final bool billVerificationRequired;
+  bool get hasReviewableBill => destinationKind != 'CONTROL_NUMBER' ||
+      (!billVerificationRequired && bill?.isComplete == true);
   final String id;
   final String reference;
   final String state;
@@ -65,6 +108,8 @@ class PushBillSession {
     return PushBillSession(
       mode: json['mode'] as String? ?? 'LIVE',
       canReviewWithoutCall: json['canReviewWithoutCall'] == true,
+      bill: json['bill'] is Map<String, dynamic> ? PushBillVerifiedBill.fromJson(json['bill'] as Map<String, dynamic>) : null,
+      billVerificationRequired: json['billVerificationRequired'] == true,
       id: json['id'] as String,
       reference: json['reference'] as String,
       state: json['state'] as String,
