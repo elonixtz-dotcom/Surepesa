@@ -16,6 +16,9 @@ class PushBillApi {
   Future<Map<String, dynamic>> inquireBill(String billerCode, String reference) =>
       _api.post('/v1/bills/inquiries', {'billerCode': billerCode, 'reference': reference});
 
+  Future<Map<String, dynamic>> inquireControlNumber(String reference) =>
+      _api.post('/v1/bills/inquiries', {'reference': reference});
+
   Future<PushBillSession> create({
     required String destinationKind,
     required String destination,
