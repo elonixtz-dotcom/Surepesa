@@ -29,8 +29,8 @@ describe('push device token encryption', () => {
     const encrypted = encryptPushDeviceToken('fcm-registration-token-for-tamper-check');
     const parts = encrypted.split('.');
     const index = parts.length - 1;
-    const last = parts[index];
-    parts[index] = (last?.slice(0, -1) ?? '') + (last?.endsWith('A') ? 'B' : 'A');
+    const last = parts[index] ?? '';
+    parts[index] = (last.startsWith('A') ? 'B' : 'A') + last.slice(1);
     expect(() => decryptPushDeviceToken(parts.join('.'))).toThrow();
   });
 });
