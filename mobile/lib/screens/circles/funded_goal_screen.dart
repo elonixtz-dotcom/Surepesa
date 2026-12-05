@@ -108,6 +108,8 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
     final own = _members.where((m) => m['userId'] == me).toList();
     if (me == null || own.length != 1) return;
     final plan = _funding!;
+    final reviewedVersion = plan['policyVersion'];
+    if (reviewedVersion is! int || reviewedVersion <= 0) return;
     final commitment = _commitmentDescription(own.single);
     setState(() => _busy = true);
     try {
@@ -128,7 +130,7 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
         ],
       ));
       if (!mounted || yes != true) return;
-      await AppScope.read(context).circles.acceptGoalPolicy(widget.goalId);
+      await AppScope.read(context).circles.acceptGoalPolicy(widget.goalId, policyVersion: reviewedVersion);
       await _load();
     } catch (e) {
       if (mounted) showError(context, e);
