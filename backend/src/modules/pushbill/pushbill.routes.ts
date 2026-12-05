@@ -6,6 +6,7 @@ import { toMinorUnits } from '../../lib/money';
 import { requireAuth } from '../../middleware/auth';
 import { displayMoney, minorUnitsOf } from '../../services/receipt.service';
 import { quoteFee } from '../../services/fee.service';
+import { presentInquiry } from '../bills/bills.routes';
 import {
   acceptPushBill,
   authorisePushBill,
@@ -18,6 +19,7 @@ import {
   listPushBills,
   requestCall,
   reviewPushBill,
+  verifiedPushBillInquiry,
 } from './pushbill.service';
 
 /**
@@ -44,6 +46,18 @@ function idempotencyKey(req: Request): string {
 async function present(session: PushBillSession, viewerId: string) {
   // The payer authorises a merchant payment; the fee they would be charged is disclosed up front.
   const fee = await quoteFee('MERCHANT_PAYMENT', session.amount);
+  let bill = null;
+  let billVerificationRequired = false;
+  if (session.destinationKind === 'CONTROL_NUMBER') {
+    try {
+      const inquiry = await verifiedPushBillInquiry(session);
+      if (inquiry) bill = await presentInquiry(inquiry);
+      else billVerificationRequired = true;
+    } catch (err) {
+      if (!(err instanceof AppError) || !['PUSHBILL_TERMS_CHANGED', 'BILL_INQUIRY_NOT_FOUND'].includes(err.code)) throw err;
+      billVerificationRequired = true;
+    }
+  }
   return {
     id: session.id,
     reference: session.reference,
@@ -51,7 +65,9 @@ async function present(session: PushBillSession, viewerId: string) {
     role: session.requesterId === viewerId ? 'REQUESTER' : 'PAYER',
     mode: session.mode,
     callPolicy: session.callPolicy,
-    canReviewWithoutCall: session.callPolicy === 'OPTIONAL' && session.state === 'PAYER_NOTIFIED',
+    canReviewWithoutCall: !billVerificationRequired && (session.mode === 'STANDARD' || session.callPolicy === 'OPTIONAL') && session.state === 'PAYER_NOTIFIED',
+    bill,
+    billVerificationRequired,
     destination: {
       kind: session.destinationKind,
       label: session.destinationLabel,
