@@ -135,6 +135,7 @@ businessRouter.post('/:businessId/devices/:deviceId/status', async (req, res) =>
 /** Ring up a sale on a terminal / smartphone POS: returns the checkout link and a TANQR. */
 businessRouter.post('/:businessId/pos/charges', async (req, res) => {
   const access = await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.acceptPayments);
+  if (access.role === 'CASHIER' && !access.outletId) throw new AppError('OUTLET_ASSIGNMENT_REQUIRED', 'Your cashier account must be assigned to an outlet before accepting POS payments.', 403);
   const input = z.object({ deviceId: z.string().uuid(), amount: money, description: z.string().trim().max(140).optional() }).parse(req.body);
   if (access.role === 'CASHIER') {
     const device = await prisma.posDevice.findUnique({ where: { id: input.deviceId } });
@@ -149,7 +150,7 @@ businessRouter.post('/:businessId/pos/charges', async (req, res) => {
 businessRouter.get('/:businessId/activity', async (req, res) => {
   const access = await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.acceptPayments);
   const query = z.object({
-    day: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
+    day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     status: z.enum(['CREATED', 'PENDING', 'SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED']).optional(),
     channel: z.enum(['API', 'DASHBOARD', 'PAYMENT_LINK', 'POS']).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(50),
@@ -178,7 +179,7 @@ businessRouter.get('/:businessId/payment-intents', async (req, res) => {
     .object({ status: z.enum(['CREATED', 'PENDING', 'SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED']).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) })
     .parse(req.query);
   const intents = await prisma.paymentIntent.findMany({
-    where: { businessId: bid(req), ...(status ? { status } : {}), ...(access.role === 'CASHIER' ? { outletId: access.outletId } : {}) },
+    where: { businessId: bid(req), ...(status ? { status } : {}), ...(access.role === 'CASHIER' ? { outletId: access.outletId ?? '' } : {}) },
     orderBy: { createdAt: 'desc' },
     take: limit,
   });
@@ -187,6 +188,7 @@ businessRouter.get('/:businessId/payment-intents', async (req, res) => {
 
 businessRouter.post('/:businessId/payment-intents', async (req, res) => {
   const access = await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.acceptPayments);
+  if (access.role === 'CASHIER' && !access.outletId) throw new AppError('OUTLET_ASSIGNMENT_REQUIRED', 'Your cashier account must be assigned to an outlet before creating payment requests.', 403);
   const input = z
     .object({
       amount: money,
@@ -214,7 +216,7 @@ businessRouter.post('/:businessId/payment-intents', async (req, res) => {
 async function ownIntent(req: Request) {
   const access = await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.acceptPayments);
   const intent = await prisma.paymentIntent.findUnique({ where: { id: z.string().uuid().parse(req.params.intentId) } });
-  if (!intent || intent.businessId !== bid(req) || (access.role === 'CASHIER' && intent.outletId !== access.outletId)) {
+  if (!intent || intent.businessId !== bid(req) || (access.role === 'CASHIER' && (!access.outletId || intent.outletId !== access.outletId))) {
     throw new AppError('INTENT_NOT_FOUND', 'Payment request not found', 404);
   }
   return intent;
@@ -352,7 +354,7 @@ const csvCell = (v: unknown) => {
 /** Transactions CSV (brief §1 Merchant operations). Finance and owners only. */
 businessRouter.get('/:businessId/reports/reconciliation', async (req, res) => {
   await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
-  const query = z.object({ day: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional() }).parse(req.query);
+  const query = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(req.query);
   const day = query.day ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date());
   const dayStart = new Date(`${day}T00:00:00+03:00`);
   if (Number.isNaN(dayStart.getTime()) || dayStart.toISOString().slice(0, 10) !== day) {
