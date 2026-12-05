@@ -186,8 +186,8 @@ class _GoalSettlementsScreenState extends State<GoalSettlementsScreen> {
     final reviewRequired = recovery?['reviewRequired'] == true;
     final verified = recovery != null && !reviewRequired && recovery['paidMinor'] != null && recovery['outstandingMinor'] != null;
     String paymentState(Map<String, dynamic> r) {
-      final verified = verifiedRows.where((v) => v['userId'] == r['userId']).firstOrNull;
-      if (verified != null) return verified['state'].toString().replaceAll('_', ' ').toLowerCase();
+      final verifiedRow = verifiedRows.where((v) => v['userId'] == r['userId']).firstOrNull;
+      if (verifiedRow != null) return verifiedRow['state'].toString().replaceAll('_', ' ').toLowerCase();
       if (status == 'AGREED' && !verified) return 'Payment verification pending';
       return r['withdrawal']?['status']?.toString() ?? 'Not requested';
     }
