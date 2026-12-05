@@ -3,6 +3,7 @@ import { createApp } from './app';
 import { prisma } from './lib/prisma';
 import { syncRails } from './services/rail-sync.service';
 import { sweepPushBillPayments } from './modules/pushbill/pushbill.service';
+import { deliverDuePushNotifications } from './services/push-notification.service';
 import { deliverDueWebhooks, sweepIntents } from './modules/gateway/gateway.service';
 
 const server = createApp().listen(env.PORT, () => {
@@ -26,6 +27,13 @@ const railSyncTimer =
             if (p.checked) console.log('pushbill-reconciliation:', JSON.stringify(p));
           } catch (err) {
             console.error('pushbill reconciliation pass failed', err);
+          }
+          // Deliver queued mobile push notifications independently of payment processing.
+          try {
+            const n = await deliverDuePushNotifications();
+            if (n.checked) console.log('push-notifications:', JSON.stringify(n));
+          } catch (err) {
+            console.error('push notification pass failed', err);
           }
           // V2 gateway: settle intents whose rail answered, expire unpaid ones, deliver webhooks.
           const i = await sweepIntents();
