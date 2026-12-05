@@ -303,6 +303,17 @@ function CashierPosDesk({ businessId, access }: { businessId: string; access: Me
 
   useEffect(() => { refreshDevices(); }, [refreshDevices]);
 
+  useEffect(() => {
+    if (!charge || !['CREATED', 'PENDING'].includes(status?.status ?? charge.status)) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      loadPaymentIntent(businessId, charge.id)
+        .then(current => { if (active) setStatus(current); })
+        .catch(() => undefined);
+    }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [businessId, charge, status?.status]);
+
   async function createCharge(e: FormEvent) {
     e.preventDefault();
     if (!deviceId || !/^\\d+$/.test(amount) || Number(amount) < 100) {
@@ -353,9 +364,15 @@ function CashierPosDesk({ businessId, access }: { businessId: string; access: Me
     {charge && <div className="cashier-charge-result">
       <div className="qr-frame"><QRCodeSVG value={charge.qrPayload} size={196} level="M" title={`POS payment ${charge.reference}`}/></div>
       <div><span className="eyebrow">PAYMENT REQUEST</span><h3>{money(charge.amount)}</h3><p className="mono">{charge.reference}</p><span className={statusClass(status?.status ?? charge.status)}>{status?.status ?? charge.status}</span></div>
-      <p className="muted">Ask the customer to scan this TANQR. Do not treat a pending request as paid.</p>
-      <button className="btn" onClick={checkStatus} disabled={checking}>{checking ? 'Checking…' : 'Check payment status'}</button>
-      {status?.status === 'SUCCEEDED' && <span className="pill good">Payment confirmed by the server</span>}
+      <p className="muted">{status?.status === 'SUCCEEDED' ? 'The server has confirmed this payment.' : 'Ask the customer to scan this TANQR. Status refreshes automatically while the request is pending. Do not treat a pending request as paid.'}</p>
+      {status?.status !== 'SUCCEEDED' && <button className="btn" onClick={checkStatus} disabled={checking}>{checking ? 'Checking…' : 'Check payment status'}</button>}
+      {status?.status === 'SUCCEEDED' && <div className="cashier-receipt" role="status">
+        <span className="pill good">Payment confirmed</span>
+        <strong>Receipt summary</strong>
+        <span>Reference: <b className="mono">{status.reference}</b></span>
+        <span>Amount received: <b>{money(status.amount)}</b></span>
+        <span>Confirmed: <b>{status.succeededAt ? date(status.succeededAt) : 'Confirmed by payment service'}</b></span>
+      </div>}
       {status && ['FAILED','EXPIRED','CANCELLED'].includes(status.status) && <span className="pill bad">This request was not paid. Create a new request if needed.</span>}
     </div>}
   </section>;
