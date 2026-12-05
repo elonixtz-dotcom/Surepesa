@@ -304,6 +304,27 @@ export async function loadPaymentIntent(businessId: string, intentId: string): P
   return api<MerchantIntent>(businessPath(businessId, `payment-intents/${encodeURIComponent(intentId)}`));
 }
 
+export interface MerchantActivity {
+  summary: { total: number; created: number; pending: number; succeeded: number; failed: number; expired: number; cancelled: number };
+  items: (MerchantIntent & {
+    outletName: string | null;
+    deviceLabel: string | null;
+    deviceSerial: string | null;
+    transaction: { id: string; reference: string; status: string; provider: string | null; createdAt: string; completedAt: string | null } | null;
+  })[];
+}
+
+export async function loadMerchantActivity(businessId: string, input: { day?: string; status?: MerchantIntent['status']; channel?: 'API' | 'DASHBOARD' | 'PAYMENT_LINK' | 'POS'; limit?: number } = {}): Promise<MerchantActivity> {
+  if (DEMO) return { summary: { total: 0, created: 0, pending: 0, succeeded: 0, failed: 0, expired: 0, cancelled: 0 }, items: [] };
+  const params = new URLSearchParams();
+  if (input.day) params.set('day', input.day);
+  if (input.status) params.set('status', input.status);
+  if (input.channel) params.set('channel', input.channel);
+  if (input.limit) params.set('limit', String(input.limit));
+  const query = params.toString();
+  return api<MerchantActivity>(businessPath(businessId, `activity${query ? `?${query}` : ''}`));
+}
+
 export async function loadPaymentIntents(businessId: string, status?: MerchantIntent['status']): Promise<MerchantIntent[]> {
   if (DEMO) return [];
   const query = status ? `?status=${encodeURIComponent(status)}` : '';
