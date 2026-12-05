@@ -21,6 +21,7 @@ import {
   listCollectiveSettlements,
   cancelAgreedSettlement,
   requestSettlementWithdrawal,
+  getSettlementRecovery,
 } from './circles-funding.service';
 
 /**
@@ -209,6 +210,10 @@ circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/decide', asyn
 circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/cancel', async (req, res) => {
   res.json(presentSettlement(await cancelAgreedSettlement(req.user!.id, z.string().uuid().parse(req.params.goalId),
     z.string().uuid().parse(req.params.agreementId))));
+});
+circlesFundingRouter.get('/goals/:goalId/settlements/:agreementId/recovery', async (req, res) => {
+  res.json(await getSettlementRecovery(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId)));
 });
 circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/withdrawal', async (req, res) => {
   res.json(presentWithdrawal(await requestSettlementWithdrawal(req.user!.id, z.string().uuid().parse(req.params.goalId),
