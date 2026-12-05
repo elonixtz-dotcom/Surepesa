@@ -175,6 +175,9 @@ class CirclesApi {
   Future<Map<String, dynamic>> cancelSettlement(String goalId, String agreementId) =>
       _api.post('${_settlementsPath(goalId)}/${Uri.encodeComponent(agreementId)}/cancel', const {});
 
+  Future<Map<String, dynamic>> requestSettlementEscalation(String goalId, String agreementId, String reason) =>
+      _api.post('${_settlementsPath(goalId)}/${Uri.encodeComponent(agreementId)}/escalations', {'reason': reason});
+
   Future<Map<String, dynamic>> settlementRecovery(String goalId, String agreementId) =>
       _api.get('${_settlementsPath(goalId)}/${Uri.encodeComponent(agreementId)}/recovery');
 
