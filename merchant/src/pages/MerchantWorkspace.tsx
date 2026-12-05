@@ -5,14 +5,14 @@ import { Brand } from '../components/Brand';
 import { Dashboard } from './Dashboard';
 import {
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice, createPosCharge,
-  createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv, loadPaymentIntent, loadMerchantActivity,
+  createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv, loadPaymentIntent, loadMerchantActivity, loadMerchantReconciliation,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, loadSession, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
   MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember, MerchantPosCharge, MerchantActivity,
 } from '../lib/api';
 
-type Page = 'home' | 'payments' | 'activity' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
+type Page = 'home' | 'payments' | 'activity' | 'reconciliation' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
 const nav: { id: Page; label: string; icon: string; group: string; enterprise?: boolean }[] = [
   { id: 'home', label: 'Overview', icon: '⌂', group: 'WORKSPACE' },
   { id: 'payments', label: 'Payments', icon: '↔', group: 'WORKSPACE' },
@@ -24,6 +24,7 @@ const nav: { id: Page; label: string; icon: string; group: string; enterprise?: 
   { id: 'pos', label: 'POS devices', icon: '▣', group: 'BUSINESS OPERATIONS', enterprise: true },
   { id: 'team', label: 'Team & access', icon: '♙', group: 'BUSINESS OPERATIONS', enterprise: true },
   { id: 'reports', label: 'Reports', icon: '▥', group: 'INSIGHTS' },
+  { id: 'reconciliation', label: 'Reconciliation', icon: '≋', group: 'INSIGHTS' },
   { id: 'methods', label: 'Payment methods', icon: '◈', group: 'SETTINGS', enterprise: true },
   { id: 'developers', label: 'Developers', icon: '</>', group: 'SETTINGS', enterprise: true },
   { id: 'settings', label: 'Business settings', icon: '⚙', group: 'SETTINGS' },
@@ -166,6 +167,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
             : access && <StaffHome businessId={businessId} access={access} onOpenDeveloperTools={() => { setMode('enterprise'); setPage('developers'); }}/>) }
           {page === 'payments' && <PaymentsPage businessId={businessId}/>}
           {page === 'activity' && <ActivityPage businessId={businessId} access={access!}/>}
+          {page === 'reconciliation' && <ReconciliationPage businessId={businessId}/>}
           {page === 'qr' && <QrPage businessName={businessName} merchantCode={merchantCode}/>}
           {page === 'links' && <LinksPage businessId={businessId}/>}
           {page === 'outlets' && <OutletsPage businessId={businessId}/>}
