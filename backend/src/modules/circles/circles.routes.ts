@@ -300,9 +300,11 @@ circlesRouter.get('/:id/progress', async (req, res) => {
   res.json({
     ...progress,
     targetAmount: progress.targetAmount?.toString() ?? null,
+    fundedBalanceMinor: progress.fundedBalance?.toString() ?? null,
+    fundedBalance: undefined,
     confirmedTotal: progress.confirmedTotal.toString(),
     unverifiedTotal: progress.unverifiedTotal.toString(),
-    goals: progress.goals.map((g) => ({ ...g, targetAmount: g.targetAmount.toString(), confirmed: g.confirmed.toString(), unverified: g.unverified.toString() })),
+    goals: progress.goals.map((g) => ({ ...g, walletBalance: undefined, walletBalanceMinor: g.walletBalance?.toString() ?? null, targetAmount: g.targetAmount.toString(), confirmed: g.confirmed.toString(), unverified: g.unverified.toString() })),
     members: progress.members.map((m) => ({ ...m, confirmed: m.confirmed.toString(), unverified: m.unverified.toString() })),
   });
 });
