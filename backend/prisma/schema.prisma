@@ -1248,8 +1248,36 @@ model CircleGoalDispute {
   resolvedAt  DateTime? @map("resolved_at")
   goal        CircleGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
 
+  resolutions CircleDisputeResolution[]
+
   @@index([goalId, status])
   @@map("circle_goal_disputes")
+}
+
+// Immutable resolution proposal; all listed members must explicitly consent.
+model CircleDisputeResolution {
+  id          String @id @default(uuid()) @db.Uuid
+  disputeId   String @map("dispute_id") @db.Uuid
+  proposedBy  String @map("proposed_by") @db.Uuid
+  terms       String
+  createdAt   DateTime @default(now()) @map("created_at")
+  cancelledAt DateTime? @map("cancelled_at")
+  acceptedAt  DateTime? @map("accepted_at")
+  dispute     CircleGoalDispute @relation(fields: [disputeId], references: [id], onDelete: Restrict)
+  consents    CircleDisputeConsent[]
+
+  @@index([disputeId])
+  @@map("circle_dispute_resolutions")
+}
+
+model CircleDisputeConsent {
+  resolutionId String @map("resolution_id") @db.Uuid
+  userId       String @map("user_id") @db.Uuid
+  acceptedAt   DateTime? @map("accepted_at")
+  resolution   CircleDisputeResolution @relation(fields: [resolutionId], references: [id], onDelete: Restrict)
+
+  @@id([resolutionId, userId])
+  @@map("circle_dispute_consents")
 }
 
 // Immutable per-member planned amounts; acceptance uses the goal policy version.
