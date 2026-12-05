@@ -320,6 +320,96 @@ export async function sweepIntents(now = new Date()): Promise<{ expired: number;
   return { expired, settled };
 }
 
+export interface BusinessActivityInput {
+  businessId: string;
+  role: MerchantRole;
+  outletId: string | null;
+  dayStart: Date;
+  dayEnd: Date;
+  status?: PaymentIntent['status'];
+  channel?: PaymentIntentChannel;
+  limit: number;
+}
+
+/**
+ * Daily merchant activity, including the actual ledger transaction reference when an intent
+ * has settled. Cashiers are always constrained to their assigned outlet; a missing assignment
+ * fails closed rather than widening their visibility to the whole business.
+ */
+export async function loadBusinessActivity(input: BusinessActivityInput) {
+  const scopeWhere: Prisma.PaymentIntentWhereInput = {
+    businessId: input.businessId,
+    createdAt: { gte: input.dayStart, lt: input.dayEnd },
+    ...(input.role === 'CASHIER' ? { outletId: input.outletId ?? '' } : {}),
+  };
+
+  // Bring the newest activity records up to date before reporting their states.
+  const stale = await prisma.paymentIntent.findMany({
+    where: { ...scopeWhere, status: { in: ['CREATED', 'PENDING'] } },
+    orderBy: { createdAt: 'desc' },
+    take: 100,
+  });
+  await Promise.all(stale.map((intent) => refreshIntent(intent)));
+
+  const [grouped, total] = await Promise.all([
+    prisma.paymentIntent.groupBy({ by: ['status'], where: scopeWhere, _count: { _all: true } }),
+    prisma.paymentIntent.count({ where: scopeWhere }),
+  ]);
+  const counts = new Map(grouped.map((row) => [row.status, row._count._all]));
+
+  const listWhere: Prisma.PaymentIntentWhereInput = {
+    ...scopeWhere,
+    ...(input.status ? { status: input.status } : {}),
+    ...(input.channel ? { channel: input.channel } : {}),
+  };
+  const selected = await prisma.paymentIntent.findMany({
+    where: listWhere,
+    orderBy: { createdAt: 'desc' },
+    take: input.limit,
+    select: { id: true },
+  });
+  const ids = selected.map((item) => item.id);
+  if (ids.length) {
+    const toRefresh = await prisma.paymentIntent.findMany({ where: { id: { in: ids } } });
+    await Promise.all(toRefresh.map((intent) => refreshIntent(intent)));
+  }
+  const rows = ids.length ? await prisma.paymentIntent.findMany({
+    where: { ...listWhere, id: { in: ids } },
+    orderBy: { createdAt: 'desc' },
+    include: {
+      outlet: { select: { name: true } },
+      posDevice: { select: { label: true, serial: true } },
+      transaction: { select: { id: true, reference: true, status: true, providerName: true, completedAt: true, createdAt: true } },
+    },
+  }) : [];
+
+  return {
+    summary: {
+      total,
+      created: counts.get('CREATED') ?? 0,
+      pending: counts.get('PENDING') ?? 0,
+      succeeded: counts.get('SUCCEEDED') ?? 0,
+      failed: counts.get('FAILED') ?? 0,
+      expired: counts.get('EXPIRED') ?? 0,
+      cancelled: counts.get('CANCELLED') ?? 0,
+    },
+    items: rows.map((intent) => ({
+      ...presentIntent(intent),
+      outletName: intent.outlet?.name ?? null,
+      deviceLabel: intent.posDevice?.label ?? null,
+      deviceSerial: intent.posDevice?.serial ?? null,
+      transaction: intent.transaction ? {
+        id: intent.transaction.id,
+        reference: intent.transaction.reference,
+        status: intent.transaction.status,
+        provider: intent.transaction.providerName,
+        createdAt: intent.transaction.createdAt,
+        completedAt: intent.transaction.completedAt,
+      } : null,
+    })),
+  };
+}
+
 export async function presentIntent(intent: PaymentIntent) {
   const units = await minorUnitsOf(intent.currencyCode);
   return {
