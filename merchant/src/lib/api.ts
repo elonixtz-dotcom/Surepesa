@@ -304,6 +304,10 @@ export async function loadPaymentIntent(businessId: string, intentId: string): P
   return api<MerchantIntent>(businessPath(businessId, `payment-intents/${encodeURIComponent(intentId)}`));
 }
 
+export interface MerchantPaymentReceipt extends MerchantIntent {
+  attempts: { method: string; status: string; payerPhone: string | null; failureReason: string | null; createdAt: string }[];
+}
+
 export interface MerchantActivity {
   summary: { total: number; created: number; pending: number; succeeded: number; failed: number; expired: number; cancelled: number };
   items: (MerchantIntent & {
