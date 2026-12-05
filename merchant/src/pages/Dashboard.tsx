@@ -9,16 +9,24 @@ export function Dashboard({ onSignOut, businessId }: { onSignOut: () => void; bu
   const [data, setData] = useState<MerchantOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
 
-  const load = useCallback(() => {
+  const load = useCallback(() => setRefreshKey(value => value + 1), []);
+  useEffect(() => {
+    let active = true;
+    setData(null);
+    setError(null);
     loadOverview(businessId)
       .then((d) => {
-        setData(d);
-        setError(null);
+        if (active) setData(d);
       })
-      .catch((e) => (e?.status === 401 ? onSignOut() : setError(e instanceof Error ? e.message : 'Could not load your dashboard')));
-  }, [onSignOut, businessId]);
-  useEffect(load, [load]);
+      .catch((e) => {
+        if (!active) return;
+        if (e?.status === 401) onSignOut();
+        else setError(e instanceof Error ? e.message : 'Could not load your dashboard');
+      });
+    return () => { active = false; };
+  }, [onSignOut, businessId, refreshKey]);
 
   if (error) {
     return (
