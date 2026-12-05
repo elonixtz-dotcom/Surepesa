@@ -44,7 +44,7 @@ class _GoalPlannerScreenState extends State<GoalPlannerScreen> {
 
   BigInt? _customMinor(String raw) {
     final value = raw.trim();
-    if (!RegExp(r'^\d{1,16}).hasMatch(value)) return null;
+    if (!RegExp(r'^\d{1,16}$').hasMatch(value)) return null;
     return BigInt.parse(value) * BigInt.from(100);
   }
 
