@@ -75,8 +75,11 @@ export async function deliverDuePushNotifications(limit = 100): Promise<{ checke
         data: { status: 'SENDING', attempts: { increment: 1 } },
       });
       if (claimed.count !== 1) continue;
-      if (!job.device.active) {
-        await prisma.pushNotificationDelivery.update({ where: { id: job.id }, data: { status: 'DEAD', lastError: 'Device inactive' } });
+      if (!job.device.active || job.device.userId !== job.notification.userId) {
+        await prisma.pushNotificationDelivery.update({ where: { id: job.id }, data: {
+          status: 'DEAD',
+          lastError: !job.device.active ? 'Device inactive' : 'Notification account does not match device owner',
+        } });
         summary.dead++;
         continue;
       }
