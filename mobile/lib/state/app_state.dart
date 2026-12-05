@@ -28,7 +28,7 @@ class AppState extends ChangeNotifier {
     escrow = EscrowApi(api);
     borderless = BorderlessApi(api);
     notifications = NotificationsApi(api);
-    pushNotifications = PushNotificationsService(notifications, onPushBillTap: queuePushBillNavigation);
+    pushNotifications = PushNotificationsService(notifications, onPushBillTap: queuePushBillNavigation, onForegroundMessage: queueForegroundNotification);
     kyc = KycApi(api);
   }
 
@@ -44,6 +44,18 @@ class AppState extends ChangeNotifier {
   late final PushNotificationsService pushNotifications;
   bool _pushStartPending = false;
   String? _pendingPushBillSessionId;
+  ({String title, String body, String? sessionId})? _pendingForegroundNotification;
+
+  void queueForegroundNotification(String title, String body, String? sessionId) {
+    _pendingForegroundNotification = (title: title, body: body, sessionId: sessionId);
+    notifyListeners();
+  }
+
+  ({String title, String body, String? sessionId})? takeForegroundNotification() {
+    final value = _pendingForegroundNotification;
+    _pendingForegroundNotification = null;
+    return value;
+  }
 
   void queuePushBillNavigation(String id) {
     _pendingPushBillSessionId = id;
