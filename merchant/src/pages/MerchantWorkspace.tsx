@@ -7,7 +7,7 @@ import {
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice,
   createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
-  loadPaymentIntents, loadPaymentLinks, loadTeam, MerchantApiKey, MerchantIntent,
+  loadPaymentIntents, loadPaymentLinks, loadTeam, loadSession, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
   MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember,
 } from '../lib/api';
@@ -35,6 +35,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
   const [page, setPage] = useState<Page>('home');
   const [mode, setMode] = useState<'standard' | 'enterprise'>('standard');
   const [businessId, setBusinessId] = useState('');
+  const [businesses, setBusinesses] = useState<{id:string;tradingName:string;merchantCode:string;role?:string}[]>([]);
   const [businessName, setBusinessName] = useState('Your business');
   const [merchantCode, setMerchantCode] = useState('');
   const [access, setAccess] = useState<MerchantBusinessAccess | null>(null);
@@ -44,11 +45,24 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
   const [showUpgrade, setShowUpgrade] = useState(false);
 
   useEffect(() => {
-    import('../lib/api').then(({ loadOverview }) => loadOverview()).then(d => {
-      setBusinessId(d.business.id); setBusinessName(d.business.tradingName); setMerchantCode(d.business.merchantCode); setOwner(d.owner.name || 'Merchant');
-      return loadMerchantBusinessAccess(d.business.id).then(setAccess);
+    loadSession().then(session => {
+      setOwner(session.name || 'Merchant');
+      setBusinesses(session.businesses);
+      const first = session.businesses[0];
+      if (!first) throw new Error('No business workspace is available for this account.');
+      setBusinessId(first.id);
     }).catch(e => setError(e instanceof Error ? e.message : 'Could not load business workspace'));
   }, []);
+
+  useEffect(() => {
+    if (!businessId) return;
+    setError('');
+    loadMerchantBusinessAccess(businessId).then(result => {
+      setAccess(result);
+      setBusinessName(result.business.tradingName);
+      setMerchantCode(result.business.merchantCode);
+    }).catch(e => setError(e instanceof Error ? e.message : 'Could not load business permissions'));
+  }, [businessId]);
 
   const canManage = access?.permissions.manageBusiness ?? false;
   const canFinance = access?.permissions.viewFinance ?? false;
@@ -90,11 +104,11 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
       <div className="sidebar-bottom"><div className="merchant-user"><span className="user-avatar">{owner.split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase()}</span><span><b>{owner}</b><small>{businessName}</small></span></div><button className="signout-link" onClick={onSignOut}>Sign out</button></div>
     </aside>
     <main className="merchant-main">
-      <header className="merchant-topbar"><button className="mobile-menu" onClick={() => setMobileNav(v=>!v)}>☰</button><div><span className="top-eyebrow">{mode === 'standard' ? 'STANDARD WORKSPACE' : 'ENTERPRISE WORKSPACE'}</span><h1>{nav.find(n=>n.id===page)?.label ?? 'Overview'}</h1></div><div className="top-actions"><span className="environment-chip">TEST ENVIRONMENT</span><span className="top-user">{owner}</span></div></header>
+      <header className="merchant-topbar"><button className="mobile-menu" onClick={() => setMobileNav(v=>!v)}>☰</button><div><span className="top-eyebrow">{mode === 'standard' ? 'STANDARD WORKSPACE' : 'ENTERPRISE WORKSPACE'}</span><h1>{nav.find(n=>n.id===page)?.label ?? 'Overview'}</h1></div><div className="top-actions">{businesses.length > 1 && <select className="business-switcher" aria-label="Select business" value={businessId} onChange={e=>{setBusinessId(e.target.value);setPage('home');}}>{businesses.map(b=><option key={b.id} value={b.id}>{b.tradingName}</option>)}</select>}<span className="environment-chip">TEST ENVIRONMENT</span><span className="top-user">{owner}</span></div></header>
       {error && <div className="workspace-error">{error}</div>}
       {!businessId && !error ? <div className="workspace-loading"><div className="skeleton"/><div className="skeleton"/></div> :
         <div className="workspace-content">
-          {page === 'home' && <Dashboard onSignOut={onSignOut}/>}
+          {page === 'home' && (access?.role === 'OWNER' ? <Dashboard onSignOut={onSignOut} businessId={businessId}/> : <StaffHome businessId={businessId} access={access}/>) }
           {page === 'payments' && <PaymentsPage businessId={businessId}/>}
           {page === 'qr' && <QrPage businessName={businessName} merchantCode={merchantCode}/>}
           {page === 'links' && <LinksPage businessId={businessId}/>}
@@ -110,6 +124,27 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
     </main>
     {mobileNav && <button aria-label="Close navigation" className="nav-scrim" onClick={() => setMobileNav(false)}/>}
     {showUpgrade && <div className="workspace-modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setShowUpgrade(false)}><section className="workspace-modal"><button className="modal-x" onClick={()=>setShowUpgrade(false)}>×</button><span className="eyebrow">SUREPESA ENTERPRISE</span><h2>Ready for your next stage?</h2><p>Enterprise brings multi-outlet operations, staff access, POS fleet management and deeper reporting into one workspace.</p><div className="upgrade-list"><span>✓ Multiple outlets and POS devices</span><span>✓ Team roles and outlet assignments</span><span>✓ Advanced business reporting</span><span>✓ Developer API and webhooks</span><span>✓ Bulk payments, when enabled and approved</span></div><div className="notice-inline">Subscription pricing and upgrade approvals are not configured yet. No charge will be made from this preview.</div><div className="modal-actions"><button className="btn" onClick={()=>setShowUpgrade(false)}>Not now</button><button className="btn primary" onClick={()=>{setMode('enterprise');setPage('home');setShowUpgrade(false);}}>Preview Enterprise workspace</button></div></section></div>}
+  </div>;
+}
+
+function StaffHome({ businessId, access }: { businessId: string; access: MerchantBusinessAccess | null }) {
+  const [items,setItems]=useState<MerchantIntent[]>([]);
+  const [report,setReport]=useState<Awaited<ReturnType<typeof loadMerchantSettlements>>|null>(null);
+  const [error,setError]=useState('');
+  useEffect(()=>{
+    loadPaymentIntents(businessId).then(setItems).catch(e=>setError(e instanceof Error?e.message:'Could not load payment activity'));
+    if(access?.permissions.viewFinance) loadMerchantSettlements(businessId).then(setReport).catch(e=>setError(e instanceof Error?e.message:'Could not load finance summary'));
+  },[businessId,access]);
+  return <div className="staff-home">
+    <PageHeading title={access?.role === 'CASHIER' ? 'Your payment desk' : 'Business overview'} description={`Signed in with ${access?.role?.toLowerCase() ?? 'team'} access. Available actions follow your assigned permissions.`}/>
+    <div className="report-summary">
+      <section className="workspace-card"><small>Payment requests visible to you</small><strong>{items.length}</strong></section>
+      {access?.permissions.viewFinance && <section className="workspace-card"><small>Business wallet balance</small><strong>{report ? money(report.walletBalance) : 'Loading…'}</strong></section>}
+      <section className="workspace-card"><small>Assigned outlet</small><strong className="staff-role">{access?.outletId ? 'Assigned outlet' : 'Business-wide'}</strong></section>
+    </div>
+    <section className="workspace-card"><h3>Recent payment requests</h3>{error&&<ErrorNote value={error}/>}
+      {items.length?<div className="table-scroll"><table><thead><tr><th>Reference</th><th>Description</th><th>Amount</th><th>Status</th><th>Created</th></tr></thead><tbody>{items.slice(0,12).map(i=><tr key={i.id}><td className="mono">{i.reference}</td><td>{i.description||'—'}</td><td>{money(i.amount)}</td><td><span className={statusClass(i.status)}>{i.status}</span></td><td>{date(i.createdAt)}</td></tr>)}</tbody></table></div>:<Empty title="No recent payment requests" detail="Payment requests you are allowed to view will appear here."/>}
+    </section>
   </div>;
 }
 
