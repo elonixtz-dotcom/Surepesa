@@ -924,14 +924,15 @@ export async function cancelAgreedSettlement(userId: string, goalId: string, agr
 export async function getGoalFunding(userId: string, goalId: string) {
   const goal = await loadFundedGoal(goalId);
   await activeMember(goal.circleId, userId);
-  const [members, contributions, withdrawals, approvers, accepted, commitments, openDisputeCount] = await Promise.all([
+  const [members, contributions, withdrawals, approvers, accepted, commitments, openDisputeCount, activeSettlement] = await Promise.all([
     prisma.circleMember.findMany({ where: { circleId: goal.circleId, status: 'ACTIVE' }, include: { user: { include: { profile: true } } } }),
     prisma.contributionRecord.groupBy({ by: ['memberId'], where: { goalId, verification: 'PROVIDER_CONFIRMED' }, _sum: { amount: true } }),
-    prisma.circleWithdrawal.findMany({ where: { goalId }, orderBy: { createdAt: 'desc' }, include: { approvals: true, business: { select: { tradingName: true, merchantCode: true } } } }),
+    prisma.circleWithdrawal.findMany({ where: { goalId }, orderBy: { createdAt: 'desc' }, include: { approvals: true, business: { select: { tradingName: true, merchantCode: true } }, settlementAllocation: { select: { agreementId: true } } } }),
     prisma.circleGoalApprover.findMany({ where: { goalId }, select: { userId: true } }),
     prisma.circleGoalPolicyAcceptance.findMany({ where: { goalId, policyVersion: goal.policyVersion }, select: { userId: true } }),
     prisma.circleGoalCommitment.findMany({ where: { goalId } }),
     prisma.circleGoalDispute.count({ where: { goalId, status: 'OPEN' } }),
+    prisma.circleSettlementAgreement.findFirst({ where: { goalId, status: { in: ['PROPOSED', 'AGREED'] } }, select: { id: true, status: true } }),
   ]);
   const paidBy = new Map(contributions.map((c) => [c.memberId, c._sum.amount ?? 0n]));
   const confirmed = [...paidBy.values()].reduce((a, b) => a + b, 0n);
@@ -944,6 +945,7 @@ export async function getGoalFunding(userId: string, goalId: string) {
     goal,
     balance: goal.wallet.balance,
     openDisputeCount,
+    activeSettlement,
     confirmedContributions: confirmed,
     remaining: goal.targetAmount > confirmed ? goal.targetAmount - confirmed : 0n,
     milestone: milestoneReached(confirmed, goal.targetAmount),
