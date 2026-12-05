@@ -6,7 +6,6 @@ import { fromMinorUnits, toMinorUnits } from '../../lib/money';
 import { requireAuth } from '../../middleware/auth';
 import { maskPhone, minorUnitsOf } from '../../services/receipt.service';
 import { getOrCreateBusinessWallet } from '../../services/wallet.service';
-import { refundableAmount, refundPayment } from '../../services/payment.service';
 import { listWorkspaces, PERMISSIONS, requireBusinessRole } from './merchant-access';
 import {
   addTeamMember,
@@ -351,43 +350,6 @@ const csvCell = (v: unknown) => {
 };
 
 /** Transactions CSV (brief §1 Merchant operations). Finance and owners only. */
-businessRouter.post('/:businessId/transactions/:transactionId/refunds', async (req, res) => {
-  await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
-  const transactionId = z.string().uuid().parse(req.params.transactionId);
-  const input = z.object({
-    amount: money,
-    reason: z.string().trim().min(3).max(240),
-  }).parse(req.body);
-  const wallet = await getOrCreateBusinessWallet(prisma, bid(req), CURRENCY);
-  const original = await prisma.transaction.findFirst({
-    where: { id: transactionId, destinationWalletId: wallet.id, type: 'MERCHANT_PAYMENT' },
-    select: { id: true, reference: true, status: true, amount: true, currencyCode: true },
-  });
-  if (!original) throw new AppError('TRANSACTION_NOT_FOUND', 'Merchant payment not found', 404);
-  const remaining = await refundableAmount(original.id);
-  if (remaining <= 0n) throw new AppError('NOT_REFUNDABLE', 'This payment has no refundable balance', 409);
-  const refund = await refundPayment({
-    transactionId: original.id,
-    amount: await minor(input.amount),
-    reason: input.reason,
-    actor: { type: 'USER', id: req.user!.id },
-  });
-  const units = await minorUnitsOf(refund.currencyCode);
-  const remainingAfter = await refundableAmount(original.id);
-  res.status(201).json({
-    id: refund.id,
-    reference: refund.reference,
-    status: refund.status,
-    amount: fromMinorUnits(refund.amount, units),
-    currency: refund.currencyCode,
-    originalTransactionId: original.id,
-    originalReference: original.reference,
-    remainingRefundable: fromMinorUnits(remainingAfter, units),
-    createdAt: refund.createdAt,
-    reason: input.reason,
-  });
-});
-
 businessRouter.get('/:businessId/reports/reconciliation', async (req, res) => {
   await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
   const query = z.object({ day: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional() }).parse(req.query);
