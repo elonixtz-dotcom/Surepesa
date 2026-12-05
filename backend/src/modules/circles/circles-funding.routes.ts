@@ -11,6 +11,11 @@ import {
   executeWithdrawal,
   getGoalFunding,
   requestWithdrawal,
+  raiseGoalDispute,
+  listGoalDisputes,
+  withdrawGoalDispute,
+  proposeDisputeResolution,
+  decideDisputeResolution,
 } from './circles-funding.service';
 
 /**
@@ -140,6 +145,25 @@ circlesFundingRouter.get('/goals/:goalId/funding', async (req, res) => {
     })),
     withdrawals: f.withdrawals.map(presentWithdrawal),
   });
+});
+
+circlesFundingRouter.get('/goals/:goalId/disputes', async (req, res) => {
+  res.json({ items: await listGoalDisputes(req.user!.id, z.string().uuid().parse(req.params.goalId)) });
+});
+circlesFundingRouter.post('/goals/:goalId/disputes', async (req, res) => {
+  const input = z.object({ reason: z.string().trim().min(1).max(1000) }).parse(req.body);
+  res.status(201).json(await raiseGoalDispute(req.user!.id, z.string().uuid().parse(req.params.goalId), input.reason));
+});
+circlesFundingRouter.post('/goals/:goalId/disputes/:disputeId/withdraw', async (req, res) => {
+  res.json(await withdrawGoalDispute(req.user!.id, z.string().uuid().parse(req.params.goalId), z.string().uuid().parse(req.params.disputeId)));
+});
+circlesFundingRouter.post('/goals/:goalId/disputes/:disputeId/resolutions', async (req, res) => {
+  const input = z.object({ terms: z.string().trim().min(1).max(2000) }).parse(req.body);
+  res.status(201).json(await proposeDisputeResolution(req.user!.id, z.string().uuid().parse(req.params.goalId), z.string().uuid().parse(req.params.disputeId), input.terms));
+});
+circlesFundingRouter.post('/goals/:goalId/disputes/:disputeId/resolutions/:resolutionId/decide', async (req, res) => {
+  const input = z.object({ decision: z.enum(['ACCEPT', 'REJECT']) }).parse(req.body);
+  res.json(await decideDisputeResolution(req.user!.id, z.string().uuid().parse(req.params.goalId), z.string().uuid().parse(req.params.disputeId), z.string().uuid().parse(req.params.resolutionId), input.decision));
 });
 
 circlesFundingRouter.post('/goals/:goalId/withdrawals', async (req, res) => {
