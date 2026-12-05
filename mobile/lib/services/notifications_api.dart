@@ -42,6 +42,19 @@ class NotificationsApi {
 
   final ApiClient _api;
 
+  Future<Map<String, dynamic>> registerPushDevice({
+    required String token,
+    required String platform,
+    String? deviceId,
+  }) => _api.post('/v1/me/devices/push', {
+    'token': token,
+    'platform': platform,
+    if (deviceId != null && deviceId.isNotEmpty) 'deviceId': deviceId,
+  });
+
+  Future<void> unregisterPushDevice(String token) =>
+      _api.delete('/v1/me/devices/push', body: {'token': token});
+
   Future<List<AppNotification>> list() async {
     final data = await _api.get('/v1/me/notifications');
     return (data['notifications'] as List<dynamic>)
