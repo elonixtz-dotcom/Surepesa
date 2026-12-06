@@ -238,7 +238,7 @@ casesRouter.get('/pushbill-reconciliation', requirePermission('cases:view'), asy
     prisma.pushBillSession.count({ where }),
     prisma.pushBillSession.findMany({ where, skip, take, orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
       select: { id: true, reference: true, state: true, mode: true, amount: true, currencyCode: true,
-        destinationLabel: true, updatedAt: true, createdAt: true,
+        updatedAt: true, createdAt: true,
         paymentTransaction: { select: { id: true, reference: true, status: true } },
       } }),
   ]);
