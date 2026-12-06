@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../state/app_state.dart';
+import '../../state/funds.dart';
 import '../../state/networks.dart';
 import '../../state/payment_models.dart';
 import '../../widgets/common.dart';
@@ -253,6 +254,15 @@ class _PayFormScreenState extends State<PayFormScreen> {
       return;
     }
     final request = _request();
+    final wallet = AppScope.read(context).me?.walletIn('TZS');
+    final short = flow == PayFlow.deposit ? null : shortfallMessage(wallet, _amount);
+    // Not enough money: stop here rather than let the payment fail. A merchant payment can
+    // still go as a PushBill, where someone else pays.
+    if (short != null && !(flow == PayFlow.merchant && widget.qrToken == null)) {
+      HapticFeedback.mediumImpact();
+      setState(() => _error = short);
+      return;
+    }
     // Only ordinary merchant payments can switch to PushBill here. A scanned
     // checkout or signed QR must retain its original payment semantics.
     if (flow == PayFlow.merchant && widget.qrToken == null) {
@@ -269,7 +279,9 @@ class _PayFormScreenState extends State<PayFormScreen> {
             ListTile(
                 leading: const Icon(Icons.account_balance_wallet_outlined),
                 title: const Text('Pay with Wallet'),
-                subtitle: const Text('Use your own balance'),
+                subtitle: Text(short == null ? 'Use your own balance' : 'Not enough balance for this amount',
+                    style: short == null ? null : const TextStyle(color: SpColors.negative, fontWeight: FontWeight.w600)),
+                enabled: short == null,
                 onTap: () => Navigator.pop(context, 'wallet')),
             ListTile(
                 leading: const Icon(Icons.bolt_rounded, color: Color(0xFF3456BB)),
@@ -300,6 +312,12 @@ class _PayFormScreenState extends State<PayFormScreen> {
         task: () => AppScope.read(context).payments.quote(request),
       );
       if (!mounted) return;
+      // The fee can tip it over: the quote says whether the balance covers amount plus fee.
+      if (!quote.sufficientBalance && flow != PayFlow.deposit) {
+        HapticFeedback.mediumImpact();
+        setState(() => _error = 'Not enough balance for ${quote.total.formatted} including the fee. Add money or enter a smaller amount.');
+        return;
+      }
       setState(() => _step = 2);
       await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ConfirmScreen(request: request, quote: quote)));
       if (mounted) setState(() => _step = 1);
@@ -594,8 +612,15 @@ class _PayFormScreenState extends State<PayFormScreen> {
       const SizedBox(height: 6),
       if (wallet != null && flow != PayFlow.deposit)
         Center(
-          child: Text('Available ${formatMoney(wallet.balance, wallet.currency)}',
-              style: const TextStyle(color: SpColors.inkMuted, fontWeight: FontWeight.w600, fontSize: 12.5)),
+          child: walletCovers(wallet, _amount)
+              ? Text('Available ${formatMoney(wallet.balance, wallet.currency)}',
+                  style: const TextStyle(color: SpColors.inkMuted, fontWeight: FontWeight.w600, fontSize: 12.5))
+              : Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.error_outline_rounded, size: 15, color: SpColors.negative),
+                  const SizedBox(width: 5),
+                  Text('More than your balance of ${formatMoney(wallet.balance, wallet.currency)}',
+                      style: const TextStyle(color: SpColors.negative, fontWeight: FontWeight.w700, fontSize: 12.5)),
+                ]),
         ),
       const SizedBox(height: 12),
       Wrap(alignment: WrapAlignment.center, spacing: 8, children: [

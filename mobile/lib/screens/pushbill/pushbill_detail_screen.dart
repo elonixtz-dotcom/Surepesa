@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
+import '../../state/funds.dart';
 import '../../state/pushbill_models.dart';
 import '../../widgets/common.dart';
 import '../../widgets/feature_journey.dart';
@@ -116,6 +117,15 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
   Future<void> _authorize(PushBillSession s) async {
     if (!mounted || _busy || _error != null || !s.hasReviewableBill || !s.expiresAt.isAfter(DateTime.now())) return;
     final app = AppScope.read(context);
+    // The payer pays from their own wallet: stop here if it can't cover the total, fee included.
+    final total = s.totalFormatted?.replaceAll(RegExp(r'[^0-9.]'), '') ?? s.amountValue;
+    final short =
+        shortfallMessage(app.me?.walletIn('TZS'), minorUnits(total) == null ? s.amountValue : total, includingFee: s.feeFormatted != null);
+    if (short != null) {
+      HapticFeedback.mediumImpact();
+      showError(context, short);
+      return;
+    }
     final idempotencyKey = _authorizationKey ??= newIdempotencyKey();
     _poll?.cancel();
     setState(() => _busy = true);

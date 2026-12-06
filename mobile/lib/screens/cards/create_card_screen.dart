@@ -6,6 +6,7 @@ import '../../core/theme.dart';
 import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
 import '../../state/card_models.dart';
+import '../../state/funds.dart';
 import '../../state/payment_models.dart';
 import '../../widgets/card_palette.dart';
 import '../../widgets/virtual_card_face.dart';
@@ -136,6 +137,7 @@ class _CreateCardScreenState extends State<CreateCardScreen> {
                   prefixText: 'TZS ',
                   helperText: balance == null ? null : 'Available: ${formatMoney(balance, 'TZS')}',
                 ),
+                validator: (v) => (v ?? '').trim().isEmpty ? null : shortfallMessage(AppScope.read(context).me?.walletIn('TZS'), v),
               ),
               const SizedBox(height: 14),
               TextFormField(

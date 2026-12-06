@@ -9,6 +9,7 @@ import '../../services/api_client.dart';
 import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
 import '../../state/card_models.dart';
+import '../../state/funds.dart';
 import '../../widgets/receipt_tile.dart';
 import '../../widgets/card_back.dart';
 import '../../widgets/card_palette.dart';
@@ -121,11 +122,25 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
     final amount = await _askAmount(toCard ? 'Add money to ${card.nickname}' : 'Move back to your wallet');
     if (amount == null || !mounted) return;
     final app = AppScope.read(context);
+    final wallet = app.me?.walletIn('TZS');
+    // Loading more than the wallet holds would only fail: stop before the PIN.
+    final short = toCard ? shortfallMessage(wallet, amount) : null;
+    if (short != null) {
+      HapticFeedback.mediumImpact();
+      _toast(short);
+      return;
+    }
     var summary = toCard ? 'Load TZS $amount onto ${card.nickname}' : 'Move TZS $amount to your wallet';
     if (toCard) {
       try {
         final (quoted, fee, total) = await app.cards.loadQuote(card.id, amount: amount);
         if (!mounted) return;
+        final withFee = shortfallMessage(wallet, total.value, includingFee: true);
+        if (withFee != null) {
+          HapticFeedback.mediumImpact();
+          _toast(withFee);
+          return;
+        }
         summary = 'Load ${quoted.formatted} onto ${card.nickname}\nFee ${fee.formatted} · Total ${total.formatted}';
       } catch (_) {
         // The quote is advisory; if it fails the load still discloses the plain amount.

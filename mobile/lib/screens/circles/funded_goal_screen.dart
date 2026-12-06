@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/format.dart';
 import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
+import '../../state/funds.dart';
 import '../../widgets/common.dart';
 import '../pay/pin_sheet.dart';
 import 'goal_disputes_screen.dart';
@@ -180,6 +181,11 @@ class _FundedGoalScreenState extends State<FundedGoalScreen> {
         }
       }
       final contributionAmount = amount;
+      final short = shortfallMessage(app.me?.walletIn(_currency), decimalOf(BigInt.parse(contributionAmount)));
+      if (short != null) {
+        showError(context, short);
+        return;
+      }
       final key = _pendingKey ?? newIdempotencyKey();
       final result = await showPinSheet<Map<String, dynamic>>(context,
           summary: 'Contribute ${_money(contributionAmount)} to ${_funding!['title']} using simulated wallet funds.', submit: (pin) {
