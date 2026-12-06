@@ -5,6 +5,7 @@ import '../state/models.dart';
 import '../core/theme.dart';
 import '../state/payment_models.dart';
 import '../widgets/common.dart';
+import '../widgets/motion_tile.dart';
 import '../widgets/solara.dart';
 import 'bills_screen.dart';
 import 'cards/cards_screen.dart';
@@ -138,8 +139,7 @@ class _ServicesScreenState extends State<ServicesScreen> {
             title: 'Services',
             child: Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text('Everyday money tools, together in one place.',
-                  style: TextStyle(color: SpColors.onNightSoft, fontSize: 13)),
+              child: Text('Everyday money tools, together in one place.', style: TextStyle(color: SpColors.onNightSoft, fontSize: 13)),
             ),
           ),
           Padding(
@@ -243,22 +243,27 @@ class _ServiceGrid extends StatelessWidget {
         ),
         itemBuilder: (context, index) {
           final service = items[index];
-          return SpCard(
-            padding: const EdgeInsets.all(10),
+          return MotionTile(
+            key: ValueKey(service.action + service.title),
+            index: index,
+            icon: service.icon,
+            label: service.title,
+            motion: _motionFor(service.action),
             onTap: () => onTap(service),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                IconChip(icon: service.icon, color: SpColors.tealDark, background: SpColors.mint, size: 42),
-                const SizedBox(height: 8),
-                Text(service.title,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, height: 1.2)),
-              ],
-            ),
           );
         },
       );
 }
+
+/// Each service's icon acts out what it does when tapped.
+TileMotion _motionFor(String action) => switch (action) {
+      'mobileSend' || 'withdraw' => TileMotion.dash,
+      'send' => TileMotion.nudge,
+      'scan' => TileMotion.scan,
+      'merchant' || 'bills' || 'activity' => TileMotion.wiggle,
+      'receive' => TileMotion.drop,
+      'deposit' => TileMotion.rise,
+      'mobile' || 'pushbill' || 'airtime' => TileMotion.ring,
+      'crossborder' || 'exchange' => TileMotion.spin,
+      _ => TileMotion.pop,
+    };

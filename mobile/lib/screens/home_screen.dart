@@ -7,6 +7,7 @@ import '../state/card_models.dart';
 import '../state/payment_models.dart';
 import '../widgets/aurora_balance_card.dart';
 import '../widgets/common.dart';
+import '../widgets/motion_tile.dart';
 import '../widgets/receipt_tile.dart';
 import 'home_shell.dart';
 import 'airtime_screen.dart';
@@ -106,46 +107,30 @@ class _QuickActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const actions = [
-      (Icons.north_east_rounded, 'Send', PayFlow.mobileSend),
-      (Icons.qr_code_scanner_rounded, 'Pay', PayFlow.merchant),
-      (Icons.add_rounded, 'Add money', PayFlow.deposit),
-      (Icons.account_balance_outlined, 'Withdraw', PayFlow.withdraw),
+      (Icons.north_east_rounded, 'Send', PayFlow.mobileSend, TileMotion.nudge),
+      (Icons.qr_code_scanner_rounded, 'Pay', PayFlow.merchant, TileMotion.scan),
+      (Icons.add_rounded, 'Add money', PayFlow.deposit, TileMotion.rise),
+      (Icons.account_balance_outlined, 'Withdraw', PayFlow.withdraw, TileMotion.sink),
     ];
     return Row(
       children: [
-        for (final (i, (icon, label, flow)) in actions.indexed)
+        for (final (i, (icon, label, flow, motion)) in actions.indexed)
           Expanded(
-            child: Semantics(
-              button: true,
+            child: MotionTile(
+              index: i,
+              icon: icon,
               label: label,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(18),
-                onTap: () => flow == PayFlow.merchant
-                    // Pay opens the camera: scanning is the quickest way to pay a shop.
-                    ? Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ScanQrScreen()))
-                    : openPayFlow(context, flow),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Column(
-                    children: [
-                      Container(
-                        width: 50,
-                        height: 50,
-                        decoration: BoxDecoration(
-                          gradient: i == 0 ? SpColors.brandGradient : null,
-                          color: i == 0 ? null : const Color(0x12FFFFFF),
-                          borderRadius: BorderRadius.circular(18),
-                          border: i == 0 ? null : Border.all(color: const Color(0x1FFFFFFF)),
-                          boxShadow: i == 0 ? const [BoxShadow(color: Color(0x66E03A1E), blurRadius: 18, offset: Offset(0, 6))] : null,
-                        ),
-                        child: Icon(icon, color: Colors.white, size: 20),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xD9FFFFFF))),
-                    ],
-                  ),
-                ),
-              ),
+              motion: motion,
+              card: false,
+              dark: true,
+              featured: i == 0,
+              chipSize: 50,
+              labelSize: 12,
+              maxLines: 1,
+              onTap: () => flow == PayFlow.merchant
+                  // Pay opens the camera: scanning is the quickest way to pay a shop.
+                  ? Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ScanQrScreen()))
+                  : openPayFlow(context, flow),
             ),
           ),
       ],
@@ -159,35 +144,28 @@ class _Shortcuts extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final items = <(IconData, String, Widget Function())>[
-      (Icons.receipt_long_rounded, 'Pay bills', () => const BillsScreen()),
-      (Icons.call_split_rounded, 'PushBill', () => const PushBillListScreen()),
-      (Icons.groups_rounded, 'Circles', () => const CirclesScreen()),
-      (Icons.phone_iphone_rounded, 'Airtime', () => const AirtimeScreen()),
+    final items = <(IconData, String, TileMotion, Widget Function())>[
+      (Icons.receipt_long_rounded, 'Pay bills', TileMotion.wiggle, () => const BillsScreen()),
+      (Icons.call_split_rounded, 'PushBill', TileMotion.ring, () => const PushBillListScreen()),
+      (Icons.groups_rounded, 'Circles', TileMotion.pop, () => const CirclesScreen()),
+      (Icons.phone_iphone_rounded, 'Airtime', TileMotion.ring, () => const AirtimeScreen()),
     ];
     return SpCard(
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
       child: Row(
         children: [
-          for (final (icon, label, screen) in items)
+          for (final (i, (icon, label, motion, screen)) in items.indexed)
             Expanded(
-              child: Semantics(
-                button: true,
+              child: MotionTile(
+                index: i + 4, // after the four money moves above
+                icon: icon,
                 label: label,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen())),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Column(
-                      children: [
-                        IconChip(icon: icon, size: 44),
-                        const SizedBox(height: 8),
-                        Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: SpColors.ink)),
-                      ],
-                    ),
-                  ),
-                ),
+                motion: motion,
+                card: false,
+                chipSize: 44,
+                labelSize: 12,
+                maxLines: 1,
+                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen())),
               ),
             ),
         ],
