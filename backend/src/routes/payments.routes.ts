@@ -11,6 +11,8 @@ import { deposit, payMerchant, purchaseAirtime, sendMobileMoney, sendMoney, with
 import { verifyPin } from '../services/pin.service';
 import { displayMoney, loadReceipt, maskPhone, minorUnitsOf, presentReceipt, railName, receiptInclude, registeredName } from '../services/receipt.service';
 import { getOrCreateUserWallet } from '../services/wallet.service';
+import { resolveScannedCode } from '../services/qr-resolve.service';
+import { payIntentWithWallet } from '../modules/gateway/gateway.service';
 
 /**
  * Customer payments: /v1/payments, /v1/transactions, /v1/payment-methods
@@ -208,6 +210,27 @@ paymentsRouter.post('/payments/merchant', async (req, res) => {
     qrCodeId,
   });
   res.status(201).json(await receipt(txn, req.user!.id));
+});
+
+// ───────────────────────── Scan to pay ─────────────────────────
+
+/** What a QR code the customer scanned is: a person, a merchant or a payment request. */
+paymentsRouter.post('/payments/qr/resolve', async (req, res) => {
+  const { payload } = z.object({ payload: z.string().trim().min(1).max(1024) }).parse(req.body);
+  res.json(await resolveScannedCode(payload, req.user!.id));
+});
+
+/** Pays a scanned payment request (a POS or checkout code) from the wallet, with the PIN. */
+paymentsRouter.post('/payments/qr/request', async (req, res) => {
+  const input = z.object({ checkoutToken: z.string().trim().min(8).max(64), pin }).parse(req.body);
+  const intent = await payIntentWithWallet(req.user!.id, input.checkoutToken, input.pin);
+  const attempt = await prisma.paymentAttempt.findFirst({
+    where: { intentId: intent.id, payerUserId: req.user!.id, transactionId: { not: null } },
+    orderBy: { createdAt: 'desc' },
+    select: { transactionId: true },
+  });
+  if (!attempt?.transactionId) throw new AppError('PAYMENT_FAILED', 'The payment could not be completed', 422);
+  res.status(201).json(await loadReceipt(attempt.transactionId, req.user!.id));
 });
 
 paymentsRouter.post('/payments/withdraw', async (req, res) => {
