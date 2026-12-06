@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { api, Page, Permission } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { initials } from '../lib/format';
+import { CommandPalette } from './CommandPalette';
 
 interface NavItem {
   to: string;
@@ -41,7 +42,44 @@ export function Layout() {
   const location = useLocation();
   const [counts, setCounts] = useState<Record<string, number>>({});
 
-  // Badge counts refresh on navigation so queues stay current without polling.
+  const [palette, setPalette] = useState(false);
+  const [refreshedAt, setRefreshedAt] = useState<Date | null>(null);
+
+  // Ctrl/⌘ K opens the command palette from anywhere.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPalette((p) => !p);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // The page header gets a hairline once content scrolls under it.
+  useEffect(() => {
+    const onScroll = () => document.body.classList.toggle('scrolled', window.scrollY > 4);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // Queue badges refresh on navigation and every 45 seconds while the tab is visible,
+  // so new KYC cases, approvals and escalations show up without a reload.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') setTick((t) => t + 1);
+    }, 45_000);
+    const onVisible = () => document.visibilityState === 'visible' && setTick((t) => t + 1);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
   useEffect(() => {
     const load = async () => {
       const next: Record<string, number> = {};
@@ -56,9 +94,10 @@ export function Layout() {
         can('cases:manage') && api<Page<unknown>>('/cases?mine=1&open=1&pageSize=5').then((r) => (next.myCases = r.total)),
       ]).catch(() => undefined);
       setCounts(next);
+      setRefreshedAt(new Date());
     };
     void load();
-  }, [location.pathname, can]);
+  }, [location.pathname, can, tick]);
 
   const section = (title: string, items: NavItem[]) => {
     const visible = items.filter((i) => can(i.permission));
@@ -87,6 +126,9 @@ export function Layout() {
             <small>Back Office</small>
           </div>
         </div>
+        <button className="palette-trigger" onClick={() => setPalette(true)} aria-label="Open command palette">
+          <span aria-hidden="true">⌕</span> Search… <kbd>Ctrl K</kbd>
+        </button>
         {section('System control', CONTROL)}
         {section('Customer service', SERVICE)}
         {section('Payments', MONEY)}
@@ -94,14 +136,19 @@ export function Layout() {
           <div className="avatar">{initials(staff!.fullName)}</div>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{staff!.fullName}</div>
-            <div className="muted" style={{ fontSize: 12 }}>{staff!.roleLabel}</div>
+            <div className="muted" style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }} title={refreshedAt ? `Queues refreshed ${refreshedAt.toLocaleTimeString()}` : undefined}>
+              <span className="live-dot" aria-hidden="true" /> {staff!.roleLabel} · live
+            </div>
           </div>
           <button className="btn sm" onClick={signOut} title="Sign out" aria-label="Sign out">⏻</button>
         </div>
       </aside>
       <main className="main">
-        <Outlet />
+        <div className="page" key={location.pathname}>
+          <Outlet />
+        </div>
       </main>
+      <CommandPalette targets={[...CONTROL, ...SERVICE, ...MONEY]} open={palette} onClose={() => setPalette(false)} />
     </div>
   );
 }
