@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, CaseSummary, Txn } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { ago, day, humanize, initials, money, when } from '../lib/format';
+import { AccountStatusActions } from '../components/AccountStatus';
 import { Badge, ErrorBox, Loading, PageHead, ReasonModal, toast, TxnTable, useApi } from '../components/ui';
 
 interface Customer360 {
@@ -32,7 +33,6 @@ export function CustomerDetailPage() {
   const { can } = useAuth();
   const { data: c, error, loading, reload } = useApi(() => api<Customer360>(`/customers/${id}`), [id]);
   const [newCase, setNewCase] = useState(false);
-  const [statusChange, setStatusChange] = useState<'SUSPENDED' | 'ACTIVE' | null>(null);
   const [pinReset, setPinReset] = useState(false);
 
   if (error != null) return <ErrorBox error={error} />;
@@ -51,11 +51,7 @@ export function CustomerDetailPage() {
             {can('customers:reset-pin') && c.pinSet && (
               <button className="btn" onClick={() => setPinReset(true)}>Reset PIN</button>
             )}
-            {can('customers:status') && (
-              c.status === 'SUSPENDED'
-                ? <button className="btn" onClick={() => setStatusChange('ACTIVE')}>Reactivate account</button>
-                : <button className="btn danger" onClick={() => setStatusChange('SUSPENDED')}>Suspend account</button>
-            )}
+            <AccountStatusActions customer={c} onChanged={reload} />
             {can('cases:manage') && <button className="btn primary" onClick={() => setNewCase(true)}>Open case</button>}
           </>
         }
@@ -132,21 +128,6 @@ export function CustomerDetailPage() {
             reload();
           }}
           onClose={() => setPinReset(false)}
-        />
-      )}
-      {statusChange && (
-        <ReasonModal
-          title={statusChange === 'SUSPENDED' ? `Suspend ${c.name}?` : `Reactivate ${c.name}?`}
-          description={statusChange === 'SUSPENDED' ? 'The customer will be blocked from all payments until reactivated.' : 'The customer will be able to use their wallet again.'}
-          label="Reason (recorded in the audit log)"
-          confirmLabel={statusChange === 'SUSPENDED' ? 'Suspend' : 'Reactivate'}
-          danger={statusChange === 'SUSPENDED'}
-          onConfirm={async (reason) => {
-            await api(`/customers/${c.id}/status`, { method: 'POST', body: { status: statusChange, reason } });
-            toast(statusChange === 'SUSPENDED' ? 'Account suspended.' : 'Account reactivated.');
-            reload();
-          }}
-          onClose={() => setStatusChange(null)}
         />
       )}
     </>

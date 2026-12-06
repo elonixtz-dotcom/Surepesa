@@ -9,6 +9,7 @@ import { casesRouter } from './routes/cases.routes';
 import { customersRouter } from './routes/customers.routes';
 import { merchantsRouter } from './routes/merchants.routes';
 import { kycReviewRouter } from './routes/kyc.routes';
+import { kycOversightRouter } from './routes/kyc-oversight.routes';
 import { overviewRouter } from './routes/overview.routes';
 import { transactionsRouter } from './routes/transactions.routes';
 import { railsRouter } from './routes/rails.routes';
@@ -60,6 +61,7 @@ adminRouter.use(merchantsRouter);
 adminRouter.use(transactionsRouter);
 adminRouter.use(casesRouter);
 adminRouter.use(approvalsRouter);
+adminRouter.use(kycOversightRouter); // before kycReviewRouter: /kyc/reports is not an id
 adminRouter.use(kycReviewRouter);
 adminRouter.use(railsRouter);
 adminRouter.use(reportsRouter);

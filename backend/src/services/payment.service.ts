@@ -7,7 +7,7 @@ import {
   User,
 } from '@prisma/client';
 import { prisma, TX_OPTIONS } from '../lib/prisma';
-import { AppError, PaymentRejectedError } from '../lib/errors';
+import { AppError, PaymentRejectedError, SUSPENDED_MESSAGE } from '../lib/errors';
 import { newTransactionReference } from '../lib/reference';
 import { LedgerLine, postLedgerLines } from './ledger.service';
 import { quoteFee } from './fee.service';
@@ -47,6 +47,7 @@ export const SYSTEM: Actor = { type: 'SYSTEM' };
 
 /** Rules a user must meet before money can leave their wallet. */
 export function assertCanSend(user: User): void {
+  if (user.status === 'SUSPENDED') throw new PaymentRejectedError('ACCOUNT_SUSPENDED', SUSPENDED_MESSAGE);
   if (user.status !== 'ACTIVE') {
     throw new PaymentRejectedError('ACCOUNT_NOT_ACTIVE', 'Your account is not active');
   }

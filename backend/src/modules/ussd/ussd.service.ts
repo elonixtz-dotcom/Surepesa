@@ -1,5 +1,5 @@
 import { prisma } from '../../lib/prisma';
-import { AppError } from '../../lib/errors';
+import { AppError, SUSPENDED_MESSAGE } from '../../lib/errors';
 import { formatMoney, toMinorUnits } from '../../lib/money';
 import { payMerchant, sendMoney } from '../../services/payment.service';
 import { verifyPin } from '../../services/pin.service';
@@ -45,6 +45,7 @@ export async function handleUssd(req: UssdRequest): Promise<string> {
     update: {},
     create: { sessionId: req.sessionId, phoneNumber: phone, userId: user?.id },
   });
+  if (user?.status === 'SUSPENDED') return end(SUSPENDED_MESSAGE);
   if (!user || user.status !== 'ACTIVE') return end('This number is not registered on SurePesa. Download the app to sign up.');
 
   const parts = req.text === '' ? [] : req.text.split('*');

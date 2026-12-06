@@ -7,9 +7,13 @@ import { putObject } from '../../lib/storage';
 import { NidaAdapter, NidaLookupResult, simulatedNida } from '../../providers/simulated-nida';
 import { BiometricAdapter, simulatedBiometrics } from '../../providers/simulated-biometrics';
 import { sha256Hex, safeEqualHex } from '../../lib/secrets';
+import { audit } from '../../admin/audit';
 import {
+  AutoDecision,
+  CheckEvidence,
   ageOn,
   compareNames,
+  decideAutomatically,
   faceMatchDecision,
   livenessDecision,
   LIVENESS_SESSION_SECONDS,
@@ -18,7 +22,6 @@ import {
   MINIMUM_AGE,
   ninDateOfBirth,
   normaliseNin,
-  overallDecision,
   TIER_LIMITS,
 } from './kyc.rules';
 
@@ -29,8 +32,12 @@ import {
  *      first and last name. One NIDA identity per SurePesa account.
  *   2. Selfie: a fresh capture session (nonce, 5 minutes), liveness, and a face match against
  *      the registry photo. Replayed images are refused.
- *   3. Decision: everything passed → approved automatically at TIER_2. A clear identity
- *      failure → rejected. Anything inconclusive → a compliance officer decides.
+ *   3. Decision (`decideAutomatically`): every rule clearly met → approved automatically at
+ *      TIER_2. Anything else (a failed, inconclusive or missing check, or KYC_AUTO_APPROVE off)
+ *      → a compliance officer decides. The engine never rejects anyone.
+ *
+ * Every automatic decision is stored on the submission (`autoDecision`) and written to the
+ * audit log with its reasons, thresholds and the provider evidence it relied on.
  *
  * Every check is stored (KycCheck) with its score and reason; registry fields are staff-only.
  */
@@ -44,6 +51,32 @@ export function setKycAdapters(a: { nida?: NidaAdapter; biometrics?: BiometricAd
 }
 
 export const ninHash = (nin: string) => sha256Hex(`surepesa-nin:${nin}`);
+
+const autoConfig = () => ({
+  enabled: env.KYC_AUTO_APPROVE === 'true',
+  livenessPass: env.KYC_LIVENESS_PASS,
+  faceMatchPass: env.KYC_FACE_MATCH_PASS,
+});
+
+function evidenceOf(c: KycCheck): CheckEvidence {
+  const d = c.details as { providerRef?: string } | null;
+  return { checkId: c.id, kind: c.kind, provider: c.provider, status: c.status, score: c.score, reasonCode: c.reasonCode, providerRef: d?.providerRef ?? null };
+}
+
+/** Stores the engine's verdict on the submission and in the audit log (actor: SYSTEM). */
+async function recordAutoDecision(db: Prisma.TransactionClient, submissionId: string, userId: string, decision: AutoDecision, extra: Record<string, string> = {}) {
+  await db.kycSubmission.update({ where: { id: submissionId }, data: { autoDecision: decision as unknown as Prisma.InputJsonValue } });
+  await audit(
+    {
+      actorType: 'SYSTEM',
+      action: decision.outcome === 'APPROVE' ? 'KYC_AUTO_APPROVED' : 'KYC_AUTO_REFERRED',
+      entityType: 'KycSubmission',
+      entityId: submissionId,
+      after: { userId, ...extra, ...(decision as unknown as Record<string, Prisma.InputJsonValue>) },
+    },
+    db,
+  );
+}
 const maskNin = (nin: string) => `${nin.slice(0, 4)}****${nin.slice(-2)}`;
 
 const OPEN_STAGES = ['AWAITING_SELFIE', 'IN_REVIEW', 'DETAILS'] as const;
@@ -110,6 +143,14 @@ async function supersede(tx: Prisma.TransactionClient, id: string): Promise<void
     where: { id },
     data: { status: 'REJECTED', stage: 'DECIDED', decisionSource: 'AUTOMATED', rejectionReason: 'Replaced by a newer attempt', livenessNonce: null },
   });
+  await audit({ actorType: 'SYSTEM', action: 'KYC_SUBMISSION_SUPERSEDED', entityType: 'KycSubmission', entityId: id, after: { reason: 'Customer started a new attempt' } }, tx);
+}
+
+/** A case the customer may still replace: no selfie yet, or referred straight after a NIDA mismatch. */
+function replaceable(s: KycSubmission): boolean {
+  if (s.stage === 'AWAITING_SELFIE') return true;
+  const d = s.autoDecision as { step?: string } | null;
+  return s.stage === 'IN_REVIEW' && s.selfieAttempts === 0 && d?.step === 'NIDA';
 }
 
 export async function closeAbandonedSubmission(userId: string): Promise<void> {
@@ -143,7 +184,7 @@ export async function startNidaVerification(userId: string, input: NidaInput) {
   }
 
   const open = await openSubmission(userId);
-  if (open && open.stage !== 'AWAITING_SELFIE') {
+  if (open && !replaceable(open)) {
     throw new AppError('KYC_ALREADY_PENDING', 'A verification is already being reviewed', 409);
   }
   const recentLookups = await prisma.kycCheck.count({
@@ -194,6 +235,8 @@ export async function startNidaVerification(userId: string, input: NidaInput) {
   }
 
   const nidaCheck = checks[0]!;
+  // A clear NIDA mismatch is never rejected automatically: the case goes to an officer, and the
+  // customer may correct a typing mistake and try again (within the daily lookup limit).
   const failed = nidaCheck.status === 'FAILED';
   const alreadyApproved = user.kycStatus === 'APPROVED'; // TIER_1 upgrading to TIER_2
   const fullName = [input.firstName, input.middleName, input.lastName].filter(Boolean).join(' ');
@@ -208,23 +251,35 @@ export async function startNidaVerification(userId: string, input: NidaInput) {
         idType: 'NATIONAL_ID',
         idNumber: nin,
         declaredData: { firstName: input.firstName, middleName: input.middleName ?? null, lastName: input.lastName },
-        status: failed ? 'REJECTED' : 'PENDING',
-        stage: failed ? 'DECIDED' : 'AWAITING_SELFIE',
-        decisionSource: failed ? 'AUTOMATED' : null,
-        reviewedAt: failed ? new Date() : null,
-        rejectionReason: failed ? CUSTOMER_REASONS[nidaCheck.reasonCode!] ?? 'We could not verify this NIDA number' : null,
+        status: 'PENDING',
+        stage: failed ? 'IN_REVIEW' : 'AWAITING_SELFIE',
         checks: { create: checks.map((c) => ({ ...c, provider: c.kind === 'DUPLICATE_IDENTITY' ? 'SUREPESA' : nida.name })) },
       },
+      include: { checks: true },
     });
-    if (!alreadyApproved) await tx.user.update({ where: { id: userId }, data: { kycStatus: failed ? 'REJECTED' : 'PENDING' } });
+    if (failed) {
+      const decision = decideAutomatically('NIDA', [...latestChecks(created.checks).values()].map(evidenceOf), autoConfig());
+      await recordAutoDecision(tx, created.id, userId, decision);
+    }
+    if (!alreadyApproved) await tx.user.update({ where: { id: userId }, data: { kycStatus: 'PENDING' } });
     return created;
   }, TX_OPTIONS);
 
+  if (failed) {
+    const hint = CUSTOMER_REASONS[nidaCheck.reasonCode!] ?? 'We could not confirm this NIDA number automatically.';
+    await notify(userId, 'Verification in review', 'A SurePesa officer is checking your details. This usually takes less than one working day.');
+    return {
+      submissionId: submission.id,
+      outcome: 'IN_REVIEW' as const,
+      nidaStatus: nidaCheck.status, // PASSED / REVIEW / ERROR / FAILED; never the registry's data
+      message: `${hint} If you made a typing mistake, correct it and try again. Otherwise a SurePesa officer will review your details.`,
+    };
+  }
   return {
     submissionId: submission.id,
-    outcome: failed ? ('REJECTED' as const) : ('SELFIE_REQUIRED' as const),
-    nidaStatus: nidaCheck.status, // PASSED / REVIEW / ERROR / FAILED; never the registry's data
-    message: failed ? submission.rejectionReason : 'Your NIDA number checks out. Now take a selfie so we can confirm it is you.',
+    outcome: 'SELFIE_REQUIRED' as const,
+    nidaStatus: nidaCheck.status,
+    message: 'Your NIDA number checks out. Now take a selfie so we can confirm it is you.',
   };
 }
 
@@ -278,15 +333,16 @@ export async function submitSelfie(userId: string, submissionId: string, nonce: 
   const extension = mimeType === 'image/png' ? 'png' : 'jpg';
   const storageKey = `users/${userId}/kyc/${s.id}/selfie-${randomUUID()}.${extension}`;
   await putObject(env.KYC_BUCKET, storageKey, image, mimeType);
-  await prisma.kycDocument.create({ data: { submissionId: s.id, type: 'SELFIE', storageKey, mimeType, sizeBytes: image.length, sha256: digest } });
+  const selfieDoc = await prisma.kycDocument.create({ data: { submissionId: s.id, type: 'SELFIE', storageKey, mimeType, sizeBytes: image.length, sha256: digest } });
 
   const nidaCheck = s.checks.filter((c) => c.kind === 'NIDA_LOOKUP').at(-1);
   const photoRef = (nidaCheck?.details as { photoRef?: string } | null)?.photoRef;
 
+  const cfg = autoConfig();
   const live = replay ? { score: 0, reasonCode: 'REPLAY_DETECTED' as const } : await biometrics.liveness(image, mimeType);
-  const liveStatus: KycCheckStatus = replay ? 'FAILED' : live.reasonCode && live.reasonCode !== 'LOW_QUALITY' ? 'FAILED' : livenessDecision(live.score);
+  const liveStatus: KycCheckStatus = replay ? 'FAILED' : live.reasonCode && live.reasonCode !== 'LOW_QUALITY' ? 'FAILED' : livenessDecision(live.score, cfg.livenessPass);
   const face = photoRef ? await biometrics.faceMatch(image, photoRef) : null;
-  const faceStatus: KycCheckStatus = face ? faceMatchDecision(face.score) : 'ERROR';
+  const faceStatus: KycCheckStatus = face ? faceMatchDecision(face.score, cfg.faceMatchPass) : 'ERROR';
 
   await prisma.kycCheck.createMany({
     data: [
@@ -313,17 +369,28 @@ export async function submitSelfie(userId: string, submissionId: string, nonce: 
   }
 
   const all = await prisma.kycCheck.findMany({ where: { submissionId: s.id } });
-  const decision = selfieFailed ? 'REVIEW' : overallDecision([...latestChecks(all).values()].map((c) => c.status));
-  if (decision === 'APPROVE') {
+  let decision = decideAutomatically('SELFIE', [...latestChecks(all).values()].map(evidenceOf), cfg);
+  const selfieRef = { selfieDocumentId: selfieDoc.id, selfieSha256: digest };
+  if (decision.outcome === 'APPROVE') {
     try {
-      await approve(s.id, userId, 'TIER_2', 'AUTOMATED', null);
+      const approved = decision;
+      await prisma.$transaction(async (tx) => {
+        await approve(s.id, userId, 'TIER_2', 'AUTOMATED', null, tx);
+        await recordAutoDecision(tx, s.id, userId, approved, selfieRef);
+      }, TX_OPTIONS);
+      await notify(userId, 'Identity verified', 'You are fully verified. Higher limits are now active.');
       return { outcome: 'APPROVED', kycTier: 'TIER_2' };
     } catch (err) {
       // Another account claimed this NIN in the meantime: let a person look at it.
       if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
+      decision = { ...decision, outcome: 'REVIEW', tier: null, reasons: [{ code: 'NIN_ON_ANOTHER_ACCOUNT', detail: 'This NIN was verified on another account while this one was being checked' }] };
     }
   }
-  await prisma.kycSubmission.update({ where: { id: s.id }, data: { stage: 'IN_REVIEW' } });
+  const referred = decision;
+  await prisma.$transaction(async (tx) => {
+    await tx.kycSubmission.update({ where: { id: s.id }, data: { stage: 'IN_REVIEW' } });
+    await recordAutoDecision(tx, s.id, userId, referred, selfieRef);
+  }, TX_OPTIONS);
   await notify(userId, 'Verification in review', 'Thanks! A SurePesa officer is checking your details. This usually takes less than one working day.');
   return { outcome: 'IN_REVIEW', message: 'A SurePesa officer will finish checking your details, usually within one working day.' };
 }
@@ -372,17 +439,30 @@ async function approve(
   }
 }
 
-/** Compliance officer's decision (admin route). Returns the tier granted, if approved. */
+/**
+ * Compliance officer's decision (admin route). Returns the tier granted, if approved.
+ *
+ * An officer may also reject a case the engine approved automatically (`revoked`): the
+ * customer loses their verification (TIER_0) and the NIN is released from the account.
+ */
 export async function applyManualDecision(
   tx: Prisma.TransactionClient,
   submissionId: string,
   adminId: string,
   decision: 'APPROVED' | 'REJECTED',
   reason?: string,
-): Promise<{ tier: 'TIER_1' | 'TIER_2' | null }> {
+): Promise<{ tier: 'TIER_1' | 'TIER_2' | null; revoked?: boolean }> {
   await tx.$queryRaw`SELECT id FROM kyc_submissions WHERE id = ${submissionId}::uuid FOR UPDATE`;
   const s = await tx.kycSubmission.findUnique({ where: { id: submissionId }, include: { checks: true, documents: { select: { type: true } } } });
   if (!s) throw new AppError('KYC_NOT_FOUND', 'Submission not found', 404);
+  if (decision === 'REJECTED' && s.status === 'APPROVED' && s.decisionSource === 'AUTOMATED' && s.userId) {
+    await tx.kycSubmission.update({
+      where: { id: s.id },
+      data: { status: 'REJECTED', decisionSource: 'MANUAL', reviewedById: adminId, reviewedAt: new Date(), rejectionReason: reason ?? null },
+    });
+    await tx.user.update({ where: { id: s.userId }, data: { kycStatus: 'REJECTED', kycTier: 'TIER_0', nationalIdHash: null } });
+    return { tier: null, revoked: true };
+  }
   if (s.status !== 'PENDING') throw new AppError('ALREADY_REVIEWED', `Submission is already ${s.status.toLowerCase()}`, 409);
   if (decision === 'APPROVED') {
     if (s.businessId && (s.stage !== 'IN_REVIEW' || !s.documents.some(d => d.type === 'BUSINESS_REGISTRATION' || d.type === 'TIN_CERTIFICATE'))) {

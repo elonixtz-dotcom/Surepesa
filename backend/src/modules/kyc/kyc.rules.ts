@@ -66,12 +66,14 @@ export const LIVENESS_REVIEW = 50;
 export const FACE_MATCH_PASS = 85;
 export const FACE_MATCH_REVIEW = 65;
 
-export function livenessDecision(score: number): KycCheckStatus {
-  return score >= LIVENESS_PASS ? 'PASSED' : score >= LIVENESS_REVIEW ? 'REVIEW' : 'FAILED';
+/** `pass` may be raised by configuration (KYC_LIVENESS_PASS), never lowered below LIVENESS_PASS. */
+export function livenessDecision(score: number, pass = LIVENESS_PASS): KycCheckStatus {
+  return score >= Math.max(pass, LIVENESS_PASS) ? 'PASSED' : score >= LIVENESS_REVIEW ? 'REVIEW' : 'FAILED';
 }
 
-export function faceMatchDecision(score: number): KycCheckStatus {
-  return score >= FACE_MATCH_PASS ? 'PASSED' : score >= FACE_MATCH_REVIEW ? 'REVIEW' : 'FAILED';
+/** `pass` may be raised by configuration (KYC_FACE_MATCH_PASS), never lowered below FACE_MATCH_PASS. */
+export function faceMatchDecision(score: number, pass = FACE_MATCH_PASS): KycCheckStatus {
+  return score >= Math.max(pass, FACE_MATCH_PASS) ? 'PASSED' : score >= FACE_MATCH_REVIEW ? 'REVIEW' : 'FAILED';
 }
 
 /** A customer may retry a failed selfie this many times before a person takes over. */
@@ -88,6 +90,123 @@ export function overallDecision(statuses: KycCheckStatus[]): 'APPROVE' | 'REJECT
   if (statuses.length && statuses.every((s) => s === 'PASSED')) return 'APPROVE';
   if (statuses.includes('FAILED')) return 'REJECT';
   return 'REVIEW';
+}
+
+// ─────────────────────── automatic decision ───────────────────────
+
+export const AUTO_DECISION_RULES_VERSION = 'kyc-auto-v1';
+
+export interface AutoDecisionConfig {
+  /** KYC_AUTO_APPROVE: when off, every case goes to a person, however clean. */
+  enabled: boolean;
+  livenessPass: number;
+  faceMatchPass: number;
+}
+
+/** What the engine saw for one check: enough for an officer or auditor to trace it to the provider. */
+export interface CheckEvidence {
+  checkId: string;
+  kind: string;
+  provider: string;
+  status: KycCheckStatus;
+  score: number | null;
+  reasonCode: string | null;
+  providerRef?: string | null;
+}
+
+/** One reason a case could not be approved automatically, in words an officer can act on. */
+export interface ReviewReason {
+  code: string;
+  detail: string;
+}
+
+export interface AutoDecision {
+  rulesVersion: string;
+  /** NIDA: decided right after the registry lookup; SELFIE: after liveness and face match. */
+  step: 'NIDA' | 'SELFIE';
+  outcome: 'APPROVE' | 'REVIEW';
+  tier: 'TIER_2' | null;
+  reasons: ReviewReason[];
+  thresholds: { livenessPass: number; faceMatchPass: number };
+  autoApproveEnabled: boolean;
+  evidence: CheckEvidence[];
+  decidedAt: string;
+}
+
+const NIDA_REASONS: Record<string, string> = {
+  NIN_NOT_FOUND: 'NIDA has no record of this NIN',
+  NAME_MISMATCH: 'Declared first or last name differs from the NIDA record',
+  DOB_MISMATCH: 'Declared date of birth differs from the NIDA record',
+  MIDDLE_NAME_DIFFERS: 'Declared middle name differs from the NIDA record',
+  PROVIDER_UNAVAILABLE: 'NIDA did not answer; identity not confirmed',
+};
+
+/**
+ * The automatic KYC decision. It can only APPROVE (every rule clearly met) or send the case
+ * to a person (REVIEW) with the reasons; it never rejects. Rules, all required:
+ *
+ *   1. KYC_AUTO_APPROVE is on.
+ *   2. NIDA: the NIN exists, the date of birth and first + last names match (PASSED).
+ *   3. Liveness: PASSED and score >= the liveness threshold; no spoof, replay or low quality.
+ *   4. Face match against the NIDA photo: PASSED and score >= the face-match threshold.
+ *   5. The NIN is not verified on another SurePesa account.
+ *   6. No provider error on any check.
+ *
+ * `checks` holds the latest check of each kind.
+ */
+export function decideAutomatically(step: 'NIDA' | 'SELFIE', checks: CheckEvidence[], config: AutoDecisionConfig, now = new Date()): AutoDecision {
+  const thresholds = {
+    livenessPass: Math.max(config.livenessPass, LIVENESS_PASS),
+    faceMatchPass: Math.max(config.faceMatchPass, FACE_MATCH_PASS),
+  };
+  const by = new Map(checks.map((c) => [c.kind, c]));
+  const reasons: ReviewReason[] = [];
+
+  const nida = by.get('NIDA_LOOKUP');
+  if (!nida) reasons.push({ code: 'NIDA_NOT_CHECKED', detail: 'No NIDA lookup on record' });
+  else if (nida.status !== 'PASSED') {
+    const code = nida.reasonCode ?? (nida.status === 'ERROR' ? 'PROVIDER_UNAVAILABLE' : 'NIDA_NOT_PASSED');
+    reasons.push({ code, detail: NIDA_REASONS[code] ?? `NIDA check ${nida.status.toLowerCase()}` });
+  }
+
+  const dup = by.get('DUPLICATE_IDENTITY');
+  if (dup && dup.status !== 'PASSED') reasons.push({ code: 'NIN_ON_ANOTHER_ACCOUNT', detail: 'This NIN is already verified on another SurePesa account' });
+
+  if (step === 'NIDA') {
+    reasons.push({ code: 'SELFIE_NOT_TAKEN', detail: 'Stopped before the selfie: liveness and face match did not run' });
+  } else {
+    const live = by.get('LIVENESS');
+    if (!live) reasons.push({ code: 'LIVENESS_NOT_CHECKED', detail: 'No liveness check on record' });
+    else if (live.status !== 'PASSED' || (live.score ?? 0) < thresholds.livenessPass) {
+      reasons.push({
+        code: live.reasonCode ?? (live.status === 'ERROR' ? 'PROVIDER_ERROR' : 'LIVENESS_BELOW_THRESHOLD'),
+        detail: `Liveness ${live.status.toLowerCase()}, score ${live.score ?? '-'} (needs ${thresholds.livenessPass})`,
+      });
+    }
+    const face = by.get('FACE_MATCH');
+    if (!face) reasons.push({ code: 'FACE_MATCH_NOT_CHECKED', detail: 'No face match on record' });
+    else if (face.status !== 'PASSED' || (face.score ?? 0) < thresholds.faceMatchPass) {
+      reasons.push({
+        code: face.reasonCode ?? (face.status === 'ERROR' ? 'PROVIDER_ERROR' : 'FACE_MATCH_BELOW_THRESHOLD'),
+        detail: `Face match ${face.status.toLowerCase()}, score ${face.score ?? '-'} (needs ${thresholds.faceMatchPass})`,
+      });
+    }
+  }
+
+  if (!config.enabled) reasons.push({ code: 'AUTO_APPROVE_DISABLED', detail: 'Automatic approval is switched off (KYC_AUTO_APPROVE=false)' });
+
+  const approve = reasons.length === 0;
+  return {
+    rulesVersion: AUTO_DECISION_RULES_VERSION,
+    step,
+    outcome: approve ? 'APPROVE' : 'REVIEW',
+    tier: approve ? 'TIER_2' : null,
+    reasons,
+    thresholds,
+    autoApproveEnabled: config.enabled,
+    evidence: checks,
+    decidedAt: now.toISOString(),
+  };
 }
 
 // ─────────────────────── limits ───────────────────────

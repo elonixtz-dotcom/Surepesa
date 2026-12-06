@@ -6,6 +6,7 @@ import { AppError } from '../../lib/errors';
 import { audit } from '../audit';
 import { requirePermission } from '../auth';
 import { can } from '../permissions';
+import { requestReactivation, suspendUser } from '../suspension';
 import { displayName, mask, money, pageParams, presentTransaction, transactionListInclude } from '../present';
 
 export const customersRouter = Router();
@@ -150,31 +151,21 @@ const statusSchema = z.object({
   reason: z.string().trim().min(5).max(500),
 });
 
-/** Suspend or reactivate an account (Compliance / System Controller). */
+/**
+ * Suspend or reactivate an account (Compliance / System Controller).
+ *
+ * Suspending takes effect at once: it only ever stops money moving, so a single officer may
+ * contain a suspected fraud. Lifting a suspension is maker-checker (SOP §9, §16): this files a
+ * USER_REACTIVATION request that a different officer must approve (see oversight routes).
+ */
 customersRouter.post('/customers/:id/status', requirePermission('customers:status'), async (req, res) => {
   const { status, reason } = statusSchema.parse(req.body);
   const id = String(req.params.id);
-  const user = await prisma.user.findUnique({ relationLoadStrategy: 'join', where: { id } });
-  if (!user) throw new AppError('CUSTOMER_NOT_FOUND', 'Customer not found', 404);
-  if (user.status === status) throw new AppError('NO_CHANGE', `Account is already ${status.toLowerCase()}`, 409);
-
-  const updated = await prisma.$transaction(async (tx) => {
-    const u = await tx.user.update({ where: { id }, data: { status } });
-    await audit(
-      {
-        actorId: req.admin!.id,
-        action: status === 'SUSPENDED' ? 'USER_SUSPENDED' : 'USER_REACTIVATED',
-        entityType: 'User',
-        entityId: id,
-        before: { status: user.status },
-        after: { status, reason },
-        ipAddress: req.ip,
-      },
-      tx,
-    );
-    return u;
-  }, TX_OPTIONS);
-  res.json({ id: updated.id, status: updated.status });
+  if (status === 'SUSPENDED') {
+    res.json(await suspendUser(id, req.admin!.id, reason, req.ip));
+    return;
+  }
+  res.status(202).json(await requestReactivation(id, req.admin!.id, reason, req.ip));
 });
 
 const pinResetSchema = z.object({

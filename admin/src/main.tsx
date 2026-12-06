@@ -20,6 +20,8 @@ import { CaseDetailPage } from './pages/CaseDetailPage';
 import { ApprovalsPage } from './pages/ApprovalsPage';
 import { KycPage } from './pages/KycPage';
 import { KycDetailPage } from './pages/KycDetailPage';
+import { KycReportsPage } from './pages/KycReportsPage';
+import { ReactivationsPage } from './pages/ReactivationsPage';
 import { SystemPage } from './pages/SystemPage';
 import { AuditPage } from './pages/AuditPage';
 import { RailsPage } from './pages/RailsPage';
@@ -57,6 +59,8 @@ function App() {
         <Route path="cases/:id" element={<Guard permission="cases:view"><CaseDetailPage /></Guard>} />
         <Route path="approvals" element={<Guard permission="approvals:request"><ApprovalsPage /></Guard>} />
         <Route path="kyc" element={<Guard permission="kyc:review"><KycPage /></Guard>} />
+        <Route path="kyc/reports" element={<Guard permission="kyc:review"><KycReportsPage /></Guard>} />
+        <Route path="reactivations" element={<Guard permission="customers:status"><ReactivationsPage /></Guard>} />
         <Route path="kyc/:id" element={<Guard permission="kyc:review"><KycDetailPage /></Guard>} />
         <Route path="rails" element={<Guard permission="rails:manage"><RailsPage /></Guard>} />
         <Route path="fees" element={<Guard permission="fees:view"><FeesPage /></Guard>} />

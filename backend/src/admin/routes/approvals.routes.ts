@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { ApprovalStatus } from '@prisma/client';
+import { ApprovalStatus, ApprovalType } from '@prisma/client';
 import { z } from 'zod';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError } from '../../lib/errors';
@@ -22,6 +22,8 @@ const approvalInclude = {
   requestedBy: { select: { id: true, fullName: true, role: true } },
   decidedBy: { select: { id: true, fullName: true } },
 } as const;
+
+const MONEY_TYPES: ApprovalType[] = ['TRANSACTION_REVERSAL', 'TRANSACTION_REFUND'];
 
 type ApprovalWithRelations = Awaited<ReturnType<typeof loadApproval>>;
 
@@ -49,7 +51,8 @@ async function present(a: NonNullable<ApprovalWithRelations>) {
 approvalsRouter.get('/approvals', requirePermission('approvals:request'), async (req, res) => {
   const { skip, take, page, pageSize } = pageParams(req.query);
   const status = z.nativeEnum(ApprovalStatus).optional().parse(req.query.status || undefined);
-  const where = status ? { status } : {};
+  // Reactivations have their own queue (Compliance); this one is for money.
+  const where = { type: { in: MONEY_TYPES }, ...(status ? { status } : {}) };
   const [total, items] = await Promise.all([
     prisma.approvalRequest.count({ where }),
     prisma.approvalRequest.findMany({ relationLoadStrategy: 'join', where, skip, take, orderBy: { createdAt: 'desc' }, include: approvalInclude }),
@@ -130,7 +133,7 @@ const decisionSchema = z.object({ note: z.string().trim().max(1000).optional() }
 
 async function loadPendingForDecision(id: string, adminId: string) {
   const approval = await loadApproval(id);
-  if (!approval) throw new AppError('APPROVAL_NOT_FOUND', 'Request not found', 404);
+  if (!approval || !MONEY_TYPES.includes(approval.type)) throw new AppError('APPROVAL_NOT_FOUND', 'Request not found', 404);
   if (approval.status !== 'PENDING') throw new AppError('ALREADY_DECIDED', `Request is already ${approval.status.toLowerCase()}`, 409);
   if (approval.requestedById === adminId) {
     throw new AppError('SELF_APPROVAL', 'You cannot decide a request you raised. Another approver must review it.', 403);

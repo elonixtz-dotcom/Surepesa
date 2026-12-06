@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { KycStatus } from '@prisma/client';
+import { KycStatus, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
@@ -22,11 +22,34 @@ const userSelect = {
   profile: { select: { firstName: true, lastName: true, dateOfBirth: true } },
 } as const;
 
+const listQuery = z.object({
+  status: z.nativeEnum(KycStatus).default('PENDING'),
+  /** AUTOMATED: decided by the engine; MANUAL: by an officer. */
+  source: z.enum(['AUTOMATED', 'MANUAL']).optional(),
+  /** Name, phone or ID number. */
+  q: z.string().trim().max(80).optional(),
+  /** Only customers whose account is currently suspended. */
+  suspended: z.enum(['1', 'true']).optional(),
+});
+
 kycReviewRouter.get('/kyc', async (req, res) => {
   const { skip, take, page, pageSize } = pageParams(req.query);
-  const status = z.nativeEnum(KycStatus).default('PENDING').parse(req.query.status || undefined);
+  const f = listQuery.parse(Object.fromEntries(Object.entries(req.query).filter(([, v]) => v !== '')));
+  const status = f.status;
   // While a customer is still taking their selfie the case is theirs, not the queue's.
-  const where = status === 'PENDING' ? { status, stage: { in: ['IN_REVIEW', 'DETAILS'] as ('IN_REVIEW' | 'DETAILS')[] } } : { status };
+  const where: Prisma.KycSubmissionWhereInput = status === 'PENDING' ? { status, stage: { in: ['IN_REVIEW', 'DETAILS'] } } : { status };
+  // "Replaced by a newer attempt" closes an abandoned try; it is not a decision about the person.
+  if (status === 'REJECTED') where.NOT = { rejectionReason: 'Replaced by a newer attempt', decisionSource: 'AUTOMATED' };
+  if (f.source) where.decisionSource = f.source;
+  if (f.suspended) where.user = { status: 'SUSPENDED' };
+  if (f.q) {
+    const digits = f.q.replace(/\D/g, '');
+    where.OR = [
+      { fullName: { contains: f.q, mode: 'insensitive' } },
+      { idNumber: { contains: f.q } },
+      ...(digits.length >= 4 ? [{ user: { phoneNumber: { contains: digits.replace(/^0/, '') } } }] : []),
+    ];
+  }
   const [total, items] = await Promise.all([
     prisma.kycSubmission.count({ where }),
     prisma.kycSubmission.findMany({ relationLoadStrategy: 'join',
@@ -34,7 +57,7 @@ kycReviewRouter.get('/kyc', async (req, res) => {
       skip,
       take,
       orderBy: { submittedAt: status === 'PENDING' ? 'asc' : 'desc' }, // oldest first while waiting
-      include: { user: { select: userSelect }, business: { select: { id: true, tradingName: true, merchantCode: true } }, _count: { select: { documents: true } }, checks: { orderBy: { createdAt: 'asc' } } },
+      include: { user: { select: { ...userSelect, status: true, kycTier: true } }, business: { select: { id: true, tradingName: true, merchantCode: true } }, _count: { select: { documents: true } }, checks: { orderBy: { createdAt: 'asc' } } },
     }),
   ]);
   res.json({
@@ -52,7 +75,12 @@ kycReviewRouter.get('/kyc', async (req, res) => {
       decisionSource: k.decisionSource,
       // Latest verdict per automated check, e.g. { NIDA_LOOKUP: 'PASSED', FACE_MATCH: 'REVIEW' }.
       checks: Object.fromEntries(k.checks.map((c) => [c.kind, c.status])),
-      customer: k.user ? { id: k.user.id, name: displayName(k.user), phoneNumber: k.user.phoneNumber } : null,
+      // Why the engine approved it or sent it to a person.
+      autoOutcome: (k.autoDecision as { outcome?: string } | null)?.outcome ?? null,
+      reasons: (k.autoDecision as { reasons?: { code: string; detail: string }[] } | null)?.reasons ?? [],
+      reviewedAt: k.reviewedAt,
+      rejectionReason: k.rejectionReason,
+      customer: k.user ? { id: k.user.id, name: displayName(k.user), phoneNumber: k.user.phoneNumber, status: k.user.status, kycTier: k.user.kycTier } : null,
       business: k.business,
       submittedAt: k.submittedAt,
     })),
@@ -63,7 +91,7 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
   const k = await prisma.kycSubmission.findUnique({ relationLoadStrategy: 'join',
     where: { id: String(req.params.id) },
     include: {
-      user: { select: { ...userSelect, kycTier: true } },
+      user: { select: { ...userSelect, kycTier: true, status: true, suspendedAt: true } },
       business: { select: { id: true, tradingName: true, legalName: true, merchantCode: true } },
       documents: true,
       checks: { orderBy: { createdAt: 'asc' } },
@@ -72,6 +100,20 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
   });
   if (!k) throw new AppError('KYC_NOT_FOUND', 'Submission not found', 404);
   await audit({ actorId: req.admin!.id, action: 'KYC_VIEWED', entityType: 'KycSubmission', entityId: k.id, ipAddress: req.ip });
+
+  // Decisions on this case and on the customer's account, newest first (views left out).
+  const trail = await prisma.auditLog.findMany({
+    where: {
+      OR: [
+        { entityType: 'KycSubmission', entityId: k.id, NOT: { action: 'KYC_VIEWED' } },
+        ...(k.user ? [{ entityType: 'User', entityId: k.user.id, action: { in: ['USER_SUSPENDED', 'USER_REACTIVATED', 'USER_REACTIVATION_REQUESTED', 'USER_REACTIVATION_DECLINED'] } }] : []),
+      ],
+    },
+    orderBy: { id: 'desc' },
+    take: 50,
+  });
+  const actorIds = [...new Set(trail.filter((t) => t.actorType === 'ADMIN' && t.actorId).map((t) => t.actorId!))];
+  const actors = new Map((await prisma.adminUser.findMany({ where: { id: { in: actorIds } }, select: { id: true, fullName: true } })).map((a) => [a.id, a.fullName]));
 
   res.json({
     id: k.id,
@@ -87,6 +129,14 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
     stage: k.stage,
     decisionSource: k.decisionSource,
     selfieAttempts: k.selfieAttempts,
+    autoDecision: k.autoDecision,
+    trail: trail.map((t) => ({
+      id: t.id.toString(),
+      at: t.createdAt,
+      action: t.action,
+      actor: t.actorType === 'SYSTEM' ? 'SurePesa automation' : t.actorId ? (actors.get(t.actorId) ?? t.actorId) : 'System',
+      reason: (t.after as { reason?: string } | null)?.reason ?? null,
+    })),
     checks: k.checks.map((c) => ({
       id: c.id,
       kind: c.kind,
@@ -98,7 +148,7 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
       createdAt: c.createdAt,
     })),
     customer: k.user
-      ? { id: k.user.id, name: displayName(k.user), phoneNumber: k.user.phoneNumber, email: k.user.email, profileDateOfBirth: k.user.profile?.dateOfBirth, joinedAt: k.user.createdAt, kycTier: k.user.kycTier }
+      ? { id: k.user.id, name: displayName(k.user), phoneNumber: k.user.phoneNumber, email: k.user.email, profileDateOfBirth: k.user.profile?.dateOfBirth, joinedAt: k.user.createdAt, kycTier: k.user.kycTier, status: k.user.status, suspendedAt: k.user.suspendedAt }
       : null,
     business: k.business,
     documents: await Promise.all(
@@ -114,18 +164,26 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
   });
 });
 
-async function decide(id: string, adminId: string, decision: 'APPROVED' | 'REJECTED', reason?: string) {
+async function decide(id: string, adminId: string, decision: 'APPROVED' | 'REJECTED', reason: string, ipAddress?: string) {
   const result = await prisma.$transaction(async (tx) => {
-    const before = await tx.kycSubmission.findUnique({ where: { id }, select: { status: true, userId: true, business: { select: { id: true, ownerId: true, tradingName: true } } } });
-    const { tier } = await applyManualDecision(tx, id, adminId, decision, reason);
+    const before = await tx.kycSubmission.findUnique({
+      where: { id },
+      select: { status: true, decisionSource: true, autoDecision: true, userId: true, business: { select: { id: true, ownerId: true, tradingName: true } } },
+    });
+    const { tier, revoked } = await applyManualDecision(tx, id, adminId, decision, reason);
     await audit(
       {
         actorId: adminId,
-        action: decision === 'APPROVED' ? 'KYC_APPROVED' : 'KYC_REJECTED',
+        action: revoked ? 'KYC_APPROVAL_REVOKED' : decision === 'APPROVED' ? 'KYC_APPROVED' : 'KYC_REJECTED',
         entityType: 'KycSubmission',
         entityId: id,
-        before: { status: before?.status },
-        after: { status: decision, reason, kycTier: tier },
+        before: {
+          status: before?.status,
+          decisionSource: before?.decisionSource ?? null,
+          autoReasons: ((before?.autoDecision as { reasons?: Prisma.InputJsonValue } | null)?.reasons ?? null) as Prisma.InputJsonValue,
+        },
+        after: { status: decision, reason, kycTier: revoked ? 'TIER_0' : tier, userId: before?.userId ?? null },
+        ipAddress,
       },
       tx,
     );
@@ -154,11 +212,16 @@ async function decide(id: string, adminId: string, decision: 'APPROVED' | 'REJEC
   return prisma.kycSubmission.findUniqueOrThrow({ where: { id } });
 }
 
+const reasonBody = z.object({ reason: z.string().trim().min(5).max(500) });
+
+/** Every officer decision carries a reason: it goes to the audit log. */
 kycReviewRouter.post('/kyc/:id/approve', async (req, res) => {
-  res.json(await decide(String(req.params.id), req.admin!.id, 'APPROVED'));
+  const { reason } = reasonBody.parse(req.body);
+  res.json(await decide(String(req.params.id), req.admin!.id, 'APPROVED', reason, req.ip));
 });
 
+/** Rejects a pending case, or revokes one the engine approved automatically. */
 kycReviewRouter.post('/kyc/:id/reject', async (req, res) => {
-  const { reason } = z.object({ reason: z.string().trim().min(5).max(500) }).parse(req.body);
-  res.json(await decide(String(req.params.id), req.admin!.id, 'REJECTED', reason));
+  const { reason } = reasonBody.parse(req.body);
+  res.json(await decide(String(req.params.id), req.admin!.id, 'REJECTED', reason, req.ip));
 });

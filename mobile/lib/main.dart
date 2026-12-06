@@ -133,6 +133,7 @@ class _RootState extends State<_Root> {
       AppStage.setPin => const SetPinScreen(),
       AppStage.locked => const UnlockScreen(),
       AppStage.ready => const _Shell(),
+      AppStage.suspended => const _Suspended(),
     };
     return AnimatedSwitcher(duration: const Duration(milliseconds: 350), child: screen);
   }
@@ -182,6 +183,42 @@ class _ShellError extends StatelessWidget {
           ),
         ),
       );
+}
+
+/// Shown whenever the API answers ACCOUNT_SUSPENDED: no money can move until SurePesa
+/// reactivates the account, so nothing else is reachable.
+class _Suspended extends StatelessWidget {
+  const _Suspended();
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return Scaffold(
+      backgroundColor: SpColors.ground,
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.lock_outline_rounded, size: 44, color: SpColors.ink2),
+              const SizedBox(height: 16),
+              const Text('Your account is suspended',
+                  textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 20)),
+              const SizedBox(height: 10),
+              Text(
+                state.suspendedMessage ??
+                    'Your SurePesa account is suspended, so you cannot send, pay or withdraw money. Contact SurePesa support for help.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: SpColors.ink2, height: 1.4),
+              ),
+              const SizedBox(height: 24),
+              OutlinedButton(onPressed: () => state.signOut(), child: const Text('Sign out')),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _Splash extends StatelessWidget {

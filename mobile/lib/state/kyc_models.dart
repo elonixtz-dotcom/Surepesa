@@ -81,7 +81,7 @@ class NidaResult {
       );
 
   final String submissionId;
-  final String outcome; // SELFIE_REQUIRED or REJECTED
+  final String outcome; // SELFIE_REQUIRED, or IN_REVIEW when NIDA did not match (an officer reviews; the customer may correct and retry)
   final String message;
 
   bool get selfieRequired => outcome == 'SELFIE_REQUIRED';
