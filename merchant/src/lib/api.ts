@@ -376,20 +376,20 @@ export interface MerchantReconciliation {
   mode: 'SIMULATED_LEDGER';
   bankStatementConnected: false;
   note: string;
-  summary: { total: number; successful: number; pending: number; failed: number; reversed: number; escalated: number; gross: string; refunds: string; net: string; walletBalance: string };
+  summary: { total: number; successful: number; pending: number; failed: number; reversed: number; escalated: number; needsReview: number; gross: string; refunds: string; net: string; walletBalance: string };
   items: {
     id: string; reference: string; type: string; status: string; direction: 'IN' | 'OUT';
     amount: string; fee: string; currency: string; description: string | null; provider: string | null;
     providerReference: string | null; railStatus: string | null; failureCode: string | null;
     createdAt: string; completedAt: string | null; refundedAmount: string; remainingRefundable: string; refundable: boolean;
     refunds: { id: string; reference: string; amount: string; createdAt: string }[];
-    refundOf: { id: string; reference: string }[]; reversedBy: { id: string; reference: string }[];
-    reverses: { id: string; reference: string }[]; requiresReview: boolean; matchStatus: 'NOT_MATCHED';
+    refundOf: { id: string; reference: string } | null; reversedBy: { id: string; reference: string } | null;
+    reverses: { id: string; reference: string } | null; requiresReview: boolean; matchStatus: 'NOT_MATCHED';
   }[];
 }
 
 export async function loadMerchantReconciliation(businessId: string, day: string): Promise<MerchantReconciliation> {
-  if (DEMO) return { day, mode: 'SIMULATED_LEDGER', bankStatementConnected: false, note: 'Demo data only. No bank statement is connected.', summary: { total: 0, successful: 0, pending: 0, failed: 0, reversed: 0, escalated: 0, gross: '0', refunds: '0', net: '0', walletBalance: '0' }, items: [] };
+  if (DEMO) return { day, mode: 'SIMULATED_LEDGER', bankStatementConnected: false, note: 'Demo data only. No bank statement is connected.', summary: { total: 0, successful: 0, pending: 0, failed: 0, reversed: 0, escalated: 0, needsReview: 0, gross: '0', refunds: '0', net: '0', walletBalance: '0' }, items: [] };
   return api<MerchantReconciliation>(businessPath(businessId, `reports/reconciliation?day=${encodeURIComponent(day)}`));
 }
 export async function loadMerchantSettlements(businessId: string): Promise<{ walletBalance: string; settlementMode: string; days: { day: string; gross: string; refunds: string; net: string; transactions: number }[] }> {

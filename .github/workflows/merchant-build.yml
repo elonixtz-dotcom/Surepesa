@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - "merchant/**"
+      - "backend/**"
       - ".github/workflows/merchant-build.yml"
 
 permissions:
@@ -36,6 +37,20 @@ jobs:
         run: npm run build
   backend-check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: merchant_test
+          POSTGRES_PASSWORD: merchant_test
+          POSTGRES_DB: merchant_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -54,3 +69,23 @@ jobs:
         run: npm run typecheck
       - name: Build backend
         run: npm run build
+      - name: Test Tanzania business day boundaries
+        run: npx vitest run tests/business-day.test.ts
+      - name: Test merchant reporting on isolated PostgreSQL
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://merchant_test:merchant_test@localhost:5432/merchant_test
+          NEON_AUTH_BASE_URL: http://localhost:4000/auth
+          NEON_AUTH_JWKS_URL: http://localhost:4000/auth/jwks
+          AWS_ENDPOINT_URL_S3: http://localhost:9000
+          AWS_ACCESS_KEY_ID: test-only
+          AWS_SECRET_ACCESS_KEY: test-only
+          AWS_REGION: us-east-1
+          ADMIN_JWT_SECRET: test-only-isolated-merchant-ci-secret
+          SIMULATED_RAILS: open
+          PAYMENT_ENV: test
+          PAYMENT_PROVIDER: SIMULATED
+        run: |
+          npx prisma db push --skip-generate
+          npx prisma db seed
+          npx vitest run tests/v2.integration.test.ts -t 'limits cashier daily activity|reconciles merchant wallet postings'

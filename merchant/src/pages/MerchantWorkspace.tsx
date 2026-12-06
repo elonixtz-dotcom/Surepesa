@@ -295,23 +295,23 @@ function ReconciliationPage({ businessId }: { businessId: string }) {
   useEffect(() => { refresh(); }, [refresh]);
   return <div className="merchant-reconciliation">
     <PageHeading title="Daily reconciliation" description="Review the internal business ledger for a selected business day." action={<button className="btn" onClick={refresh} disabled={busy}>Refresh</button>}/>
-    <div className="notice-inline reconciliation-notice"><b>Simulation / internal ledger only.</b> This is not a bank statement match or NBC settlement confirmation. External settlement reconciliation will be connected only after the bank and compliance arrangements are approved.</div>
+    <div className="notice-inline reconciliation-notice"><b>Simulation / internal ledger only.</b> Totals reflect actual wallet postings during the selected Tanzanian day; the table shows up to 500 related transactions. This is not a bank statement match or NBC settlement confirmation. External settlement reconciliation will be connected only after the bank and compliance arrangements are approved.</div>
     <section className="workspace-card reconciliation-filter"><label>Business day<input className="text-input" type="date" value={day} onChange={e=>setDay(e.target.value)}/></label></section>
     {error && <ErrorNote value={error}/>}
     {busy ? <p className="muted">Loading ledger reconciliation…</p> : data && <>
       <div className="activity-counts">
-        {[{label:'Ledger entries',value:data.summary.total},{label:'Successful',value:data.summary.successful},{label:'Pending',value:data.summary.pending},{label:'Needs review',value:data.summary.failed+data.summary.reversed+data.summary.escalated}].map(item=><section className="workspace-card" key={item.label}><small>{item.label}</small><strong>{item.value}</strong></section>)}
+        {[{label:'Transactions',value:data.summary.total},{label:'Successful',value:data.summary.successful},{label:'Pending',value:data.summary.pending},{label:'Needs review',value:data.summary.needsReview}].map(item=><section className="workspace-card" key={item.label}><small>{item.label}</small><strong>{item.value}</strong></section>)}
       </div>
       <div className="report-summary">
         <section className="workspace-card"><small>Gross received</small><strong>{money(data.summary.gross)}</strong></section>
         <section className="workspace-card"><small>Refunds</small><strong>{money(data.summary.refunds)}</strong></section>
         <section className="workspace-card"><small>Net ledger movement</small><strong>{money(data.summary.net)}</strong></section>
-        <section className="workspace-card"><small>Business wallet balance</small><strong>{money(data.summary.walletBalance)}</strong></section>
+        <section className="workspace-card"><small>Current business wallet balance</small><strong>{money(data.summary.walletBalance)}</strong></section>
       </div>
       <section className="workspace-card">
-        <div className="table-title"><b>Ledger transactions</b><span className="muted">{data.items.length} records</span></div>
+        <div className="table-title"><b>Ledger transactions</b><span className="muted">{data.items.length} of {data.summary.total} records</span></div>
         {data.items.length ? <div className="table-scroll"><table><thead><tr><th>Time</th><th>Reference</th><th>Type</th><th>Direction</th><th>Amount</th><th>Status</th><th>Provider ref</th><th>Refunds</th><th>Remaining refundable</th><th>Related reversal</th><th>Review</th></tr></thead><tbody>
-          {data.items.map(item=><tr key={item.id}><td>{date(item.createdAt)}</td><td className="mono">{item.reference}</td><td>{item.type}</td><td>{item.direction}</td><td>{money(item.amount)}</td><td><span className={statusClass(item.status)}>{item.status}</span></td><td className="mono">{item.providerReference || '—'}</td><td>{item.refunds.length ? item.refunds.map(refund => <div key={refund.id}><span className="mono">{refund.reference}</span><small className="table-sub">{money(refund.amount)}</small></div>) : '—'}</td><td>{item.refundable ? money(item.remainingRefundable) : '—'}</td><td>{item.reversedBy.map(reversal => <span key={reversal.id} className="mono">{reversal.reference}</span>) .concat(item.reverses.map(reversal => <span key={reversal.id} className="mono">{reversal.reference}</span>))}</td><td>{item.requiresReview ? <span className="pill warn">{item.railStatus === 'AMBIGUOUS' ? 'Ambiguous' : item.failureCode || 'Review'}</span> : <span className="pill good">Clear</span>}</td></tr>)}
+          {data.items.map(item=><tr key={item.id}><td>{date(item.createdAt)}</td><td className="mono">{item.reference}</td><td>{item.type}</td><td>{item.direction}</td><td>{money(item.amount)}</td><td><span className={statusClass(item.status)}>{item.status}</span></td><td className="mono">{item.providerReference || '—'}</td><td>{item.refunds.length ? item.refunds.map(refund => <div key={refund.id}><span className="mono">{refund.reference}</span><small className="table-sub">{money(refund.amount)}</small></div>) : '—'}</td><td>{item.refundable ? money(item.remainingRefundable) : '—'}</td><td>{[item.reversedBy, item.reverses].filter((reversal): reversal is { id: string; reference: string } => reversal != null).map(reversal => <div key={reversal.id} className="mono">{reversal.reference}</div>)}{!item.reversedBy && !item.reverses && '—'}</td><td>{item.requiresReview ? <span className="pill warn">{item.railStatus === 'AMBIGUOUS' ? 'Ambiguous' : item.failureCode || 'Review'}</span> : <span className="pill good">Clear</span>}</td></tr>)}
         </tbody></table></div> : <Empty title="No ledger transactions" detail="No business-wallet transactions were recorded for this day."/>}
       </section>
     </>}

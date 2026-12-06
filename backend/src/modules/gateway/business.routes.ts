@@ -2,6 +2,7 @@ import { Request, Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma';
 import { AppError } from '../../lib/errors';
+import { businessDayLabel, businessDayRange } from '../../lib/business-day';
 import { fromMinorUnits, toMinorUnits } from '../../lib/money';
 import { requireAuth } from '../../middleware/auth';
 import { maskPhone, minorUnitsOf } from '../../services/receipt.service';
@@ -155,12 +156,9 @@ businessRouter.get('/:businessId/activity', async (req, res) => {
     channel: z.enum(['API', 'DASHBOARD', 'PAYMENT_LINK', 'POS']).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(50),
   }).parse(req.query);
-  const day = query.day ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date());
-  const dayStart = new Date(`${day}T00:00:00+03:00`);
-  if (Number.isNaN(dayStart.getTime()) || dayStart.toISOString().slice(0, 10) !== day) {
-    throw new AppError('INVALID_ACTIVITY_DAY', 'Enter a valid calendar day in YYYY-MM-DD format', 400);
-  }
-  const dayEnd = new Date(dayStart.getTime() + 86_400_000);
+  const range = businessDayRange(query.day ?? businessDayLabel(new Date()));
+  if (!range) throw new AppError('INVALID_ACTIVITY_DAY', 'Enter a valid calendar day in YYYY-MM-DD format', 400);
+  const { dayStart, dayEnd } = range;
   res.json(await loadBusinessActivity({
     businessId: bid(req),
     role: access.role,
@@ -178,8 +176,9 @@ businessRouter.get('/:businessId/payment-intents', async (req, res) => {
   const { status, limit } = z
     .object({ status: z.enum(['CREATED', 'PENDING', 'SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED']).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) })
     .parse(req.query);
+  if (access.role === 'CASHIER' && !access.outletId) { res.json({ items: [] }); return; }
   const intents = await prisma.paymentIntent.findMany({
-    where: { businessId: bid(req), ...(status ? { status } : {}), ...(access.role === 'CASHIER' ? { outletId: access.outletId ?? '' } : {}) },
+    where: { businessId: bid(req), ...(status ? { status } : {}), ...(access.role === 'CASHIER' ? { outletId: access.outletId! } : {}) },
     orderBy: { createdAt: 'desc' },
     take: limit,
   });
@@ -355,12 +354,10 @@ const csvCell = (v: unknown) => {
 businessRouter.get('/:businessId/reports/reconciliation', async (req, res) => {
   await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
   const query = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(req.query);
-  const day = query.day ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date());
-  const dayStart = new Date(`${day}T00:00:00+03:00`);
-  if (Number.isNaN(dayStart.getTime()) || dayStart.toISOString().slice(0, 10) !== day) {
-    throw new AppError('INVALID_RECONCILIATION_DAY', 'Enter a valid calendar day in YYYY-MM-DD format', 400);
-  }
-  res.json(await loadBusinessReconciliation({ businessId: bid(req), dayStart, dayEnd: new Date(dayStart.getTime() + 86_400_000) }));
+  const range = businessDayRange(query.day ?? businessDayLabel(new Date()));
+  if (!range) throw new AppError('INVALID_RECONCILIATION_DAY', 'Enter a valid calendar day in YYYY-MM-DD format', 400);
+  const { dayStart, dayEnd } = range;
+  res.json(await loadBusinessReconciliation({ businessId: bid(req), dayStart, dayEnd }));
 });
 businessRouter.get('/:businessId/reports/transactions.csv', async (req, res) => {
   await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);

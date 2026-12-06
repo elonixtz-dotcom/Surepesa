@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../src/lib/prisma';
-import { deposit } from '../src/services/payment.service';
+import { deposit, payMerchant, refundPayment, reverseTransaction, SYSTEM } from '../src/services/payment.service';
+import { businessDayRange, businessDayLabel } from '../src/lib/business-day';
 import { setPin } from '../src/services/pin.service';
 import { getOrCreateUserWallet } from '../src/services/wallet.service';
 import { inquireBill, payBill } from '../src/modules/bills/bills.service';
@@ -24,6 +25,7 @@ import {
   payIntentWithMobileMoney,
   payIntentWithWallet,
   loadBusinessActivity,
+  loadBusinessReconciliation,
 } from '../src/modules/gateway/gateway.service';
 import { requireBusinessRole } from '../src/modules/gateway/merchant-access';
 import { handleUssd } from '../src/modules/ussd/ussd.service';
@@ -302,6 +304,7 @@ describe.skipIf(!hasDb)('MVP V2 journeys (database)', () => {
       const payer = await fundedUser(100_000);
       const paid = await payIntentWithWallet(payer.id, posIntent.checkoutToken, PIN);
       expect(paid.status).toBe('SUCCEEDED');
+      const confirmedTransaction = await prisma.transaction.findUniqueOrThrow({ where: { id: paid.transactionId! } });
 
       const now = new Date();
       const dayStart = new Date(now.toLocaleDateString('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }) + 'T00:00:00+03:00');
@@ -321,7 +324,7 @@ describe.skipIf(!hasDb)('MVP V2 journeys (database)', () => {
         id: posIntent.id,
         outletName: 'Counter 1',
         channel: 'POS',
-        transaction: { reference: paid.reference, status: 'SUCCESS' },
+        transaction: { reference: confirmedTransaction.reference, status: 'SUCCESS' },
       });
       expect(activity.items.some(item => item.id === otherOutletIntent.id)).toBe(false);
 
@@ -334,6 +337,23 @@ describe.skipIf(!hasDb)('MVP V2 journeys (database)', () => {
         limit: 50,
       });
       expect(unassigned.summary.total).toBe(0);
+    });
+
+    it('reconciles merchant wallet postings with refunds and reversals', async () => {
+      const { business } = await createMerchant();
+      const payer = await fundedUser(100_000);
+      const payment = await payMerchant({ payerUserId: payer.id, businessId: business.id, amount: TZS(10_000), idempotencyKey: randomUUID() });
+      const reversible = await payMerchant({ payerUserId: payer.id, businessId: business.id, amount: TZS(5_000), idempotencyKey: randomUUID() });
+      await refundPayment({ transactionId: payment.id, amount: TZS(2_000), reason: 'test refund', actor: SYSTEM });
+      const reversal = await reverseTransaction(reversible.id, { reason: 'test reversal', actor: SYSTEM });
+      const day = businessDayLabel(new Date());
+      const range = businessDayRange(day)!;
+      const report = await loadBusinessReconciliation({ businessId: business.id, ...range });
+      expect(report.day).toBe(day);
+      expect(report.summary).toMatchObject({ total: 4, gross: '15000.00', refunds: '2000.00', net: '8000.00', walletBalance: '8000.00' });
+      expect(report.items.find(item => item.id === reversible.id)?.reversedBy).toMatchObject({ id: reversal.id });
+      expect(report.items.find(item => item.id === reversal.id)?.reverses).toMatchObject({ id: reversible.id });
+      expect(report.items.find(item => item.id === payment.id)?.reversedBy).toBeNull();
     });
 
     it('scopes API keys and enforces merchant roles', async () => {

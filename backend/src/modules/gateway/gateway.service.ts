@@ -12,6 +12,7 @@ import {
 import { env } from '../../config/env';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError, PaymentRejectedError } from '../../lib/errors';
+import { businessDayLabel } from '../../lib/business-day';
 import { fromMinorUnits } from '../../lib/money';
 import {
   newApiKeyPrefix,
@@ -337,10 +338,13 @@ export interface BusinessActivityInput {
  * fails closed rather than widening their visibility to the whole business.
  */
 export async function loadBusinessActivity(input: BusinessActivityInput) {
+  if (input.role === 'CASHIER' && !input.outletId) {
+    return { summary: { total: 0, created: 0, pending: 0, succeeded: 0, failed: 0, expired: 0, cancelled: 0 }, items: [] };
+  }
   const scopeWhere: Prisma.PaymentIntentWhereInput = {
     businessId: input.businessId,
     createdAt: { gte: input.dayStart, lt: input.dayEnd },
-    ...(input.role === 'CASHIER' ? { outletId: input.outletId ?? '' } : {}),
+    ...(input.role === 'CASHIER' ? { outletId: input.outletId! } : {}),
   };
 
   // Bring the newest activity records up to date before reporting their states.
@@ -412,11 +416,16 @@ export async function loadBusinessActivity(input: BusinessActivityInput) {
 
 export async function loadBusinessReconciliation(input: { businessId: string; dayStart: Date; dayEnd: Date }) {
   const wallet = await getOrCreateBusinessWallet(prisma, input.businessId, 'TZS');
+  const dayWindow = { gte: input.dayStart, lt: input.dayEnd };
+  const postings: Prisma.LedgerEntryWhereInput = { walletId: wallet.id, createdAt: dayWindow };
+  const transactionScope: Prisma.TransactionWhereInput = {
+    OR: [
+      { createdAt: dayWindow, OR: [{ destinationWalletId: wallet.id }, { sourceWalletId: wallet.id }] },
+      { ledgerEntries: { some: postings } },
+    ],
+  };
   const rows = await prisma.transaction.findMany({
-    where: {
-      OR: [{ destinationWalletId: wallet.id }, { sourceWalletId: wallet.id }],
-      createdAt: { gte: input.dayStart, lt: input.dayEnd },
-    },
+    where: transactionScope,
     orderBy: { createdAt: 'desc' },
     take: 500,
     select: {
@@ -430,26 +439,32 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
     },
   });
   const units = await minorUnitsOf('TZS');
-  const successful = rows.filter((row) => row.status === 'SUCCESS');
-  const gross = successful
-    .filter((row) => row.destinationWalletId === wallet.id && ['MERCHANT_PAYMENT', 'MERCHANT_COLLECTION'].includes(String(row.type)))
-    .reduce((sum, row) => sum + row.amount, 0n);
-  const refunds = successful
-    .filter((row) => row.sourceWalletId === wallet.id && String(row.type) === 'REFUND')
-    .reduce((sum, row) => sum + row.amount, 0n);
-  const reversals = successful
-    .filter((row) => row.type === 'REVERSAL' && row.destinationWalletId === wallet.id)
-    .reduce((sum, row) => sum + row.amount, 0n);
+  // Use signed, immutable wallet postings on the selected business day.
+  // A reversal may change the original transaction's status on a later day;
+  // neither that status nor the display row limit changes the original posting.
+  const [grossEntries, refundEntries, netEntries, grouped, escalated, needsReview] = await Promise.all([
+    prisma.ledgerEntry.aggregate({ where: { ...postings, entryType: 'PRINCIPAL', amount: { gt: 0n }, transaction: { type: { in: ['MERCHANT_PAYMENT', 'MERCHANT_COLLECTION'] } } }, _sum: { amount: true } }),
+    prisma.ledgerEntry.aggregate({ where: { ...postings, entryType: 'PRINCIPAL', amount: { lt: 0n }, transaction: { type: 'REFUND' } }, _sum: { amount: true } }),
+    prisma.ledgerEntry.aggregate({ where: postings, _sum: { amount: true } }),
+    prisma.transaction.groupBy({ by: ['status'], where: transactionScope, _count: { _all: true } }),
+    prisma.transaction.count({ where: { AND: [transactionScope, { escalatedAt: { not: null } }] } }),
+    prisma.transaction.count({ where: { AND: [transactionScope, { OR: [{ status: { not: 'SUCCESS' } }, { escalatedAt: { not: null } }, { railStatus: 'AMBIGUOUS' }] }] } }),
+  ]);
+  const byStatus = new Map(grouped.map(row => [row.status, row._count._all]));
   const counts = {
-    total: rows.length,
-    successful: rows.filter((row) => row.status === 'SUCCESS').length,
-    pending: rows.filter((row) => row.status === 'PENDING' || row.status === 'PROCESSING').length,
-    failed: rows.filter((row) => row.status === 'FAILED' || row.status === 'CANCELLED').length,
-    reversed: rows.filter((row) => row.status === 'REVERSED').length,
-    escalated: rows.filter((row) => Boolean(row.escalatedAt)).length,
+    total: grouped.reduce((sum, row) => sum + row._count._all, 0),
+    successful: byStatus.get('SUCCESS') ?? 0,
+    pending: (byStatus.get('PENDING') ?? 0) + (byStatus.get('PROCESSING') ?? 0),
+    failed: (byStatus.get('FAILED') ?? 0) + (byStatus.get('CANCELLED') ?? 0),
+    reversed: byStatus.get('REVERSED') ?? 0,
+    escalated,
+    needsReview,
   };
+  const gross = grossEntries._sum.amount ?? 0n;
+  const refunds = -(refundEntries._sum.amount ?? 0n);
+  const net = netEntries._sum.amount ?? 0n;
   return {
-    day: input.dayStart.toISOString().slice(0, 10),
+    day: businessDayLabel(input.dayStart),
     mode: 'SIMULATED_LEDGER' as const,
     bankStatementConnected: false as const,
     note: 'Internal ledger review only. No bank statement or NBC settlement confirmation is connected in this test environment.',
@@ -457,7 +472,7 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
       ...counts,
       gross: fromMinorUnits(gross, units),
       refunds: fromMinorUnits(refunds, units),
-      net: fromMinorUnits(gross - refunds - reversals, units),
+      net: fromMinorUnits(net, units),
       walletBalance: fromMinorUnits(wallet.balance, units),
     },
     items: rows.map((row) => {
