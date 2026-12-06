@@ -29,6 +29,14 @@ class PaymentsApi {
   /// request that timed out after the server got it returns the original receipt instead of
   /// paying twice. [pin] is ignored for deposits (the customer approves on their phone).
   Future<Receipt> pay(PaymentRequest request, {required String idempotencyKey, String? pin}) async {
+    // A scanned POS or checkout code is paid as that payment request, not as a fresh payment.
+    if (request.checkoutToken != null) {
+      return Receipt.fromJson(await _api.post(
+        '/v1/payments/qr/request',
+        {'checkoutToken': request.checkoutToken, 'pin': pin},
+        headers: {'Idempotency-Key': idempotencyKey},
+      ));
+    }
     final body = {
       ...request.toJson(),
       if (pin != null && request.flow != PayFlow.deposit) 'pin': pin,
@@ -37,6 +45,10 @@ class PaymentsApi {
       await _api.post(request.flow.path, body, headers: {'Idempotency-Key': idempotencyKey}),
     );
   }
+
+  /// Reads a scanned QR code. Moves no money.
+  Future<ScannedCode> resolveQr(String payload) async =>
+      ScannedCode.fromJson(await _api.post('/v1/payments/qr/resolve', {'payload': payload}));
 
   Future<Receipt> receipt(String reference) async =>
       Receipt.fromJson(await _api.get('/v1/transactions/${Uri.encodeComponent(reference)}'));

@@ -9,6 +9,7 @@ import '../../widgets/common.dart';
 import '../linked_accounts_screen.dart';
 import 'confirm_screen.dart';
 import 'pay_widgets.dart';
+import 'scan_qr_screen.dart';
 
 void openPayFlow(BuildContext context, PayFlow flow) {
   Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PayFormScreen(flow: flow)));
@@ -17,9 +18,15 @@ void openPayFlow(BuildContext context, PayFlow flow) {
 /// Step 1 of every payment: who (phone, merchant code or linked account) and how much.
 /// Continue asks the server for a quote and opens the confirmation screen.
 class PayFormScreen extends StatefulWidget {
-  const PayFormScreen({super.key, required this.flow});
+  const PayFormScreen({super.key, required this.flow, this.initialTarget, this.qrToken});
 
   final PayFlow flow;
+
+  /// Filled in from a scanned code: a phone number (+255...) or a merchant code.
+  final String? initialTarget;
+
+  /// From a scanned merchant code, so the payment is tied to that code.
+  final String? qrToken;
 
   @override
   State<PayFormScreen> createState() => _PayFormScreenState();
@@ -41,6 +48,8 @@ class _PayFormScreenState extends State<PayFormScreen> {
   @override
   void initState() {
     super.initState();
+    final target = widget.initialTarget;
+    if (target != null) _target.text = flow.usesPhone ? target.replaceFirst(RegExp(r'^\+255'), '') : target;
     if (flow.usesLinkedAccount) _loadMethods();
   }
 
@@ -80,7 +89,13 @@ class _PayFormScreenState extends State<PayFormScreen> {
     final amount = _amount.text.trim();
     return switch (flow) {
       PayFlow.send || PayFlow.mobileSend => PaymentRequest(flow: flow, amount: amount, recipientPhone: toE164(_target.text)),
-      PayFlow.merchant => PaymentRequest(flow: flow, amount: amount, merchantCode: _target.text.trim().toUpperCase()),
+      PayFlow.merchant => PaymentRequest(
+          flow: flow,
+          amount: amount,
+          merchantCode: _target.text.trim().toUpperCase(),
+          // A scanned code only counts while the customer keeps the merchant it named.
+          qrToken: _target.text.trim().toUpperCase() == widget.initialTarget?.toUpperCase() ? widget.qrToken : null,
+        ),
       PayFlow.withdraw || PayFlow.deposit => PaymentRequest(flow: flow, amount: amount, paymentMethodId: _methodId),
     };
   }
@@ -171,12 +186,13 @@ class _PayFormScreenState extends State<PayFormScreen> {
           _label(flow == PayFlow.mobileSend ? 'Recipient mobile money number' : 'Recipient SurePesa phone number'),
           TextFormField(
             controller: _target,
-            autofocus: true,
+            autofocus: widget.initialTarget == null,
             keyboardType: TextInputType.phone,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(12)],
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               hintText: '712 345 678',
-              prefixIcon: Padding(
+              suffixIcon: flow == PayFlow.send ? _scanButton() : null,
+              prefixIcon: const Padding(
                 padding: EdgeInsets.only(left: 16, right: 8),
                 child: Center(widthFactor: 1, child: Text('+255', style: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2, fontSize: 16))),
               ),
@@ -189,10 +205,14 @@ class _PayFormScreenState extends State<PayFormScreen> {
           _label('Merchant code'),
           TextFormField(
             controller: _target,
-            autofocus: true,
+            autofocus: widget.initialTarget == null,
             textCapitalization: TextCapitalization.characters,
             inputFormatters: [LengthLimitingTextInputFormatter(20)],
-            decoration: const InputDecoration(hintText: 'e.g. SP123456', prefixIcon: Icon(Icons.storefront_rounded)),
+            decoration: InputDecoration(
+              hintText: 'e.g. SP123456',
+              prefixIcon: const Icon(Icons.storefront_rounded),
+              suffixIcon: _scanButton(),
+            ),
             validator: (v) => (v?.trim().length ?? 0) < 3 ? 'Enter the merchant code' : null,
           ),
         ];
@@ -248,6 +268,15 @@ class _PayFormScreenState extends State<PayFormScreen> {
         ];
     }
   }
+
+  /// Opens the camera in place of this form; the scan fills in whichever step fits the code.
+  Widget _scanButton() => IconButton(
+        tooltip: 'Scan a QR code',
+        icon: const Icon(Icons.qr_code_scanner_rounded, color: SpColors.teal),
+        onPressed: () => Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(builder: (_) => const ScanQrScreen()),
+        ),
+      );
 
   Widget _label(String text) => Padding(
         padding: const EdgeInsets.only(bottom: 8, left: 4),

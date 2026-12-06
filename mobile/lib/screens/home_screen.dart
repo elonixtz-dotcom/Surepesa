@@ -15,6 +15,7 @@ import 'circles/circles_screen.dart';
 import 'notifications_screen.dart';
 import 'pushbill/pushbill_list_screen.dart';
 import 'pay/pay_form_screen.dart';
+import 'pay/scan_qr_screen.dart';
 import 'verify_screen.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -106,7 +107,7 @@ class _QuickActions extends StatelessWidget {
   Widget build(BuildContext context) {
     const actions = [
       (Icons.north_east_rounded, 'Send', PayFlow.mobileSend),
-      (Icons.qr_code_2_rounded, 'Pay', PayFlow.merchant),
+      (Icons.qr_code_scanner_rounded, 'Pay', PayFlow.merchant),
       (Icons.add_rounded, 'Add money', PayFlow.deposit),
       (Icons.account_balance_outlined, 'Withdraw', PayFlow.withdraw),
     ];
@@ -119,7 +120,10 @@ class _QuickActions extends StatelessWidget {
               label: label,
               child: InkWell(
                 borderRadius: BorderRadius.circular(18),
-                onTap: () => openPayFlow(context, flow),
+                onTap: () => flow == PayFlow.merchant
+                    // Pay opens the camera: scanning is the quickest way to pay a shop.
+                    ? Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ScanQrScreen()))
+                    : openPayFlow(context, flow),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   child: Column(
