@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/config.dart';
 import '../core/theme.dart';
 import '../state/payment_models.dart';
 import '../widgets/common.dart';
@@ -65,8 +66,18 @@ class _ServicesScreenState extends State<ServicesScreen> {
     super.dispose();
   }
 
+  /// Out-of-scope modules (cards, escrow, cross-border/FX) are only listed when this build
+  /// switches them on; the API does not serve them otherwise.
+  static bool _enabled(_Service service) => switch (service.action) {
+        'cards' => AppConfig.cardsEnabled,
+        'escrow' => AppConfig.escrowEnabled,
+        'crossborder' || 'exchange' => AppConfig.borderlessEnabled,
+        _ => true,
+      };
+
   bool _matches(_Service service) =>
-      _query.isEmpty || '${service.title} ${service.subtitle}'.toLowerCase().contains(_query);
+      _enabled(service) &&
+      (_query.isEmpty || '${service.title} ${service.subtitle}'.toLowerCase().contains(_query));
 
   void _open(_Service service) {
     switch (service.action) {

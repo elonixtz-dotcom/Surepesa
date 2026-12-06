@@ -1,11 +1,40 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo 'prebuilt Flutter web: nothing to install'",
+  "buildCommand": "echo 'prebuilt Flutter web: nothing to build'",
+  "outputDirectory": ".",
   "rewrites": [
-    { "source": "/v1/:path*", "destination": "https://surepesa-api.vercel.app/v1/:path*" },
-    { "source": "/auth/:path*", "destination": "https://surepesa-api.vercel.app/auth/:path*" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    {
+      "source": "/v1/:path*",
+      "destination": "https://surepesa-api.vercel.app/v1/:path*"
+    },
+    {
+      "source": "/auth/:path*",
+      "destination": "https://surepesa-api.vercel.app/auth/:path*"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
   ],
   "headers": [
-    { "source": "/(.*)", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }, { "key": "X-Frame-Options", "value": "DENY" }, { "key": "Referrer-Policy", "value": "same-origin" }] }
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "same-origin"
+        }
+      ]
+    }
   ]
 }

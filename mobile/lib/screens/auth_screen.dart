@@ -110,8 +110,8 @@ class _AuthScreenState extends State<AuthScreen> {
                   const SizedBox(height: 8),
                   Text(
                     _signUp
-                        ? 'Send money, pay merchants and pay online with virtual cards.'
-                        : 'Sign in to send money, pay merchants and manage your cards.',
+                        ? 'Send money, pay merchants and pay your bills.'
+                        : 'Sign in to send money, pay merchants and pay your bills.',
                     style: const TextStyle(color: SpColors.ink2, fontSize: 15, height: 1.5),
                   ),
                 ],

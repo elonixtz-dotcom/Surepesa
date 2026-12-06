@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/format.dart';
+import '../core/config.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../state/card_models.dart';
@@ -81,7 +82,7 @@ class HomeScreen extends StatelessWidget {
                     _VerifyBanner(kycStatus: me.kycStatus),
                     const SizedBox(height: 14),
                   ],
-                  const _CardStrip(),
+                  if (AppConfig.cardsEnabled) const _CardStrip(),
                   const _RecentActivity(),
                 ],
               ),
@@ -170,7 +171,7 @@ class _VerifyBanner extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
                 const SizedBox(height: 2),
                 Text(
-                  pending ? 'We review within one working day.' : 'Needed before you can send money or create cards.',
+                  pending ? 'We review within one working day.' : 'Needed before you can send money.',
                   style: const TextStyle(color: SpColors.inkMuted, fontSize: 12),
                 ),
               ],
