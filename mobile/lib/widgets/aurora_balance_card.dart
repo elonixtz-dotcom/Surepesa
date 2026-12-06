@@ -35,11 +35,16 @@ class _AuroraBalanceCardState extends State<AuroraBalanceCard> with SingleTicker
   Widget build(BuildContext context) {
     final wallet = widget.wallet;
     final amount = splitAmount(wallet?.balance ?? '0.00');
+    final fraction = amount.fraction == '.00' ? '' : amount.fraction;
+    // The aurora drifts only when the device allows motion.
+    final still = MediaQuery.of(context).disableAnimations;
+    if (still && _drift.isAnimating) _drift.stop();
+    if (!still && !_drift.isAnimating) _drift.repeat();
     final phone = maskPhone(widget.me.phoneNumber);
 
     return Semantics(
       container: true,
-      label: _hidden ? 'Balance hidden' : 'Available balance ${wallet?.currency ?? 'TZS'} ${amount.whole}${amount.fraction}',
+      label: _hidden ? 'Balance hidden' : 'Available balance ${wallet?.currency ?? 'TZS'} ${amount.whole}$fraction',
       child: ClipRRect(
         borderRadius: BorderRadius.circular(26),
         child: Container(
@@ -53,7 +58,8 @@ class _AuroraBalanceCardState extends State<AuroraBalanceCard> with SingleTicker
           child: Stack(
             children: [
               // The aurora: three slow-drifting brand lights under the frost.
-              AnimatedBuilder(
+              Positioned.fill(
+                child: AnimatedBuilder(
                 animation: _drift,
                 builder: (context, _) {
                   final t = _drift.value * 2 * math.pi;
@@ -66,13 +72,16 @@ class _AuroraBalanceCardState extends State<AuroraBalanceCard> with SingleTicker
                   );
                 },
               ),
+              ),
               // The frost.
-              BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 42, sigmaY: 42),
-                child: Container(color: Colors.white.withValues(alpha: 0.035)),
+              Positioned.fill(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 42, sigmaY: 42),
+                  child: Container(color: Colors.white.withValues(alpha: 0.035)),
+                ),
               ),
               // Top-light edge, so the glass reads as glass.
-              IgnorePointer(
+              Positioned.fill(child: IgnorePointer(
                 child: Container(
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(26),
@@ -85,9 +94,9 @@ class _AuroraBalanceCardState extends State<AuroraBalanceCard> with SingleTicker
                     ),
                   ),
                 ),
-              ),
+              )),
               Padding(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -113,7 +122,7 @@ class _AuroraBalanceCardState extends State<AuroraBalanceCard> with SingleTicker
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 6),
                     FittedBox(
                       alignment: Alignment.centerLeft,
                       fit: BoxFit.scaleDown,
@@ -127,15 +136,15 @@ class _AuroraBalanceCardState extends State<AuroraBalanceCard> with SingleTicker
                           ),
                           const SizedBox(width: 8),
                           Text(
-                            _hidden ? '••••••' : '${amount.whole}${amount.fraction}',
-                            style: moneyStyle(size: 30, color: Colors.white).copyWith(
+                            _hidden ? '••••••' : '${amount.whole}$fraction',
+                            style: moneyStyle(size: 34, color: Colors.white).copyWith(
                               shadows: [const Shadow(color: Color(0x59F57C12), blurRadius: 24)],
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 14),
                     Row(
                       children: [
                         Expanded(

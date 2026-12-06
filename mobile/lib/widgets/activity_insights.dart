@@ -29,10 +29,13 @@ class ActivityInsights extends StatelessWidget {
     final currency = byCurrency.entries.reduce((a, b) => a.value.length >= b.value.length ? a : b).key;
     final rows = byCurrency[currency]!;
 
-    var inSum = 0.0, outSum = 0.0;
-    final outByType = <String, double>{};
+    // Whole units, summed exactly from the decimal strings (never through floating point).
+    // Moves between the customer's own wallet and card are neither money in nor money out.
+    var inSum = 0, outSum = 0;
+    final outByType = <String, int>{};
     for (final r in rows) {
-      final v = double.tryParse(r.amount.value) ?? 0;
+      if (r.type == 'CARD_LOAD' || r.type == 'CARD_UNLOAD') continue;
+      final v = _wholeUnits(r.amount.value);
       if (r.isIncoming) {
         inSum += v;
       } else {
@@ -78,10 +81,13 @@ class ActivityInsights extends StatelessWidget {
     );
   }
 
-  static List<MapEntry<String, double>> topByTypeCap(List<MapEntry<String, double>> sorted) =>
+  /// "18500.75" -> 18500: the summary shows whole shillings.
+  static int _wholeUnits(String decimal) => int.tryParse(decimal.split('.').first.replaceAll('-', '')) ?? 0;
+
+  static List<MapEntry<String, int>> topByTypeCap(List<MapEntry<String, int>> sorted) =>
       sorted.length <= 4 ? sorted : sorted.sublist(0, 4);
 
-  Widget _total(String label, double sum, Color color, IconData icon) {
+  Widget _total(String label, int sum, Color color, IconData icon) {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(color: SpColors.ground, borderRadius: BorderRadius.circular(SpRadii.control)),
@@ -109,7 +115,7 @@ class _TypeBar extends StatelessWidget {
   const _TypeBar({required this.label, required this.amount, required this.fraction, required this.fmt});
 
   final String label;
-  final double amount;
+  final int amount;
   final double fraction;
   final NumberFormat fmt;
 
