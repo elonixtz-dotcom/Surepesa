@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../core/config.dart';
+import '../state/app_state.dart';
+import '../state/models.dart';
 import '../core/theme.dart';
 import '../state/payment_models.dart';
 import '../widgets/common.dart';
@@ -39,6 +40,10 @@ class _ServicesScreenState extends State<ServicesScreen> {
       _Service('Mobile money', Icons.phone_android_rounded, 'Manage linked numbers', 'mobile'),
       _Service('PushBill', Icons.phone_forwarded_rounded, 'Ask someone to pay a merchant', 'pushbill'),
     ]),
+    _ServiceGroup('Bills and services', [
+      _Service('Pay bills', Icons.receipt_long_rounded, 'Utilities, government and TV', 'bills'),
+      _Service('Airtime top-up', Icons.phone_iphone_rounded, 'Buy airtime for you or someone else', 'airtime'),
+    ]),
     _ServiceGroup('Manage and grow', [
       _Service('Virtual cards', Icons.credit_card_rounded, 'Create and control online cards', 'cards'),
       _Service('Circles', Icons.groups_rounded, 'Track a shared savings goal', 'circles'),
@@ -46,10 +51,6 @@ class _ServicesScreenState extends State<ServicesScreen> {
       _Service('Cross-border', Icons.public_rounded, 'Try simulated corridor transfers', 'crossborder'),
       _Service('Exchange', Icons.currency_exchange_rounded, 'Explore simulated FX corridors', 'exchange'),
       _Service('Activity and receipts', Icons.receipt_long_rounded, 'Review transaction history', 'activity'),
-    ]),
-    _ServiceGroup('Bills and services', [
-      _Service('Pay bills', Icons.receipt_long_rounded, 'Utilities, government and TV', 'bills'),
-      _Service('Airtime top-up', Icons.phone_iphone_rounded, 'Buy airtime for you or someone else', 'airtime'),
     ]),
   ];
 
@@ -66,17 +67,16 @@ class _ServicesScreenState extends State<ServicesScreen> {
     super.dispose();
   }
 
-  /// Out-of-scope modules (cards, escrow, cross-border/FX) are only listed when this build
-  /// switches them on; the API does not serve them otherwise.
-  static bool _enabled(_Service service) => switch (service.action) {
-        'cards' => AppConfig.cardsEnabled,
-        'escrow' => AppConfig.escrowEnabled,
-        'crossborder' || 'exchange' => AppConfig.borderlessEnabled,
+  /// Optional modules (cards, escrow, cross-border/FX) are only listed when the API serves them.
+  static bool _enabled(_Service service, AppFeatures features) => switch (service.action) {
+        'cards' => features.cards,
+        'escrow' => features.escrow,
+        'crossborder' || 'exchange' => features.borderless,
         _ => true,
       };
 
   bool _matches(_Service service) =>
-      _enabled(service) &&
+      _enabled(service, AppScope.of(context).features) &&
       (_query.isEmpty || '${service.title} ${service.subtitle}'.toLowerCase().contains(_query));
 
   void _open(_Service service) {
