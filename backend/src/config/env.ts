@@ -38,6 +38,9 @@ const schema = z.object({
   SIMULATE_UNCONFIGURED_PROVIDERS: z.enum(['true', 'false']).optional(),
   PAYMENT_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PAYMENT_PROVIDER: z.string().default('SIMULATED'),
+  // Explicit adapter selection; no live bill settlement provider is enabled by default.
+  BILLER_PROVIDER: z.string().default('SIMULATED_BILLER'),
+  BILL_PAYMENT_PROVIDER: z.string().default('UNCONFIGURED'),
   PAYIN_BASE_URL: z.string().url().default('https://api.sandbox.payin.co.tz/api/v1'),
   PAYIN_API_KEY: z.string().optional(), PAYIN_API_SECRET: z.string().optional(), PAYIN_WEBHOOK_SECRET: z.string().optional(),
   RELOADLY_AUTH_URL: z.string().url().default('https://auth.reloadly.com/oauth/token'),

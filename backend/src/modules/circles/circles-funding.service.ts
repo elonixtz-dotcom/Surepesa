@@ -487,7 +487,7 @@ export async function requestWithdrawal(userId: string, goalId: string, input: R
       'SELECT id::text AS "id", balance FROM wallets WHERE id = $1::uuid FOR UPDATE', goal.wallet.id,
     );
     if (locked.length !== 1) throw new AppError('GOAL_WALLET_NOT_FOUND', 'Goal wallet not found', 409);
-    if ((await unreservedBalance(tx, goal.id, locked[0].balance)) < input.amount) {
+    if ((await unreservedBalance(tx, goal.id, locked[0]!.balance)) < input.amount) {
       throw new AppError('GOAL_FUNDS_INSUFFICIENT', 'The goal does not have enough unreserved funds', 422);
     }
     if (policy === 'INDIVIDUAL_ALLOCATION' && (await memberAllocation(goal.id, member.id, userId, tx)) < input.amount) {
@@ -650,7 +650,7 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
       'SELECT id::text AS "id", balance FROM wallets WHERE id = $1::uuid FOR UPDATE', goal.wallet.id,
     );
     if (locked.length !== 1) throw new AppError('GOAL_WALLET_NOT_FOUND', 'Goal wallet not found', 409);
-    if ((await unreservedBalance(tx, goal.id, locked[0].balance, w.id)) < w.amount) {
+    if ((await unreservedBalance(tx, goal.id, locked[0]!.balance, w.id)) < w.amount) {
       throw new AppError('GOAL_FUNDS_INSUFFICIENT', 'Other requests have reserved these funds', 409);
     }
     if (w.policy === 'INDIVIDUAL_ALLOCATION' && (await memberAllocation(goal.id, member.id, userId, tx, w.id)) < w.amount) {
