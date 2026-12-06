@@ -13,6 +13,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
   const [requesting, setRequesting] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const closePayment = useCallback(() => setRequesting(false), []);
   useSpotlight();
 
   const load = useCallback(() => setRefreshKey(value => value + 1), []);
@@ -119,7 +120,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
         </section>
       </div>
 
-      <RequestPaymentDialog open={requesting} merchantCode={business.merchantCode} onClose={() => setRequesting(false)} />
+      <RequestPaymentDialog open={requesting} merchantCode={business.merchantCode} onClose={closePayment} />
     </>
   );
 }
@@ -215,9 +216,9 @@ function BusinessPhoneForm({ businessId, onClose, onSaved }: { businessId: strin
   const [phone, setPhone] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const digits = phone.replace(/[\\s()-]/g, '');
+  const digits = phone.replace(/[\s()-]/g, '');
   const normalized = digits.startsWith('+255') ? digits : digits.startsWith('255') ? '+' + digits : '+255' + digits.replace(/^0/, '');
-  const valid = /^\\+255[67]\\d{8}$/.test(normalized);
+  const valid = /^\+255[67]\d{8}$/.test(normalized);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
