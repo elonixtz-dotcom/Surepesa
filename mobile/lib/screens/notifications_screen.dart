@@ -5,6 +5,7 @@ import '../core/theme.dart';
 import '../services/notifications_api.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
+import 'pushbill/pushbill_detail_screen.dart';
 
 /// The bell: in-app notifications written by payments, cards, circles, escrow and KYC.
 class NotificationsScreen extends StatefulWidget {
@@ -78,6 +79,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             itemBuilder: (context, i) {
               final n = items[i];
               return SpCard(
+                onTap: n.pushBillSessionId == null ? null : () {
+                  Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => PushBillDetailScreen(sessionId: n.pushBillSessionId!),
+                  ));
+                },
                 padding: const EdgeInsets.all(14),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -99,6 +105,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                         ],
                       ),
                     ),
+                    if (n.pushBillSessionId != null) const Icon(Icons.chevron_right_rounded),
                   ],
                 ),
               );

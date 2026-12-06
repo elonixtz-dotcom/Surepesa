@@ -8,12 +8,14 @@ on:
       - "merchant/**"
       - "admin/**"
       - "backend/**"
+      - "mobile/**"
       - ".github/workflows/merchant-build.yml"
   pull_request:
     paths:
       - "merchant/**"
       - "admin/**"
       - "backend/**"
+      - "mobile/**"
       - ".github/workflows/merchant-build.yml"
 
 permissions:
@@ -74,6 +76,21 @@ jobs:
         run: npm run build
       - name: Test Tanzania business day boundaries
         run: npx vitest run tests/business-day.test.ts
+
+  personal-app-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out integrated app
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build Personal App using existing Flutter web build
+        run: bash mobile/vercel-build.sh
+      - name: Run Personal App unit tests
+        working-directory: mobile
+        run: |
+          export PATH="${TMPDIR:-/tmp}/flutter-sdk/bin:$PATH"
+          flutter test
 
   neon-test:
     # Explicitly requested integration testing only; no shared database writes on PR pushes.

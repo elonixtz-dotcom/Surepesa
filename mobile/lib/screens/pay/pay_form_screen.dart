@@ -18,7 +18,7 @@ void openPayFlow(BuildContext context, PayFlow flow) {
 /// Step 1 of every payment: who (phone, merchant code or linked account) and how much.
 /// Continue asks the server for a quote and opens the confirmation screen.
 class PayFormScreen extends StatefulWidget {
-  const PayFormScreen({super.key, required this.flow, this.initialTarget, this.qrToken});
+  const PayFormScreen({super.key, required this.flow, this.initialTarget, this.qrToken, this.initialRecipientPhone, this.initialRecipientName});
 
   final PayFlow flow;
 
@@ -27,6 +27,8 @@ class PayFormScreen extends StatefulWidget {
 
   /// From a scanned merchant code, so the payment is tied to that code.
   final String? qrToken;
+  final String? initialRecipientPhone;
+  final String? initialRecipientName;
 
   @override
   State<PayFormScreen> createState() => _PayFormScreenState();
@@ -50,6 +52,10 @@ class _PayFormScreenState extends State<PayFormScreen> {
     super.initState();
     final target = widget.initialTarget;
     if (target != null) _target.text = flow.usesPhone ? target.replaceFirst(RegExp(r'^\+255'), '') : target;
+    if (flow == PayFlow.send && widget.initialRecipientPhone != null) {
+      final phone = toE164(widget.initialRecipientPhone!);
+      if (isTzMobile(phone)) _target.text = phone.substring(4);
+    }
     if (flow.usesLinkedAccount) _loadMethods();
   }
 
@@ -183,15 +189,18 @@ class _PayFormScreenState extends State<PayFormScreen> {
       case PayFlow.send:
       case PayFlow.mobileSend:
         return [
+          if (flow == PayFlow.send && widget.initialRecipientName != null)
+            InfoNotice(text: 'Selected Circle member: ${widget.initialRecipientName}. Check the registered recipient name on the payment review.'),
           _label(flow == PayFlow.mobileSend ? 'Recipient mobile money number' : 'Recipient SurePesa phone number'),
           TextFormField(
             controller: _target,
-            autofocus: widget.initialTarget == null,
+            autofocus: widget.initialTarget == null && widget.initialRecipientPhone == null,
+            readOnly: flow == PayFlow.send && widget.initialRecipientPhone != null && isTzMobile(toE164(widget.initialRecipientPhone!)),
             keyboardType: TextInputType.phone,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(12)],
             decoration: InputDecoration(
               hintText: '712 345 678',
-              suffixIcon: flow == PayFlow.send ? _scanButton() : null,
+              suffixIcon: flow == PayFlow.send && widget.initialRecipientPhone == null ? _scanButton() : null,
               prefixIcon: const Padding(
                 padding: EdgeInsets.only(left: 16, right: 8),
                 child: Center(widthFactor: 1, child: Text('+255', style: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2, fontSize: 16))),

@@ -105,7 +105,14 @@ customersRouter.get('/customers/:id', requirePermission('customers:view'), async
     pinSet: !!user.pinHash,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,
-    profile: user.profile,
+    // Explicit disclosure contract: identity and address attributes beyond support needs
+    // are available only to authorised KYC reviewers, never via the raw Profile object.
+    profile: user.profile ? {
+      firstName: user.profile.firstName,
+      lastName: user.profile.lastName,
+      region: seesFullIds ? user.profile.region : null,
+      dateOfBirth: seesFullIds ? user.profile.dateOfBirth : null,
+    } : null,
     businesses: user.businesses,
     wallets: await Promise.all(
       user.wallets.map(async (w) => ({ id: w.id, currency: w.currencyCode, balance: await money(w.balance, w.currencyCode), status: w.status })),
