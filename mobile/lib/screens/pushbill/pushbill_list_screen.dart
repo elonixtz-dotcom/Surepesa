@@ -6,6 +6,7 @@ import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import '../../state/pushbill_models.dart';
 import '../../widgets/common.dart';
+import '../../widgets/feature_journey.dart';
 import 'create_pushbill_screen.dart';
 import 'pushbill_detail_screen.dart';
 
@@ -121,7 +122,7 @@ class _PushBillListScreenState extends State<PushBillListScreen> with WidgetsBin
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IconChip(icon: icon, background: mode == 'LIVE' ? SpColors.infoSoft : SpColors.mint),
+          IconChip(icon: icon, background: const Color(0xFFE7EEFF), color: pushBillBlue),
           const SizedBox(height: 12),
           Text(mode == 'LIVE' ? 'Live PushBill' : 'Standard PushBill',
               style: const TextStyle(fontWeight: FontWeight.w800)),
@@ -156,9 +157,9 @@ class _PushBillListScreenState extends State<PushBillListScreen> with WidgetsBin
         if (_tab != 'history' && a.mode != b.mode) return a.mode == 'LIVE' ? -1 : 1;
         return b.createdAt.compareTo(a.createdAt);
       });
-    return Scaffold(
+    return Theme(data: journeyTheme(context, pushBillBlue, const Color(0xFF101B32)), child: Scaffold(
       appBar: AppBar(title: const Text('PushBill')),
-      body: GradientBackground(
+      body: ColoredBox(color: const Color(0xFFF4F7FC),
         child: SafeArea(
           child: RefreshIndicator(
             onRefresh: () => _load(),
@@ -166,9 +167,7 @@ class _PushBillListScreenState extends State<PushBillListScreen> with WidgetsBin
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
               children: [
-                const Text('Ask someone to pay', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                const Text('Request a direct payment to a merchant or biller. You never need to share your PIN.'),
+                const JourneyHero(title: 'Pay differently.', subtitle: 'Ask someone you trust to pay a merchant or biller directly. Never share your PIN.', icon: Icons.bolt_rounded, accent: pushBillBlue, dark: Color(0xFF101B32), eyebrow: 'SUREPESA / PUSHBILL'),
                 const SizedBox(height: 16),
                 if (_error == null && _lastRefresh != null &&
                     DateTime.now().difference(_lastRefresh!) < const Duration(seconds: 10))
@@ -213,7 +212,7 @@ class _PushBillListScreenState extends State<PushBillListScreen> with WidgetsBin
                   TextButton(onPressed: _loading ? null : () => _load(), child: const Text('Retry')),
                 ],
                 if (_items == null && _loading)
-                  const Center(child: Padding(padding: EdgeInsets.all(40), child: CircularProgressIndicator()))
+                  const JourneyProgress(label: 'Loading your requests…', accent: pushBillBlue)
                 else if (visible.isEmpty && _error == null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 32),
@@ -265,6 +264,6 @@ class _PushBillListScreenState extends State<PushBillListScreen> with WidgetsBin
           ),
         ),
       ),
-    );
+    ));
   }
 }

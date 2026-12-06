@@ -19,12 +19,23 @@ import 'pushbill_detail_screen.dart';
 /// a clear "PushBill sent" moment. The server verifies the destination before the payer is
 /// ever notified.
 class CreatePushBillScreen extends StatefulWidget {
-  const CreatePushBillScreen({super.key, this.initialMode = 'STANDARD', this.initialPayer, this.initialCircleName});
+  const CreatePushBillScreen({
+    super.key,
+    this.initialMode = 'STANDARD',
+    this.initialPayer,
+    this.initialCircleName,
+    this.initialDestinationKind,
+    this.initialDestination,
+    this.initialAmount,
+  });
 
   final CircleMemberView? initialPayer;
   final String? initialCircleName;
 
   final String initialMode;
+
+  /// Pre-filled when PushBill is chosen from a merchant payment: the payer is asked to pay that same merchant and amount.
+  final String? initialDestinationKind, initialDestination, initialAmount;
 
   @override
   State<CreatePushBillScreen> createState() => _CreatePushBillScreenState();
@@ -72,6 +83,10 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   void initState() {
     super.initState();
     if (_circlePayer != null) _source = _PayerSource.circle;
+    _kind = widget.initialDestinationKind ?? _kind;
+    _destination.text = widget.initialDestination ?? '';
+    final amount = widget.initialAmount?.trim() ?? '';
+    if (RegExp(r'^[0-9]+(\.0+)?$').hasMatch(amount)) _amount = amount.replaceFirst(RegExp(r'\.0+$'), '');
     WidgetsBinding.instance.addPostFrameCallback((_) => _initiate());
   }
 
@@ -256,6 +271,12 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
 
   Future<void> _send() async {
     if (_busy) return;
+    // Check everything again before sending: a step can be revisited and changed.
+    final amount = num.tryParse(_amount);
+    if (_destination.text.trim().length < 3 && !_isBill) return _fail('Check where the money should go');
+    if (_isBill && _inquiry?['status'] != 'VERIFIED') return _fail('Verify the bill before sending a request');
+    if (amount == null || amount <= 0) return _fail('Enter an amount greater than zero');
+    if (_circlePayer == null && !isTzMobile(_payerPhone)) return _fail("Check who's paying");
     final destination = _isBill ? _inquiry!['id'] as String : _destination.text.trim();
     final fingerprint = [_mode, _kind, destination, _circlePayer?.userId ?? _payerPhone, _amount, _note.text.trim()].join('|');
     if (_requestFingerprint != fingerprint) {
