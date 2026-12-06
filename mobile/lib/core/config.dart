@@ -22,6 +22,9 @@ class AppConfig {
   /// Modules outside the MVP V2 scope. The API only mounts them when its matching
   /// FEATURE_* variable is 'true' (default off), so the app hides them unless the build
   /// is made with the same flag, e.g. --dart-define=FEATURE_CARDS=true.
+  /// Demo mode: synthetic recorded data, no network (see lib/demo/demo_client.dart).
+  static const demo = bool.fromEnvironment('DEMO');
+
   static const cardsEnabled = bool.fromEnvironment('FEATURE_CARDS');
   static const escrowEnabled = bool.fromEnvironment('FEATURE_ESCROW');
   static const borderlessEnabled = bool.fromEnvironment('FEATURE_BORDERLESS');

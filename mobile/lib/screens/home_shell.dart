@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../core/config.dart';
+import '../state/app_state.dart';
+import '../state/models.dart';
 import '../core/theme.dart';
 import 'cards/cards_screen.dart';
 import 'history_screen.dart';
@@ -34,17 +35,17 @@ class ShellNav extends InheritedWidget {
 class _HomeShellState extends State<HomeShell> {
   ShellTab _tab = ShellTab.home;
 
-  /// The tabs this build shows; Cards only when the cards module is switched on.
-  static final _tabs = [
-    for (final t in ShellTab.values)
-      if (t != ShellTab.cards || AppConfig.cardsEnabled) t,
-  ];
+  /// The tabs to show; Cards only when the API serves the cards module.
+  static List<ShellTab> _tabsFor(AppFeatures features) => [
+        for (final t in ShellTab.values)
+          if (t != ShellTab.cards || features.cards) t,
+      ];
 
   static Widget _page(ShellTab tab) => switch (tab) {
         ShellTab.home => const HomeScreen(),
         ShellTab.services => const ServicesScreen(),
         ShellTab.activity => const HistoryScreen(),
-        ShellTab.cards => const CardsScreen(),
+        ShellTab.cards => const CardsScreen(asTab: true),
         ShellTab.profile => const ProfileScreen(),
       };
 
@@ -66,27 +67,29 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    final tabs = _tabsFor(AppScope.of(context).features);
+    final tab = tabs.contains(_tab) ? _tab : ShellTab.home;
     return ShellNav(
       goTo: (t) {
-        if (_tabs.contains(t)) setState(() => _tab = t);
+        if (_tabsFor(AppScope.read(context).features).contains(t)) setState(() => _tab = t);
       },
       child: Scaffold(
-        body: IndexedStack(index: _tabs.indexOf(_tab), children: [for (final t in _tabs) _page(t)]),
+        body: IndexedStack(index: tabs.indexOf(tab), children: [for (final t in tabs) _page(t)]),
         bottomNavigationBar: DecoratedBox(
           decoration: const BoxDecoration(
             color: SpColors.night,
             border: Border(top: BorderSide(color: SpColors.glassBorder)),
           ),
           child: NavigationBar(
-            selectedIndex: _tabs.indexOf(_tab),
-            onDestinationSelected: (i) => setState(() => _tab = _tabs[i]),
+            selectedIndex: tabs.indexOf(tab),
+            onDestinationSelected: (i) => setState(() => _tab = tabs[i]),
             backgroundColor: SpColors.night,
             surfaceTintColor: Colors.transparent,
             indicatorColor: const Color(0x33F57C12),
             height: 80,
             labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
             labelTextStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xB3FFE6D6))),
-            destinations: [for (final t in _tabs) _destination(t)],
+            destinations: [for (final t in tabs) _destination(t)],
           ),
         ),
       ),

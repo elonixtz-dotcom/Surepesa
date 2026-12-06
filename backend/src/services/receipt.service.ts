@@ -98,8 +98,9 @@ export async function presentReceipt(t: ReceiptTransaction, viewerUserId: string
   let counterparty: { name: string | null; account: string | null } | null;
   if (t.type === 'DEPOSIT' || t.type === 'WITHDRAWAL') {
     const meta = (t.metadata ?? {}) as { phone?: string; recipientPhone?: string };
+    // The customer's own account: name it by their label or the provider, not the holder name.
     counterparty = t.paymentMethod
-      ? { name: t.paymentMethod.accountName ?? t.paymentMethod.label ?? rail, account: t.paymentMethod.maskedNumber }
+      ? { name: t.paymentMethod.label ?? rail, account: t.paymentMethod.maskedNumber }
       : { name: rail, account: maskPhone(meta.phone ?? meta.recipientPhone) };
   } else if (t.type === 'CARD_PURCHASE' || t.type === 'CARD_REFUND') {
     // The other side is the card network; show the merchant and which card was used.
@@ -114,6 +115,9 @@ export async function presentReceipt(t: ReceiptTransaction, viewerUserId: string
   } else {
     counterparty = walletParty(direction === 'OUT' ? t.destinationWallet : t.sourceWallet);
   }
+
+  // A merchant payment into a biller's collection account is a bill payment to the customer.
+  const billPayment = t.type === 'MERCHANT_PAYMENT' && t.destinationWallet?.business?.category === 'BILLER';
 
   // Fees are paid by the sender; the receiver sees only the amount.
   const fee = direction === 'OUT' ? t.fee : 0n;
@@ -130,6 +134,7 @@ export async function presentReceipt(t: ReceiptTransaction, viewerUserId: string
     total: await displayMoney(t.amount + fee, t.currencyCode),
     currency: t.currencyCode,
     counterparty,
+    billPayment,
     description: t.description,
     rail: t.providerName ? { name: rail, reference: t.providerReference } : null,
     relatedTo: t.reverses?.reference ?? t.refunds?.reference ?? null,

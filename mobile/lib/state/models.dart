@@ -1,3 +1,5 @@
+import '../core/config.dart';
+
 class WalletSummary {
   WalletSummary({
     required this.id,
@@ -21,6 +23,30 @@ class WalletSummary {
   final String status;
 }
 
+/// Optional modules the API serves (its FEATURE_* switches). The app shows exactly these.
+class AppFeatures {
+  const AppFeatures({this.cards = false, this.escrow = false, this.borderless = false});
+
+  /// Used until /v1/me answers, and with an API that does not report features yet.
+  static const fallback = AppFeatures(
+    cards: AppConfig.cardsEnabled,
+    escrow: AppConfig.escrowEnabled,
+    borderless: AppConfig.borderlessEnabled,
+  );
+
+  factory AppFeatures.fromJson(Map<String, dynamic>? j) => j == null
+      ? fallback
+      : AppFeatures(
+          cards: j['cards'] as bool? ?? false,
+          escrow: j['escrow'] as bool? ?? false,
+          borderless: j['borderless'] as bool? ?? false,
+        );
+
+  final bool cards;
+  final bool escrow;
+  final bool borderless;
+}
+
 class Me {
   Me({
     required this.id,
@@ -33,6 +59,7 @@ class Me {
     required this.firstName,
     required this.lastName,
     required this.wallets,
+    this.features = AppFeatures.fallback,
   });
 
   factory Me.fromJson(Map<String, dynamic> j) {
@@ -50,6 +77,7 @@ class Me {
       wallets: (j['wallets'] as List<dynamic>)
           .map((w) => WalletSummary.fromJson(w as Map<String, dynamic>))
           .toList(),
+      features: AppFeatures.fromJson(j['features'] as Map<String, dynamic>?),
     );
   }
 
@@ -67,6 +95,7 @@ class Me {
   final String? firstName;
   final String? lastName;
   final List<WalletSummary> wallets;
+  final AppFeatures features;
 
   bool get needsOnboarding => phoneNumber == null || firstName == null;
   bool get isVerified => kycStatus == 'APPROVED';

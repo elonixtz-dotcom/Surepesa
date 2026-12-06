@@ -133,6 +133,7 @@ class Receipt {
     required this.currency,
     required this.createdAt,
     this.counterparty,
+    this.billPayment = false,
     this.description,
     this.rail,
     this.relatedTo,
@@ -152,6 +153,7 @@ class Receipt {
         total: Money.fromJson(j['total'] as Map<String, dynamic>),
         currency: j['currency'] as String,
         counterparty: j['counterparty'] == null ? null : Party.fromJson(j['counterparty'] as Map<String, dynamic>),
+        billPayment: j['billPayment'] as bool? ?? false,
         description: j['description'] as String?,
         rail: j['rail'] == null ? null : RailRef.fromJson(j['rail'] as Map<String, dynamic>),
         relatedTo: j['relatedTo'] as String?,
@@ -178,6 +180,9 @@ class Receipt {
   final Money total;
   final String currency;
   final Party? counterparty;
+
+  /// A merchant payment into a biller (LUKU, GePG, water...).
+  final bool billPayment;
   final String? description;
   final RailRef? rail;
   final String? relatedTo;
@@ -191,14 +196,25 @@ class Receipt {
 
   String get typeLabel => switch (type) {
         'P2P_TRANSFER' => isIncoming ? 'Money received' : 'Money sent',
+        'MERCHANT_PAYMENT' when billPayment => 'Bill payment',
         'MERCHANT_PAYMENT' => isIncoming ? 'Payment received' : 'Merchant payment',
+        'MOBILE_PAYOUT' => 'Sent to mobile money',
         'WITHDRAWAL' => 'Withdrawal',
-        'DEPOSIT' => 'Deposit',
+        'DEPOSIT' => 'Money added',
         'AIRTIME_PURCHASE' => 'Airtime top-up',
+        'CARD_PURCHASE' => 'Card purchase',
+        'CARD_LOAD' => 'Card top-up',
+        'CARD_UNLOAD' => 'Card to wallet',
+        'CARD_REFUND' => 'Card refund',
         'REFUND' => 'Refund',
         'REVERSAL' => 'Reversal',
-        _ => type.replaceAll('_', ' ').toLowerCase(),
+        _ => _sentenceCase(type),
       };
+
+  static String _sentenceCase(String code) {
+    final words = code.replaceAll('_', ' ').toLowerCase();
+    return words.isEmpty ? words : '${words[0].toUpperCase()}${words.substring(1)}';
+  }
 }
 
 class ReceiptPage {

@@ -25,4 +25,21 @@ void main() {
     expect(maskPhone('+255712345678'), isNot(contains('2345')));
     expect(maskPhone(null), isNull);
   });
+
+  test('shows whole shillings without cents', () {
+    expect(compactMoney('TZS 18,500.00'), 'TZS 18,500');
+    expect(compactMoney('TZS 1,250.50'), 'TZS 1,250.50');
+  });
+
+  test('writes registered capitals as a normal name', () {
+    expect(personName('BARAKA MOLLEL'), 'Baraka Mollel');
+    expect(personName('DStv'), 'DStv');
+  });
+
+  test('short activity times', () {
+    final now = DateTime(2026, 12, 6, 15);
+    expect(activityTime(DateTime(2026, 12, 6, 9, 5), now: now), '09:05');
+    expect(activityTime(DateTime(2026, 12, 5, 23), now: now), 'Yesterday');
+    expect(activityTime(DateTime(2026, 11, 28, 8), now: now), '28 Nov');
+  });
 }

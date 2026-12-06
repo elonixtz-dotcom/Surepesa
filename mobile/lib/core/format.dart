@@ -49,11 +49,39 @@ String toE164(String input) {
 
 bool isTzMobile(String e164) => RegExp(r'^\+255[67]\d{8}$').hasMatch(e164);
 
-/// +255690000008 -> "+255 69* *** 008" (as the API masks numbers).
+/// +255690000008 -> "+255 69• ••• 008".
 String? maskPhone(String? e164) {
   if (e164 == null) return null;
   final m = RegExp(r'^\+255(\d{2})\d{4}(\d{3})$').firstMatch(e164);
-  return m == null ? e164 : '+255 ${m[1]}* *** ${m[2]}';
+  return m == null ? e164 : '+255 ${m[1]}• ••• ${m[2]}';
+}
+
+/// "TZS 18,500.00" -> "TZS 18,500". Whole shillings are shown without cents; other
+/// fractions ("TZS 1,250.50") are kept.
+String compactMoney(String formatted) =>
+    formatted.endsWith('.00') ? formatted.substring(0, formatted.length - 3) : formatted;
+
+/// Registered names arrive in capitals ("BARAKA MOLLEL"); lists show "Baraka Mollel".
+/// Names that already use mixed case are left alone.
+String personName(String name) {
+  if (name != name.toUpperCase() || !RegExp('[A-Z]').hasMatch(name)) return name;
+  return name
+      .toLowerCase()
+      .split(' ')
+      .map((w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
+      .join(' ');
+}
+
+final _time = DateFormat('HH:mm');
+final _dayMonth = DateFormat('d MMM');
+
+/// Short time for activity rows: "09:12" today, "Yesterday", then "6 Dec".
+String activityTime(DateTime t, {DateTime? now}) {
+  final n = now ?? DateTime.now();
+  final days = DateTime(n.year, n.month, n.day).difference(DateTime(t.year, t.month, t.day)).inDays;
+  if (days == 0) return _time.format(t);
+  if (days == 1) return 'Yesterday';
+  return _dayMonth.format(t);
 }
 
 final _dateTime = DateFormat('d MMM y, HH:mm');

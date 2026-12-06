@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../services/api_client.dart';
 import '../../state/app_state.dart';
 import '../../state/card_models.dart';
 import '../../widgets/common.dart';
+import '../../widgets/solara.dart';
 import '../../widgets/virtual_card_face.dart';
 import '../pay/pay_widgets.dart';
 import 'card_detail_screen.dart';
@@ -12,7 +14,10 @@ import 'create_card_screen.dart';
 
 /// "My cards": every virtual card, newest first, with a way to create one.
 class CardsScreen extends StatefulWidget {
-  const CardsScreen({super.key});
+  const CardsScreen({super.key, this.asTab = false});
+
+  /// Shown as a main tab: the shared tab header instead of a back-arrow page.
+  final bool asTab;
 
   @override
   State<CardsScreen> createState() => _CardsScreenState();
@@ -54,16 +59,14 @@ class _CardsScreenState extends State<CardsScreen> {
     final cards = _cards;
     final open = cards?.where((c) => c.isOpen || c.status == 'REQUESTED').length ?? 0;
     final canCreate = cards != null && open < _max;
-    return PayScaffold(
-      title: 'Cards',
-      bottom: cards == null
-          ? null
-          : FilledButton.icon(
-              onPressed: canCreate ? () => _open(const CreateCardScreen()) : null,
-              icon: const Icon(Icons.add_card_rounded),
-              label: Text(canCreate ? 'Create a virtual card' : 'You have $_max cards (the maximum)'),
-            ),
-      children: [
+    final create = cards == null
+        ? null
+        : FilledButton.icon(
+            onPressed: canCreate ? () => _open(const CreateCardScreen()) : null,
+            icon: const Icon(Icons.add_card_rounded),
+            label: Text(canCreate ? 'Create a virtual card' : 'You have $_max cards (the maximum)'),
+          );
+    final content = <Widget>[
         if (_error != null) NoticeBox(text: _error!, warning: true),
         if (cards == null && _error == null) const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator())),
         if (cards != null && cards.isEmpty) const _Empty(),
@@ -85,7 +88,7 @@ class _CardsScreenState extends State<CardsScreen> {
                       Row(children: [
                         Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           const Text('Card balance', style: TextStyle(fontSize: 12, color: SpColors.inkMuted)),
-                          Text(c.isClosed ? '—' : c.balance.formatted, style: moneyStyle(size: 16)),
+                          Text(c.isClosed ? '—' : compactMoney(c.balance.formatted), style: moneyStyle(size: 16)),
                         ]),
                         const Spacer(),
                         StatusPill(
@@ -116,7 +119,41 @@ class _CardsScreenState extends State<CardsScreen> {
                 ),
               ),
             ),
-      ],
+    ];
+
+    if (!widget.asTab) return PayScaffold(title: 'Cards', bottom: create, children: content);
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        children: [
+          Expanded(
+            child: RefreshIndicator(
+              color: SpColors.teal,
+              onRefresh: _load,
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: [
+                  SolaraHero(
+                    title: 'Cards',
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        'Virtual Visa cards for paying online, loaded from your wallet.',
+                        style: TextStyle(color: SpColors.onNight.withValues(alpha: 0.72), fontSize: 14),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: content),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (create != null) Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 12), child: create),
+        ],
+      ),
     );
   }
 }

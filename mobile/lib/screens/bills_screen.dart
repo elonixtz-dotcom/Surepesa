@@ -115,20 +115,29 @@ class _BillsScreenState extends State<BillsScreen> {
             ),
           ],
           const SizedBox(height: 18),
-          for (final MapEntry(key: category, value: list) in grouped.entries) ...[
-            SectionHeader(title: _groups[category]!.$1, caps: true),
+          // Categories in a fixed, useful order (electricity first). While every category has
+          // a single biller, one list reads better than a header per biller.
+          for (final (title, rows) in [
+            if (grouped.values.every((l) => l.length <= 1))
+              ('Billers', [for (final c in _groups.keys) ...?grouped[c]])
+            else
+              for (final c in _groups.keys)
+                if (grouped[c] != null) (_groups[c]!.$1, grouped[c]!),
+          ]) ...[
+            SectionHeader(title: title, caps: true),
             const SizedBox(height: 8),
             SpCard(
               padding: EdgeInsets.zero,
               child: Column(children: [
-                for (var i = 0; i < list.length; i++) ...[
+                for (var i = 0; i < rows.length; i++) ...[
                   if (i > 0) const Divider(height: 1, indent: 64),
                   ListTile(
-                    onTap: () => _open(list[i]),
+                    onTap: () => _open(rows[i]),
                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                    leading: IconChip(icon: iconFor(category)),
-                    title: Text(list[i].name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                    subtitle: Text('Pay with your ${list[i].referenceLabel.toLowerCase()}',
+                    leading: IconChip(icon: iconFor(rows[i].category)),
+                    title: Text(rows[i].name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                    subtitle: Text(
+                        '${(_groups[rows[i].category] ?? _groups['OTHER']!).$1} · ${rows[i].referenceLabel.toLowerCase()}',
                         style: const TextStyle(fontSize: 12, color: SpColors.inkMuted)),
                     trailing: const Icon(Icons.chevron_right_rounded, color: SpColors.inkMuted),
                   ),
