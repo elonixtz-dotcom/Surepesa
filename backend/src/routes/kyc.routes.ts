@@ -7,6 +7,7 @@ import { prisma, TX_OPTIONS } from '../lib/prisma';
 import { AppError } from '../lib/errors';
 import { presignGet, putObject } from '../lib/storage';
 import { requireAuth } from '../middleware/auth';
+import { closeAbandonedSubmission, getKycStatus, startLivenessSession, startNidaVerification, submitSelfie } from '../modules/kyc/kyc.service';
 
 export const kycRouter = Router();
 kycRouter.use(requireAuth);
@@ -33,15 +34,60 @@ async function loadOwnSubmission(userId: string, id: string) {
   return submission;
 }
 
+// ─────────────── automated NIDA + biometric verification ───────────────
+
+/** Where the customer stands: status, tier, limits and the next step. */
+kycRouter.get('/status', async (req, res) => {
+  res.json(await getKycStatus(req.user!.id));
+});
+
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+const nidaSchema = z.object({
+  firstName: z.string().trim().min(2).max(40),
+  middleName: z.string().trim().max(40).optional().transform((v) => v || undefined),
+  lastName: z.string().trim().min(2).max(40),
+  dateOfBirth: isoDate,
+  nin: z.string().trim().min(20).max(26),
+});
+
+/** Step 1: NIDA lookup. On success the submission waits for a selfie. */
+kycRouter.post('/nida', async (req, res) => {
+  const result = await startNidaVerification(req.user!.id, nidaSchema.parse(req.body));
+  res.status(result.outcome === 'REJECTED' ? 200 : 201).json(result);
+});
+
+/** Step 2a: a 5-minute capture session; the selfie upload must quote its nonce. */
+kycRouter.post('/submissions/:id/liveness-session', async (req, res) => {
+  res.status(201).json(await startLivenessSession(req.user!.id, String(req.params.id)));
+});
+
+/** Step 2b: the selfie as the raw body (image/jpeg or image/png), `?nonce=` from step 2a. */
+kycRouter.put(
+  '/submissions/:id/selfie',
+  express.raw({ type: ['image/jpeg', 'image/png'], limit: MAX_DOCUMENT_BYTES }),
+  async (req, res) => {
+    const mimeType = req.headers['content-type']?.split(';')[0] ?? '';
+    if (!['image/jpeg', 'image/png'].includes(mimeType) || !Buffer.isBuffer(req.body) || req.body.length === 0) {
+      throw new AppError('INVALID_SELFIE', 'Upload a JPEG or PNG selfie up to 5 MB');
+    }
+    const nonce = z.string().min(1).parse(req.query.nonce);
+    res.json(await submitSelfie(req.user!.id, String(req.params.id), nonce, req.body, mimeType));
+  },
+);
+
+// ─────────────── document upload + staff review (passport, licence, voter ID) ───────────────
+
 /** Starts a KYC submission; documents are uploaded to it afterwards. */
 kycRouter.post('/submissions', async (req, res) => {
   const input = submissionSchema.parse(req.body);
   const user = req.user!;
   if (user.kycStatus === 'APPROVED') throw new AppError('KYC_ALREADY_APPROVED', 'Your identity is already verified', 409);
-  if (user.kycStatus === 'PENDING') throw new AppError('KYC_ALREADY_PENDING', 'A verification is already under review', 409);
+  await closeAbandonedSubmission(user.id); // a NIDA attempt left waiting for a selfie
+  const open = await prisma.kycSubmission.findFirst({ where: { userId: user.id, status: 'PENDING' }, select: { id: true } });
+  if (open) throw new AppError('KYC_ALREADY_PENDING', 'A verification is already under review', 409);
 
   const submission = await prisma.$transaction(async (tx) => {
-    const created = await tx.kycSubmission.create({ data: { ...input, userId: user.id, status: 'PENDING' } });
+    const created = await tx.kycSubmission.create({ data: { ...input, userId: user.id, status: 'PENDING', stage: 'IN_REVIEW' } });
     await tx.user.update({ where: { id: user.id }, data: { kycStatus: 'PENDING' } });
     return created;
   }, TX_OPTIONS);

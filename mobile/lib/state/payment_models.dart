@@ -51,9 +51,17 @@ class PaymentRequest {
     this.recipientPhone,
     this.merchantCode,
     this.paymentMethodId,
+    this.qrToken,
+    this.checkoutToken,
   });
 
   final PayFlow flow;
+
+  /// From a scanned one-off merchant code: ties the payment to that code (paid once, exact amount).
+  final String? qrToken;
+
+  /// From a scanned POS or checkout code: the payment request this pays.
+  final String? checkoutToken;
 
   /// Decimal string as typed, e.g. "25000".
   final String amount;
@@ -66,7 +74,66 @@ class PaymentRequest {
         if (recipientPhone != null) 'recipientPhone': recipientPhone,
         if (merchantCode != null) 'merchantCode': merchantCode,
         if (paymentMethodId != null) 'paymentMethodId': paymentMethodId,
+        if (qrToken != null) 'qrToken': qrToken,
       };
+}
+
+/// What a scanned QR code turned out to be (POST /v1/payments/qr/resolve).
+sealed class ScannedCode {
+  const ScannedCode();
+
+  factory ScannedCode.fromJson(Map<String, dynamic> j) => switch (j['kind']) {
+        'PERSON' => ScannedPerson(j['phone'] as String),
+        'MERCHANT' => ScannedMerchant(
+            merchantCode: j['merchantCode'] as String,
+            merchantName: j['merchantName'] as String,
+            verified: j['verified'] as bool? ?? false,
+            amount: j['amount'] as String?,
+            qrToken: j['qrToken'] as String?,
+          ),
+        'PAYMENT_REQUEST' => ScannedPaymentRequest(
+            checkoutToken: j['checkoutToken'] as String,
+            merchantCode: j['merchantCode'] as String,
+            merchantName: j['merchantName'] as String,
+            verified: j['verified'] as bool? ?? false,
+            amount: j['amount'] as String,
+            description: j['description'] as String?,
+          ),
+        _ => throw const FormatException('This QR code could not be read. Try again or enter the code instead.'),
+      };
+}
+
+class ScannedPerson extends ScannedCode {
+  const ScannedPerson(this.phone);
+  final String phone;
+}
+
+class ScannedMerchant extends ScannedCode {
+  const ScannedMerchant({required this.merchantCode, required this.merchantName, required this.verified, this.amount, this.qrToken});
+  final String merchantCode;
+  final String merchantName;
+  final bool verified;
+
+  /// Set when the merchant asked for an exact amount; the customer cannot change it.
+  final String? amount;
+  final String? qrToken;
+}
+
+class ScannedPaymentRequest extends ScannedCode {
+  const ScannedPaymentRequest({
+    required this.checkoutToken,
+    required this.merchantCode,
+    required this.merchantName,
+    required this.verified,
+    required this.amount,
+    this.description,
+  });
+  final String checkoutToken;
+  final String merchantCode;
+  final String merchantName;
+  final bool verified;
+  final String amount;
+  final String? description;
 }
 
 class Quote {
@@ -133,6 +200,7 @@ class Receipt {
     required this.currency,
     required this.createdAt,
     this.counterparty,
+    this.billPayment = false,
     this.description,
     this.rail,
     this.relatedTo,
@@ -152,6 +220,7 @@ class Receipt {
         total: Money.fromJson(j['total'] as Map<String, dynamic>),
         currency: j['currency'] as String,
         counterparty: j['counterparty'] == null ? null : Party.fromJson(j['counterparty'] as Map<String, dynamic>),
+        billPayment: j['billPayment'] as bool? ?? false,
         description: j['description'] as String?,
         rail: j['rail'] == null ? null : RailRef.fromJson(j['rail'] as Map<String, dynamic>),
         relatedTo: j['relatedTo'] as String?,
@@ -178,6 +247,9 @@ class Receipt {
   final Money total;
   final String currency;
   final Party? counterparty;
+
+  /// A merchant payment into a biller (LUKU, GePG, water...).
+  final bool billPayment;
   final String? description;
   final RailRef? rail;
   final String? relatedTo;
@@ -191,14 +263,25 @@ class Receipt {
 
   String get typeLabel => switch (type) {
         'P2P_TRANSFER' => isIncoming ? 'Money received' : 'Money sent',
+        'MERCHANT_PAYMENT' when billPayment => 'Bill payment',
         'MERCHANT_PAYMENT' => isIncoming ? 'Payment received' : 'Merchant payment',
+        'MOBILE_PAYOUT' => 'Sent to mobile money',
         'WITHDRAWAL' => 'Withdrawal',
-        'DEPOSIT' => 'Deposit',
+        'DEPOSIT' => 'Money added',
         'AIRTIME_PURCHASE' => 'Airtime top-up',
+        'CARD_PURCHASE' => 'Card purchase',
+        'CARD_LOAD' => 'Card top-up',
+        'CARD_UNLOAD' => 'Card to wallet',
+        'CARD_REFUND' => 'Card refund',
         'REFUND' => 'Refund',
         'REVERSAL' => 'Reversal',
-        _ => type.replaceAll('_', ' ').toLowerCase(),
+        _ => _sentenceCase(type),
       };
+
+  static String _sentenceCase(String code) {
+    final words = code.replaceAll('_', ' ').toLowerCase();
+    return words.isEmpty ? words : '${words[0].toUpperCase()}${words.substring(1)}';
+  }
 }
 
 class ReceiptPage {

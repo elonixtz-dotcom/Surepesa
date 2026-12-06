@@ -15,6 +15,7 @@ import {
   MAX_OPEN_CARDS,
   REVEALS_PER_HOUR,
   revealCard,
+  setCardColour,
   setCardLimit,
   unloadCard,
 } from '../src/services/card.service';
@@ -32,6 +33,7 @@ async function customer(fundsTzs: number, kycStatus: 'APPROVED' | 'PENDING' = 'A
       phoneNumber: `+2557${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`,
       status: 'ACTIVE',
       kycStatus,
+      kycTier: kycStatus === 'APPROVED' ? 'TIER_2' : 'TIER_0',
       profile: { create: { firstName: 'Card', lastName: 'Holder' } },
       paymentMethods: {
         create: { type: 'MOBILE_MONEY', provider: 'SIMULATED', accountNumber: `07${randomUUID().slice(0, 4)}6789`, maskedNumber: '07** *** 789', status: 'VERIFIED' },
@@ -155,6 +157,17 @@ describe.skipIf(!hasDb)('virtual cards (database)', () => {
       decision: 'DECLINED',
       reason: 'UNKNOWN_AUTHORIZATION',
     });
+  });
+
+  it('keeps the colour the holder picks, and refuses it on a closed card', async () => {
+    const u = await customer(0);
+    const card = await createCard({ userId: u.id, nickname: 'Travel', colour: 'OCEAN' });
+    expect(card.colour).toBe('OCEAN');
+    expect((await setCardColour(u.id, card.id, 'SUNSET')).colour).toBe('SUNSET');
+    const other = await customer(0);
+    await expect(setCardColour(other.id, card.id, 'ROSE')).rejects.toThrow();
+    await closeCard(u.id, card.id);
+    await expect(setCardColour(u.id, card.id, 'ROSE')).rejects.toMatchObject({ code: 'CARD_STATE' });
   });
 
   it('limits how often card details can be revealed', async () => {

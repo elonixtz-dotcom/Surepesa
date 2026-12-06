@@ -9,8 +9,13 @@ import '../widgets/aurora_balance_card.dart';
 import '../widgets/common.dart';
 import '../widgets/receipt_tile.dart';
 import 'home_shell.dart';
+import 'airtime_screen.dart';
+import 'bills_screen.dart';
+import 'circles/circles_screen.dart';
 import 'notifications_screen.dart';
+import 'pushbill/pushbill_list_screen.dart';
 import 'pay/pay_form_screen.dart';
+import 'pay/scan_qr_screen.dart';
 import 'verify_screen.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -81,7 +86,9 @@ class HomeScreen extends StatelessWidget {
                     _VerifyBanner(kycStatus: me.kycStatus),
                     const SizedBox(height: 14),
                   ],
-                  const _CardStrip(),
+                  const _Shortcuts(),
+                  const SizedBox(height: 14),
+                  if (AppScope.of(context).features.cards) const _CardStrip(),
                   const _RecentActivity(),
                 ],
               ),
@@ -100,7 +107,7 @@ class _QuickActions extends StatelessWidget {
   Widget build(BuildContext context) {
     const actions = [
       (Icons.north_east_rounded, 'Send', PayFlow.mobileSend),
-      (Icons.qr_code_2_rounded, 'Pay', PayFlow.merchant),
+      (Icons.qr_code_scanner_rounded, 'Pay', PayFlow.merchant),
       (Icons.add_rounded, 'Add money', PayFlow.deposit),
       (Icons.account_balance_outlined, 'Withdraw', PayFlow.withdraw),
     ];
@@ -113,7 +120,10 @@ class _QuickActions extends StatelessWidget {
               label: label,
               child: InkWell(
                 borderRadius: BorderRadius.circular(18),
-                onTap: () => openPayFlow(context, flow),
+                onTap: () => flow == PayFlow.merchant
+                    // Pay opens the camera: scanning is the quickest way to pay a shop.
+                    ? Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ScanQrScreen()))
+                    : openPayFlow(context, flow),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   child: Column(
@@ -139,6 +149,49 @@ class _QuickActions extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// Local payments beyond the four money moves: bills, PushBill, Circles and airtime.
+class _Shortcuts extends StatelessWidget {
+  const _Shortcuts();
+
+  @override
+  Widget build(BuildContext context) {
+    final items = <(IconData, String, Widget Function())>[
+      (Icons.receipt_long_rounded, 'Pay bills', () => const BillsScreen()),
+      (Icons.call_split_rounded, 'PushBill', () => const PushBillListScreen()),
+      (Icons.groups_rounded, 'Circles', () => const CirclesScreen()),
+      (Icons.phone_iphone_rounded, 'Airtime', () => const AirtimeScreen()),
+    ];
+    return SpCard(
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+      child: Row(
+        children: [
+          for (final (icon, label, screen) in items)
+            Expanded(
+              child: Semantics(
+                button: true,
+                label: label,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen())),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Column(
+                      children: [
+                        IconChip(icon: icon, size: 44),
+                        const SizedBox(height: 8),
+                        Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: SpColors.ink)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -170,7 +223,7 @@ class _VerifyBanner extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
                 const SizedBox(height: 2),
                 Text(
-                  pending ? 'We review within one working day.' : 'Needed before you can send money or create cards.',
+                  pending ? 'We review within one working day.' : 'Needed before you can send money.',
                   style: const TextStyle(color: SpColors.inkMuted, fontSize: 12),
                 ),
               ],
@@ -226,13 +279,37 @@ class _CardStripState extends State<_CardStrip> {
         onTap: () => ShellNav.go(context, ShellTab.cards),
         child: Row(
           children: [
+            // A small rendering of the card itself: same espresso face and brand glow.
             Container(
-              width: 54,
+              width: 56,
               height: 36,
-              alignment: Alignment.bottomRight,
-              padding: const EdgeInsets.all(5),
-              decoration: BoxDecoration(color: SpColors.ink, borderRadius: BorderRadius.circular(8)),
-              child: const Text('VISA', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w900, fontStyle: FontStyle.italic)),
+              padding: const EdgeInsets.fromLTRB(6, 5, 6, 4),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF5A2410), Color(0xFF1D0E06)],
+                ),
+                borderRadius: BorderRadius.circular(7),
+                boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 6, offset: Offset(0, 2))],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Container(
+                      width: 9,
+                      height: 7,
+                      decoration: BoxDecoration(color: const Color(0xFFE8C27A), borderRadius: BorderRadius.circular(2)),
+                    ),
+                  ),
+                  const Spacer(),
+                  const Text('VISA',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.w900, fontStyle: FontStyle.italic)),
+                ],
+              ),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -240,7 +317,7 @@ class _CardStripState extends State<_CardStrip> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('${c.nickname} · ${c.masked}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-                  Text(c.isFrozen ? 'Frozen' : 'Card balance ${c.balance.formatted}',
+                  Text(c.isFrozen ? 'Frozen' : 'Card balance ${compactMoney(c.balance.formatted)}',
                       style: TextStyle(fontSize: 12, color: c.isFrozen ? SpColors.info : SpColors.inkMuted)),
                 ],
               ),

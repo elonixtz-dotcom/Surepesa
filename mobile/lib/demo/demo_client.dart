@@ -1,0 +1,82 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+import 'demo_fixtures.dart';
+
+/// Demo mode (--dart-define=DEMO=true): an in-app stand-in for Neon Auth and the SurePesa
+/// API that answers with responses recorded from the real API on a TEST database
+/// (backend/scripts/record-demo-fixtures.ts). Synthetic data only; no network calls.
+///
+/// Used for design review, screenshots and offline demos. Any email and password signs in,
+/// and the PIN is accepted as typed.
+class DemoBackend {
+  DemoBackend._(this._recorded);
+
+  factory DemoBackend() {
+    final list = (jsonDecode(demoFixturesJson) as List<dynamic>).cast<Map<String, dynamic>>();
+    return DemoBackend._(list);
+  }
+
+  final List<Map<String, dynamic>> _recorded;
+
+  static final _id = RegExp(
+    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|SPX-[A-Z0-9]+|SPB-[A-Z0-9]+',
+  );
+
+  /// The path with ids replaced, so any card, circle or receipt id finds a recorded answer.
+  static String _shape(String path) => path.replaceAll(_id, ':id');
+
+  /// A token that never needs refreshing during a demo.
+  static final String demoJwt = () {
+    String part(Map<String, Object> m) => base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
+    final exp = DateTime.now().add(const Duration(days: 365)).millisecondsSinceEpoch ~/ 1000;
+    return '${part({'alg': 'none'})}.${part({'sub': 'demo', 'exp': exp})}.demo';
+  }();
+
+  late final http.Client client = MockClient((request) async {
+    await Future<void>.delayed(const Duration(milliseconds: 250)); // feels like a network
+    final path = request.url.path;
+
+    if (path.contains('/auth/')) {
+      if (path.endsWith('/token')) return _json({'token': demoJwt});
+      return http.Response('{}', 200, headers: {
+        'content-type': 'application/json',
+        'set-auth-jwt': demoJwt,
+        'set-cookie': '__Secure-neon-auth.session_token=demo; Path=/; HttpOnly',
+      });
+    }
+
+    final full = request.url.hasQuery ? '$path?${request.url.query}' : path;
+    final hit = _find(request.method, full) ?? _find(request.method, path);
+    if (hit != null) {
+      final status = hit['status'] as int;
+      return status == 204 ? http.Response('', 204) : _json(hit['body'], status: status);
+    }
+
+    // Writes without a recording succeed quietly, so every button can be tried.
+    if (request.method != 'GET') return _json(<String, dynamic>{}, status: 200);
+    return _json({
+      'error': {'code': 'NOT_IN_DEMO', 'message': 'This screen has no demo data yet.'},
+    }, status: 404);
+  });
+
+  Map<String, dynamic>? _find(String method, String path) {
+    final shape = _shape(path);
+    Map<String, dynamic>? byShape;
+    // The last recording wins: it reflects the state after every demo action.
+    for (final r in _recorded.reversed) {
+      if (r['method'] != method) continue;
+      if (r['path'] == path) return r;
+      byShape ??= _shape(r['path'] as String) == shape ? r : null;
+    }
+    return byShape;
+  }
+
+  static http.Response _json(Object? body, {int status = 200}) => http.Response(
+        jsonEncode(body),
+        status,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+}

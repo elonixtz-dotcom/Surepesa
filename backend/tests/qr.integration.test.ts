@@ -18,6 +18,7 @@ async function payer(majorTzs: number) {
       phoneNumber: `+2557${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`,
       status: 'ACTIVE',
       kycStatus: 'APPROVED',
+      kycTier: 'TIER_2',
       paymentMethods: {
         create: { type: 'MOBILE_MONEY', provider: 'SIMULATED', accountNumber: `07${randomUUID().slice(0, 4)}6789`, maskedNumber: '07** *** 789', status: 'VERIFIED' },
       },

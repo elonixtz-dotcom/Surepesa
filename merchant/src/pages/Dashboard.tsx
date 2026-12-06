@@ -1,24 +1,38 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEMO, loadOverview } from '../lib/api';
+import { DEMO, loadOverview, saveBusinessPhone } from '../lib/api';
+import type { FormEvent } from 'react';
 import { greeting, initials, relativeTime, short, splitMoney, titleCase } from '../lib/format';
 import type { MerchantOverview, Money, OnboardingStep, Receipt } from '../lib/types';
 import { RequestPaymentDialog } from '../components/RequestPaymentDialog';
 import { Brand } from '../components/Brand';
+import { CountUp, Horizon, useSpotlight } from '../components/Motion';
 
-export function Dashboard({ onSignOut }: { onSignOut: () => void }) {
+export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSignOut: () => void; businessId?: string; onOpenVerification?: () => void }) {
   const [data, setData] = useState<MerchantOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [editingDetails, setEditingDetails] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const closePayment = useCallback(() => setRequesting(false), []);
+  useSpotlight();
 
-  const load = useCallback(() => {
-    loadOverview()
+  const load = useCallback(() => setRefreshKey(value => value + 1), []);
+  useEffect(() => {
+    let active = true;
+    setData(null);
+    setError(null);
+    loadOverview(businessId)
       .then((d) => {
-        setData(d);
-        setError(null);
+        if (active) setData(d);
       })
-      .catch((e) => (e?.status === 401 ? onSignOut() : setError(e instanceof Error ? e.message : 'Could not load your dashboard')));
-  }, [onSignOut]);
-  useEffect(load, [load]);
+      .catch((e) => {
+        if (!active) return;
+        if (e?.status === 401) onSignOut();
+        else setError(e instanceof Error ? e.message : 'Could not load your dashboard');
+      });
+    return () => { active = false; };
+  }, [onSignOut, businessId, refreshKey]);
+  useEffect(() => { setEditingDetails(false); }, [businessId]);
 
   if (error) {
     return (
@@ -52,6 +66,7 @@ export function Dashboard({ onSignOut }: { onSignOut: () => void }) {
         <Topbar data={data} onSignOut={onSignOut} />
 
         <section className="hero enter" style={{ ['--i' as string]: 0 }}>
+          <Horizon variant="banner" />
           <div>
             <h1>{greeting()}, {firstName || 'there'}</h1>
             <p>{business.tradingName} · {new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
@@ -65,7 +80,8 @@ export function Dashboard({ onSignOut }: { onSignOut: () => void }) {
           </div>
         </section>
 
-        {!setupDone && <Setup steps={onboarding.steps} done={onboarding.done} total={onboarding.total} />}
+        {!setupDone && <Setup steps={onboarding.steps} done={onboarding.done} total={onboarding.total} onOpenVerification={onOpenVerification} onOpenDetails={() => setEditingDetails(true)} onFirstPayment={() => setRequesting(true)} />}
+        {editingDetails && <BusinessPhoneForm key={business.id} businessId={business.id} onClose={() => setEditingDetails(false)} onSaved={() => { setEditingDetails(false); load(); }} />}
 
         <section className="grid stats" aria-label="Last 30 days">
           <Stat i={1} lead label="Available balance" money={business.balance} foot={data.openPaymentRequests ? `${data.openPaymentRequests} open payment request${data.openPaymentRequests > 1 ? 's' : ''}` : 'Ready to withdraw'} />
@@ -92,7 +108,7 @@ export function Dashboard({ onSignOut }: { onSignOut: () => void }) {
               <h2>Recent payments</h2>
             </div>
             {data.recent.length ? (
-              <ul className="payments">{data.recent.map((p) => <PaymentRow key={p.reference} p={p} />)}</ul>
+              <ul className="payments">{data.recent.map((p, i) => <PaymentRow key={p.reference} p={p} i={i} />)}</ul>
             ) : (
               <div className="empty">
                 <h3>No payments yet</h3>
@@ -104,7 +120,7 @@ export function Dashboard({ onSignOut }: { onSignOut: () => void }) {
         </section>
       </div>
 
-      <RequestPaymentDialog open={requesting} merchantCode={business.merchantCode} onClose={() => setRequesting(false)} />
+      <RequestPaymentDialog open={requesting} merchantCode={business.merchantCode} onClose={closePayment} />
     </>
   );
 }
@@ -155,13 +171,13 @@ const STEP_ACTION: Record<OnboardingStep['key'], string> = {
   first_payment: 'Request payment',
 };
 
-function Setup({ steps, done, total }: { steps: OnboardingStep[]; done: number; total: number }) {
+function Setup({ steps, done, total, onOpenVerification, onOpenDetails, onFirstPayment }: { steps: OnboardingStep[]; done: number; total: number; onOpenVerification?: () => void; onOpenDetails: () => void; onFirstPayment: () => void }) {
   const next = steps.find((s) => !s.done && s.state !== 'PENDING');
   return (
     <section className="card setup enter" style={{ ['--i' as string]: 1 }} aria-labelledby="setup-title">
       <div>
         <h2 id="setup-title">Finish setting up</h2>
-        <p>Verified businesses can withdraw to their account and take card payments. It takes about 10 minutes.</p>
+        <p>Complete the business details and submit documents for verification. Available payment services depend on activation.</p>
         <div className="segments" style={{ ['--n' as string]: total }} aria-hidden>
           {steps.map((s, i) => <i key={s.key} className={i < done ? 'on' : ''} />)}
         </div>
@@ -177,12 +193,15 @@ function Setup({ steps, done, total }: { steps: OnboardingStep[]; done: number; 
                 <div className="step-title">{s.label}</div>
                 <div className="step-detail">{s.detail}</div>
               </div>
-              {s.state === 'PENDING' ? (
+              {s.key === 'verification' && !s.done && onOpenVerification ? (
+                <button className="btn sm primary" onClick={onOpenVerification}>{s.state === 'PENDING' ? 'View status' : s.state === 'REJECTED' ? 'Review & resubmit' : 'Upload'}</button>
+              ) : s.state === 'PENDING' ? (
                 <span className="pill warn">In review</span>
               ) : s.state === 'REJECTED' ? (
                 <span className="pill bad">Needs changes</span>
               ) : (
-                state === 'next' && <button className="btn sm primary">{STEP_ACTION[s.key]}</button>
+                !s.done && (s === next || s.key === 'first_payment') && (s.key === 'payout' ? <span className="muted">Linking not available yet</span> :
+                  <button className="btn sm primary" type="button" onClick={s.key === 'details' ? onOpenDetails : s.key === 'first_payment' ? onFirstPayment : onOpenVerification}>{STEP_ACTION[s.key]}</button>)
               )}
             </li>
           );
@@ -192,13 +211,55 @@ function Setup({ steps, done, total }: { steps: OnboardingStep[]; done: number; 
   );
 }
 
+/** Contact details can be completed without touching the already-reviewed KYB identifiers. */
+function BusinessPhoneForm({ businessId, onClose, onSaved }: { businessId: string; onClose: () => void; onSaved: () => void }) {
+  const [phone, setPhone] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const digits = phone.replace(/[\s()-]/g, '');
+  const normalized = digits.startsWith('+255') ? digits : digits.startsWith('255') ? '+' + digits : '+255' + digits.replace(/^0/, '');
+  const valid = /^\+255[67]\d{8}$/.test(normalized);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !valid) return;
+    setBusy(true);
+    setError('');
+    try {
+      await saveBusinessPhone(businessId, normalized);
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save business details');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="card" aria-labelledby="business-details-heading" style={{ marginBottom: 20 }}>
+    <form onSubmit={submit}>
+      <h2 id="business-details-heading">Business contact details</h2>
+      <p className="muted">Add your business phone number. Your approved legal details and verification will not change.</p>
+      <div className="field">
+        <label htmlFor="business-contact-phone">Business mobile number</label>
+        <input id="business-contact-phone" className="text-input" type="tel" autoComplete="tel" autoFocus placeholder="0712 345 678" value={phone} disabled={busy} onChange={e => setPhone(e.target.value)} required />
+        <span className={phone && !valid ? 'hint bad' : 'hint'}>Enter a Tanzanian mobile number, e.g. 0712 345 678 or +255712345678.</span>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="form-actions">
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="submit" className="btn primary" disabled={busy || !valid}>{busy ? 'Saving…' : 'Save details'}</button>
+      </div>
+    </form>
+  </section>;
+}
+
 function Stat({ i, label, money, value, foot, lead }: { i: number; label: string; money?: Money; value?: string; foot?: React.ReactNode; lead?: boolean }) {
   const m = money ? splitMoney(money) : null;
   return (
-    <div className={`card stat enter${lead ? ' lead' : ''}`} style={{ ['--i' as string]: i + 1 }}>
+    <div className={`card stat spot enter${lead ? ' lead' : ''}`} style={{ ['--i' as string]: i + 1 }}>
       <span className="stat-label">{label}</span>
       <span className="stat-value num">
-        {m ? (<><small>{m.currency}</small>{m.amount}</>) : value}
+        {m ? (<><small>{m.currency}</small><CountUp value={m.amount} delay={i * 80} /></>) : value !== undefined ? <CountUp value={value} delay={i * 80} /> : null}
       </span>
       {foot && <span className="stat-foot">{foot}</span>}
     </div>
@@ -243,11 +304,11 @@ function VolumeChart({ daily }: { daily: MerchantOverview['daily'] }) {
   );
 }
 
-function PaymentRow({ p }: { p: Receipt }) {
+function PaymentRow({ p, i }: { p: Receipt; i: number }) {
   const failed = p.status === 'FAILED';
   const name = titleCase(p.counterparty?.name) || 'Customer';
   return (
-    <li className={`payment${failed ? ' failed' : ''}`}>
+    <li className={`payment${failed ? ' failed' : ''}`} style={{ ['--i' as string]: i }}>
       <div className="avatar" aria-hidden>{initials(p.counterparty?.name)}</div>
       <div style={{ minWidth: 0 }}>
         <div className="payment-name">{name}</div>

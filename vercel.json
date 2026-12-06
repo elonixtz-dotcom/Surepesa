@@ -3,11 +3,11 @@
   "rewrites": [
     {
       "source": "/v1/:path*",
-      "destination": "https://surepesa-bsnwisc6z-elonixtz-dotcoms-projects.vercel.app/v1/:path*"
+      "destination": "https://surepesa-api.vercel.app/v1/:path*"
     },
     {
       "source": "/auth/:path*",
-      "destination": "https://surepesa-bsnwisc6z-elonixtz-dotcoms-projects.vercel.app/auth/:path*"
+      "destination": "https://surepesa-api.vercel.app/auth/:path*"
     },
     {
       "source": "/(.*)",
@@ -32,8 +32,5 @@
         }
       ]
     }
-  ],
-  "buildCommand": "bash mobile/vercel-build.sh",
-  "installCommand": "true",
-  "outputDirectory": "mobile/build/web"
+  ]
 }

@@ -30,18 +30,23 @@ class ReceiptTile extends StatelessWidget {
     final (subtitle, subColor) = r.failed
         ? (r.statusText, SpColors.negative)
         : pending
-            ? ('In progress · ${formatShortDateTime(r.createdAt)}', SpColors.warning)
-            : ('${r.typeLabel} · ${formatShortDateTime(r.createdAt)}', SpColors.inkMuted);
+            ? ('In progress · ${activityTime(r.createdAt)}', SpColors.warning)
+            : ('${r.typeLabel} · ${activityTime(r.createdAt)}', SpColors.inkMuted);
 
     final Widget leading = pending
         ? const IconChip(icon: Icons.schedule_rounded, color: SpColors.warning, background: SpColors.warningSoft)
         : r.failed
             ? const IconChip(icon: Icons.close_rounded, color: SpColors.negative, background: SpColors.negativeSoft)
             : person
-                ? InitialsAvatar(name: r.counterparty?.name, size: 38)
+                ? InitialsAvatar(name: r.counterparty?.name == null ? null : personName(r.counterparty!.name!), size: 38)
                 : IconChip(icon: icon, color: SpColors.ink2, background: SpColors.line);
 
     final sign = r.isIncoming ? '+' : '−';
+    final amount = compactMoney(r.amount.formatted).replaceFirst('TZS ', '');
+    final name = r.counterparty?.name;
+    final title = name == null
+        ? (r.counterparty?.account ?? r.typeLabel)
+        : (r.type == 'P2P_TRANSFER' ? personName(name) : name);
     return InkWell(
       onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ReceiptScreen(receipt: r))),
       child: Padding(
@@ -55,7 +60,7 @@ class ReceiptTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    r.counterparty?.name ?? r.counterparty?.account ?? r.typeLabel,
+                    title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
@@ -70,7 +75,7 @@ class ReceiptTile extends StatelessWidget {
             ),
             const SizedBox(width: 10),
             Text(
-              r.failed ? r.amount.formatted.replaceFirst('TZS ', '') : '$sign${r.amount.formatted.replaceFirst('TZS ', '')}',
+              r.failed ? amount : '$sign$amount',
               style: moneyStyle(size: 14, color: r.failed ? SpColors.inkMuted : (r.isIncoming ? SpColors.positive : SpColors.ink)).copyWith(
                 decoration: r.failed ? TextDecoration.lineThrough : null,
               ),

@@ -31,12 +31,15 @@ class ApiClient {
     return _send('GET', withQuery);
   }
 
-  Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body, {Map<String, String>? headers}) =>
-      _send('POST', path, body, headers);
-
-  Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body) => _send('PUT', path, body);
+  /// [acceptStatuses]: error statuses whose body is a normal result (e.g. 422 for a payment
+  /// the rail declined, which still returns the failed transaction).
+  Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body,
+          {Map<String, String>? headers, Set<int> acceptStatuses = const {}}) =>
+      _send('POST', path, body, headers, acceptStatuses);
 
   Future<Map<String, dynamic>> delete(String path, {Map<String, dynamic>? body}) => _send('DELETE', path, body);
+
+  Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body) => _send('PUT', path, body);
 
   /// Uploads raw bytes (e.g. a KYC document photo) with a non-JSON content type.
   Future<Map<String, dynamic>> putBytes(String path, List<int> bytes, String contentType) async {
@@ -71,6 +74,7 @@ class ApiClient {
     String path, [
     Map<String, dynamic>? body,
     Map<String, String>? headers,
+    Set<int> acceptStatuses = const {},
   ]) async {
     final token = await _auth.accessToken();
     final request = http.Request(method, Uri.parse('${AppConfig.apiBaseUrl}$path'))
@@ -92,7 +96,7 @@ class ApiClient {
     }
 
     final data = res.body.isEmpty ? <String, dynamic>{} : jsonDecode(res.body) as Map<String, dynamic>;
-    if (res.statusCode >= 400) {
+    if (res.statusCode >= 400 && !(acceptStatuses.contains(res.statusCode) && data['error'] == null)) {
       final error = data['error'] as Map<String, dynamic>?;
       final code = error?['code'] as String? ?? 'HTTP_${res.statusCode}';
       var message = error?['message'] as String? ?? 'Request failed';

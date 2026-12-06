@@ -12,11 +12,22 @@ class AppConfig {
     defaultValue: 'http://10.0.2.2:4000', // the host machine, from the Android emulator
   );
 
+  // The Neon Auth of the database branch the live API uses (Neon branch "staging").
   static const _authBaseUrl = String.fromEnvironment(
     'NEON_AUTH_BASE_URL',
     defaultValue:
-        'https://ep-ancient-butterfly-b5reknnr.neonauth.c-7.us-east-2.aws.neon.tech/neondb/auth',
+        'https://ep-misty-sunset-b53hcj2o.neonauth.c-7.us-east-2.aws.neon.tech/neondb/auth',
   );
+
+  /// Modules outside the MVP V2 scope. The API only mounts them when its matching
+  /// FEATURE_* variable is 'true' (default off), so the app hides them unless the build
+  /// is made with the same flag, e.g. --dart-define=FEATURE_CARDS=true.
+  /// Demo mode: synthetic recorded data, no network (see lib/demo/demo_client.dart).
+  static const demo = bool.fromEnvironment('DEMO');
+
+  static const cardsEnabled = bool.fromEnvironment('FEATURE_CARDS');
+  static const escrowEnabled = bool.fromEnvironment('FEATURE_ESCROW');
+  static const borderlessEnabled = bool.fromEnvironment('FEATURE_BORDERLESS');
 
   /// SurePesa API.
   static String get apiBaseUrl => kIsWeb ? Uri.base.origin : _apiBaseUrl;

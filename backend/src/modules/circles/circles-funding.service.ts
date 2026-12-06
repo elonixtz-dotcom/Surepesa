@@ -1,5 +1,6 @@
 import { CircleGoal, CircleMember, CircleWithdrawal, Prisma, Transaction } from '@prisma/client';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
+import { assertWithinKycLimits } from '../kyc/kyc-limits';
 import { AppError, PaymentRejectedError } from '../../lib/errors';
 import { verifyPin } from '../../services/pin.service';
 import { postLedgerLines } from '../../services/ledger.service';
@@ -339,7 +340,9 @@ export async function contributeToGoal(
     throw new AppError('GOAL_POLICY_NOT_ACCEPTED', 'Accept the goal rules before contributing', 409);
   }
   await verifyPin(userId, pin);
-  assertCanSend(await prisma.user.findUniqueOrThrow({ where: { id: userId } }));
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+  assertCanSend(user);
+  await assertWithinKycLimits(user, amount, `circle-contribution:${goal.id}:${idempotencyKey}`);
   const source = await getOrCreateUserWallet(prisma, userId, goal.wallet.currencyCode);
   const key = 'circle-contribution:' + goal.id + ':' + idempotencyKey;
 
@@ -673,6 +676,11 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
         metadata: { circleId: goal.circleId, goalId: goal.id, withdrawalId: w.id },
         events: { create: { fromStatus: null, toStatus: 'PROCESSING', actorType: 'USER', actorId: userId } },
       } });
+      if (w.destination === 'MERCHANT') {
+        await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${w.businessId!}::uuid FOR UPDATE`;
+        const merchant = await tx.business.findUnique({ where: { id: w.businessId! }, select: { isActive: true } });
+        if (!merchant?.isActive) throw new PaymentRejectedError('MERCHANT_UNAVAILABLE', 'This merchant cannot accept payments');
+      }
       await postLedgerLines(tx, txn.id, transferLines(goal.wallet.id, destination.id, w.amount, 0n, destination.id));
       txn = await tx.transaction.update({ where: { id: txn.id }, data: {
         status: 'SUCCESS', completedAt: new Date(),

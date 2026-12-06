@@ -4,8 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../core/config.dart';
+import '../demo/demo_client.dart';
 import '../services/api_client.dart';
 import '../services/auth_service.dart';
+import '../services/bills_api.dart';
 import '../services/borderless_api.dart';
 import '../services/cards_api.dart';
 import '../services/circles_api.dart';
@@ -21,8 +24,11 @@ enum AppStage { starting, signedOut, onboarding, setPin, locked, ready }
 
 /// App-wide session state: who is signed in and their SurePesa account.
 class AppState extends ChangeNotifier {
-  AppState({AuthService? auth}) : auth = auth ?? AuthService() {
-    api = ApiClient(this.auth);
+  /// Set only in demo builds; the const check lets release builds drop the demo code.
+  static final DemoBackend? _demo = AppConfig.demo ? DemoBackend() : null;
+
+  AppState({AuthService? auth}) : auth = auth ?? AuthService(client: _demo?.client) {
+    api = ApiClient(this.auth, client: _demo?.client);
     payments = PaymentsApi(api);
     cards = CardsApi(api);
     pushBills = PushBillApi(api);
@@ -32,6 +38,7 @@ class AppState extends ChangeNotifier {
     notifications = NotificationsApi(api);
     pushNotifications = PushNotificationsService(notifications, onPushBillTap: queuePushBillNavigation, onForegroundMessage: queueForegroundNotification);
     kyc = KycApi(api);
+    bills = BillsApi(api);
   }
 
   final AuthService auth;
@@ -71,9 +78,13 @@ class AppState extends ChangeNotifier {
     return id;
   }
   late final KycApi kyc;
+  late final BillsApi bills;
 
   AppStage stage = AppStage.starting;
   Me? me;
+
+  /// Optional modules the API serves for this account.
+  AppFeatures get features => me?.features ?? AppFeatures.fallback;
 
   /// A restored session opens locked; so does returning after [relockAfter] in the background.
   static const relockAfter = Duration(minutes: 2);
@@ -212,7 +223,7 @@ class AppState extends ChangeNotifier {
       _ => AppStage.ready,
     };
     _setStage(nextStage);
-    if (nextStage == AppStage.ready && !_pushStartPending) {
+    if (!AppConfig.demo && nextStage == AppStage.ready && !_pushStartPending) {
       _pushStartPending = true;
       pushNotifications.start().whenComplete(() => _pushStartPending = false);
     }

@@ -7,6 +7,7 @@ import { pageParams } from './present';
 import { approvalsRouter } from './routes/approvals.routes';
 import { casesRouter } from './routes/cases.routes';
 import { customersRouter } from './routes/customers.routes';
+import { merchantsRouter } from './routes/merchants.routes';
 import { kycReviewRouter } from './routes/kyc.routes';
 import { overviewRouter } from './routes/overview.routes';
 import { transactionsRouter } from './routes/transactions.routes';
@@ -55,6 +56,7 @@ adminRouter.get('/me', (req, res) => {
 
 adminRouter.use(overviewRouter);
 adminRouter.use(customersRouter);
+adminRouter.use(merchantsRouter);
 adminRouter.use(transactionsRouter);
 adminRouter.use(casesRouter);
 adminRouter.use(approvalsRouter);

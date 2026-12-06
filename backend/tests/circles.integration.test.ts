@@ -35,6 +35,7 @@ async function createUser() {
       passwordHash: 'test',
       status: 'ACTIVE',
       kycStatus: 'APPROVED',
+      kycTier: 'TIER_2',
       paymentMethods: {
         create: {
           type: 'MOBILE_MONEY',

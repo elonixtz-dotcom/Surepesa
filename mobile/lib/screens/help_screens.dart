@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../state/app_state.dart';
+import '../state/models.dart';
 import 'package:flutter/services.dart';
 
 import '../core/theme.dart';
@@ -25,7 +28,7 @@ class SupportScreen extends StatelessWidget {
           const InfoNotice(
             icon: Icons.schedule_rounded,
             tone: PillTone.info,
-            text: 'We answer every day, 7:00 to 22:00 EAT. Disputes on escrow deals are reviewed within 3 working days.',
+            text: 'We answer every day, 7:00 to 22:00 EAT.',
           ),
           const SizedBox(height: 16),
           SpCard(
@@ -94,18 +97,18 @@ class _Contact extends StatelessWidget {
 class TermsScreen extends StatelessWidget {
   const TermsScreen({super.key});
 
-  static const _sections = [
+  static List<(String, String)> _sections(AppFeatures features) => [
     (
       'Your money',
-      'Money you add to SurePesa is held in your SurePesa wallet in Tanzanian shillings. '
-          'Escrow deals keep funds in a separate holding wallet until both sides confirm, or a dispute is resolved.',
+      'Money you add to SurePesa is held in your SurePesa wallet in Tanzanian shillings.'
+          '${features.escrow ? ' Escrow deals keep funds in a separate holding wallet until both sides confirm, or a dispute is resolved.' : ''}',
     ),
     (
       'Payments',
       'Every payment is confirmed with your PIN. Once a payment is completed it is final and appears in your activity '
           'with a reference you can quote to support. Fees are always shown before you confirm.',
     ),
-    (
+    if (features.cards) (
       'Virtual cards',
       'Virtual cards spend from your wallet balance. Online merchants charge the card in its currency; '
           'a card can be frozen or closed at any time, which declines new charges immediately.',
@@ -135,7 +138,7 @@ class TermsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
-          for (final (title, body) in _sections) ...[
+          for (final (title, body) in _sections(AppScope.of(context).features)) ...[
             SectionHeader(title: title),
             const SizedBox(height: 6),
             Text(body, style: const TextStyle(fontSize: 14, height: 1.6, color: SpColors.ink2)),

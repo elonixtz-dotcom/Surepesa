@@ -8,6 +8,7 @@ class VirtualCard {
     required this.nickname,
     required this.status,
     required this.brand,
+    this.colour = 'ESPRESSO',
     required this.last4,
     required this.expiry,
     required this.currency,
@@ -21,6 +22,7 @@ class VirtualCard {
         nickname: j['nickname'] as String,
         status: j['status'] as String,
         brand: j['brand'] as String,
+        colour: j['colour'] as String? ?? 'ESPRESSO',
         last4: j['last4'] as String?,
         expiry: j['expiry'] as String?,
         currency: j['currency'] as String,
@@ -35,6 +37,9 @@ class VirtualCard {
   /// REQUESTED, ACTIVE, FROZEN, CLOSED, FAILED
   final String status;
   final String brand;
+
+  /// The design the holder picked (ESPRESSO, OCEAN, SUNSET, FOREST, ROSE, GRAPHITE).
+  final String colour;
   final String? last4;
 
   /// "MM/YY"
@@ -49,6 +54,20 @@ class VirtualCard {
   bool get isOpen => status == 'ACTIVE' || status == 'FROZEN';
   bool get isClosed => status == 'CLOSED';
   String get masked => '•••• ${last4 ?? '----'}';
+
+  VirtualCard withColour(String value) => VirtualCard(
+        id: id,
+        nickname: nickname,
+        status: status,
+        brand: brand,
+        colour: value,
+        last4: last4,
+        expiry: expiry,
+        currency: currency,
+        balance: balance,
+        perTransactionLimit: perTransactionLimit,
+        failureReason: failureReason,
+      );
 }
 
 /// Shown once after the PIN; never stored on the device.
@@ -66,7 +85,8 @@ sealed class CardDetails {
 }
 
 class RevealedNumbers extends CardDetails {
-  const RevealedNumbers({required this.pan, required this.cvv, required this.expiryMonth, required this.expiryYear, required this.holderName});
+  const RevealedNumbers(
+      {required this.pan, required this.cvv, required this.expiryMonth, required this.expiryYear, required this.holderName});
   final String pan;
   final String cvv;
   final int expiryMonth;

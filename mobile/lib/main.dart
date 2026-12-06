@@ -12,6 +12,7 @@ import 'screens/pay/set_pin_screen.dart';
 import 'screens/unlock_screen.dart';
 import 'state/app_state.dart';
 import 'widgets/common.dart';
+import 'widgets/intro_splash.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -104,13 +105,27 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
   }
 }
 
-/// Chooses the top-level screen from the session stage.
-class _Root extends StatelessWidget {
+/// Chooses the top-level screen from the session stage. The intro plays first, once per
+/// launch, and stays up until the session is ready, so the logo never flickers away.
+class _Root extends StatefulWidget {
   const _Root();
+
+  @override
+  State<_Root> createState() => _RootState();
+}
+
+class _RootState extends State<_Root> {
+  bool _introDone = false;
 
   @override
   Widget build(BuildContext context) {
     final stage = AppScope.of(context).stage;
+    if (!_introDone || stage == AppStage.starting) {
+      return IntroSplash(
+        loading: _introDone,
+        onFinished: () => setState(() => _introDone = true),
+      );
+    }
     final Widget screen = switch (stage) {
       AppStage.starting => const _Splash(),
       AppStage.signedOut => const AuthScreen(),
@@ -119,7 +134,7 @@ class _Root extends StatelessWidget {
       AppStage.locked => const UnlockScreen(),
       AppStage.ready => const _Shell(),
     };
-    return AnimatedSwitcher(duration: const Duration(milliseconds: 250), child: screen);
+    return AnimatedSwitcher(duration: const Duration(milliseconds: 350), child: screen);
   }
 }
 

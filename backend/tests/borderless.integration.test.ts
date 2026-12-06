@@ -27,6 +27,7 @@ async function createUser(opts: { pin?: string; kyc?: 'APPROVED' | 'NOT_STARTED'
       passwordHash: 'test',
       status: 'ACTIVE',
       kycStatus: opts.kyc ?? 'APPROVED',
+      kycTier: (opts.kyc ?? 'APPROVED') === 'APPROVED' ? 'TIER_2' : 'TIER_0',
       paymentMethods: {
         create: {
           type: 'MOBILE_MONEY',

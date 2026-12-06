@@ -11,7 +11,9 @@ interface KycItem {
   idType: string;
   idNumber: string;
   documents: number;
+  checks: Record<string, string>;
   customer: { id: string; name: string; phoneNumber: string | null } | null;
+  business: { id: string; tradingName: string; merchantCode: string } | null;
   submittedAt: string;
 }
 
@@ -23,8 +25,8 @@ export function KycPage() {
   return (
     <>
       <PageHead
-        title="KYC review"
-        subtitle="Oldest submissions first. Customers cannot send money until approved."
+        title="KYC / KYB review"
+        subtitle="Review personal identity and business verification submissions."
         actions={
           <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
             <option value="PENDING">Pending</option>
@@ -38,14 +40,21 @@ export function KycPage() {
         {loading && !data ? <Loading /> : data && data.items.length === 0 ? <Empty>No {status.toLowerCase()} submissions.</Empty> : data && (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Customer</th><th>Declared name</th><th>ID</th><th>Documents</th><th>Status</th><th>Submitted</th></tr></thead>
+              <thead><tr><th>Customer</th><th>Declared name</th><th>ID</th><th>Documents</th><th>Automated checks</th><th>Status</th><th>Submitted</th></tr></thead>
               <tbody>
                 {data.items.map((k) => (
                   <tr key={k.id} className="clickable" onClick={() => navigate(`/kyc/${k.id}`)}>
-                    <td><span className="party"><span>{k.customer?.name ?? '—'}</span><small>{k.customer?.phoneNumber}</small></span></td>
+                    <td><span className="party"><span>{k.business?.tradingName ?? k.customer?.name ?? '—'}</span><small>{k.business ? `Business · ${k.business.merchantCode}` : k.customer?.phoneNumber}</small></span></td>
                     <td>{k.fullName}</td>
                     <td>{humanize(k.idType)}<div className="mono muted">{k.idNumber}</div></td>
                     <td>{k.documents === 0 ? <span className="badge warn">None uploaded</span> : k.documents}</td>
+                    <td>{Object.keys(k.checks ?? {}).length === 0 ? <span className="muted">Manual only</span> : (
+                      <span style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        {Object.entries(k.checks).map(([kind, st]) => (
+                          <span key={kind} title={humanize(kind)} className={`badge ${st === 'PASSED' ? 'good' : st === 'FAILED' ? 'bad' : 'warn'}`}>{humanize(kind).split(' ')[0]} {st === 'PASSED' ? '✓' : st === 'FAILED' ? '✗' : '?'}</span>
+                        ))}
+                      </span>
+                    )}</td>
                     <td><Badge value={k.status} /></td>
                     <td className="muted" title={when(k.submittedAt)}>{ago(k.submittedAt)}</td>
                   </tr>

@@ -1,0 +1,116 @@
+name: Merchant workspace build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "merchant/**"
+      - "admin/**"
+      - "backend/**"
+      - ".github/workflows/merchant-build.yml"
+  pull_request:
+    paths:
+      - "merchant/**"
+      - "admin/**"
+      - "backend/**"
+      - ".github/workflows/merchant-build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: merchant
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: merchant/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Type-check and build merchant portal
+        run: npm run build
+  admin-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+      - run: npm ci
+      - run: npm run build
+  backend-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install dependencies and generate Prisma client
+        run: npm ci
+      - name: Type-check backend
+        run: npm run typecheck
+      - name: Build backend
+        run: npm run build
+      - name: Test Tanzania business day boundaries
+        run: npx vitest run tests/business-day.test.ts
+
+  neon-test:
+    # Explicitly requested integration testing only; no shared database writes on PR pushes.
+    if: github.event_name == 'workflow_dispatch'
+    needs: backend-check
+    runs-on: ubuntu-latest
+    environment: neon-test
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out reviewed code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Verify target and run merchant reporting tests on existing Neon development branch
+        env:
+          NODE_ENV: test
+          DATABASE_URL: ${{ secrets.NEON_TEST_DATABASE_URL }}
+          NEON_AUTH_BASE_URL: http://localhost:4000/auth
+          NEON_AUTH_JWKS_URL: http://localhost:4000/auth/jwks
+          AWS_ENDPOINT_URL_S3: http://localhost:9000
+          AWS_ACCESS_KEY_ID: test-only
+          AWS_SECRET_ACCESS_KEY: test-only
+          AWS_REGION: us-east-1
+          ADMIN_JWT_SECRET: test-only-isolated-merchant-ci-secret
+          SIMULATED_RAILS: open
+          PAYMENT_ENV: test
+          PAYMENT_PROVIDER: SIMULATED
+        run: |
+          node -e 'const expected = "ep-late-resonance-b5n6k3rb.c-7.us-east-2.aws.neon.tech"; let url; try { url = new URL(process.env.DATABASE_URL || ""); } catch { console.error("Configure NEON_TEST_DATABASE_URL in the protected neon-test environment."); process.exit(1); } if (!["postgres:", "postgresql:"].includes(url.protocol) || url.hostname !== expected || url.pathname !== "/neondb") { console.error("Refusing to test against any database except the existing dev-mvp-v2 Neon endpoint."); process.exit(1); }'
+          npx vitest run tests/v2.integration.test.ts -t 'limits cashier daily activity|reconciles merchant wallet postings'

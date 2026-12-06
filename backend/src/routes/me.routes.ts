@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { createHash } from 'node:crypto';
 import { encryptPushDeviceToken } from '../services/push-device-crypto';
 import { z } from 'zod';
+import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { AppError } from '../lib/errors';
 import { fromMinorUnits } from '../lib/money';
@@ -25,6 +26,7 @@ async function loadMe(userId: string) {
     accountType: user.accountType,
     status: user.status,
     kycStatus: user.kycStatus,
+    kycTier: user.kycTier,
     hasPin: Boolean(user.pinHash),
     profile: user.profile,
     wallets: user.wallets.map((w) => ({
@@ -33,6 +35,12 @@ async function loadMe(userId: string) {
       balance: fromMinorUnits(w.balance, w.currency.minorUnits),
       status: w.status,
     })),
+    // Optional modules this API serves (FEATURE_* variables), so the app shows exactly those.
+    features: {
+      cards: env.FEATURE_CARDS === 'true',
+      escrow: env.FEATURE_ESCROW === 'true',
+      borderless: env.FEATURE_BORDERLESS === 'true',
+    },
   };
 }
 

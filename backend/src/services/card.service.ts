@@ -1,4 +1,5 @@
 import { Prisma, Transaction, VirtualCard, Wallet } from '@prisma/client';
+import { assertWithinKycLimits } from '../modules/kyc/kyc-limits';
 import { prisma } from '../lib/prisma';
 import { AppError, PaymentRejectedError } from '../lib/errors';
 import { defaultCardIssuer, getCardIssuer } from '../providers';
@@ -70,9 +71,14 @@ export async function loadOwnCard(userId: string, cardId: string): Promise<Virtu
 
 // ───────────────────────── Lifecycle ─────────────────────────
 
+/** The card designs a holder can pick. Purely how the card looks in the app. */
+export const CARD_COLOURS = ['ESPRESSO', 'OCEAN', 'SUNSET', 'FOREST', 'ROSE', 'GRAPHITE'] as const;
+export type CardColour = (typeof CARD_COLOURS)[number];
+
 export interface CreateCardInput {
   userId: string;
   nickname: string;
+  colour?: CardColour;
   validityMonths?: 6 | 12 | 24;
   perTransactionLimit?: bigint | null;
 }
@@ -93,6 +99,7 @@ export async function createCard(input: CreateCardInput): Promise<VirtualCard> {
       userId: user.id,
       issuerName: issuer.name,
       nickname: input.nickname,
+      colour: input.colour ?? 'ESPRESSO',
       validityMonths: input.validityMonths ?? 24,
       perTransactionLimit: input.perTransactionLimit ?? null,
       wallet: { create: { kind: 'CARD', currencyCode: 'TZS' } },
@@ -166,6 +173,13 @@ export async function setCardLimit(userId: string, cardId: string, perTransactio
   return prisma.virtualCard.update({ where: { id: card.id }, data: { perTransactionLimit: perTransaction } });
 }
 
+/** Changes how the card looks in the app. Nothing at the issuer changes, so no PIN is needed. */
+export async function setCardColour(userId: string, cardId: string, colour: CardColour): Promise<VirtualCard> {
+  const card = await loadOwnCard(userId, cardId);
+  if (card.status === 'CLOSED' || card.status === 'FAILED') throw new AppError('CARD_STATE', 'This card cannot be changed', 409);
+  return prisma.virtualCard.update({ where: { id: card.id }, data: { colour } });
+}
+
 /**
  * Terminates the card at the issuer first (so nothing more can be spent), then returns the
  * remaining balance to the user's wallet.
@@ -191,7 +205,9 @@ export async function closeCard(userId: string, cardId: string): Promise<Virtual
 export async function loadCard(userId: string, cardId: string, amount: bigint, idempotencyKey: string): Promise<Transaction> {
   const card = await loadOwnCard(userId, cardId);
   if (!['ACTIVE', 'FROZEN'].includes(card.status)) throw new PaymentRejectedError('CARD_NOT_ACTIVE', 'This card cannot be loaded');
-  assertCanSend(await loadUser(userId));
+  const user = await loadUser(userId);
+  assertCanSend(user);
+  await assertWithinKycLimits(user, amount, idempotencyKey);
   return moveBetweenWalletAndCard('CARD_LOAD', userId, card, amount, idempotencyKey);
 }
 
@@ -407,6 +423,7 @@ export async function presentCard(card: VirtualCard, db: Db = prisma) {
     nickname: card.nickname,
     status: card.status,
     brand: card.brand,
+    colour: card.colour,
     last4: card.last4,
     expiry: card.expiryMonth && card.expiryYear ? `${String(card.expiryMonth).padStart(2, '0')}/${String(card.expiryYear).slice(-2)}` : null,
     currency: card.currencyCode,

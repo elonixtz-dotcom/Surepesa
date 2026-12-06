@@ -24,6 +24,7 @@ import { ProviderResult } from '../providers/payment-provider';
 import { getAirtimeProvider } from '../providers';
 import { fromMinorUnits } from '../lib/money';
 import { minorUnitsOf } from './receipt.service';
+import { assertWithinKycLimits } from '../modules/kyc/kyc-limits';
 
 /**
  * Payment engine.
@@ -266,6 +267,7 @@ export async function sendMoney(input: SendMoneyInput): Promise<Transaction> {
   }
   const [sender, recipient] = await Promise.all([loadUser(input.senderUserId), loadUser(input.recipientUserId)]);
   assertCanSend(sender);
+  await assertWithinKycLimits(sender, input.amount, input.idempotencyKey);
   assertCanReceive(recipient);
 
   const [source, destination] = await Promise.all([
@@ -316,6 +318,7 @@ export async function payMerchant(input: PayMerchantInput): Promise<Transaction>
   assertPositive(input.amount);
   const payer = await loadUser(input.payerUserId);
   assertCanSend(payer);
+  await assertWithinKycLimits(payer, input.amount, input.idempotencyKey);
 
   const business = await prisma.business.findUnique({ where: { id: input.businessId } });
   if (!business || !business.isActive) {
@@ -363,6 +366,9 @@ export async function payMerchant(input: PayMerchantInput): Promise<Transaction>
       async (tx) => {
         // Claimed in the same DB transaction that moves the money: two payments racing for one
         // dynamic code cannot both succeed, and a payment that fails leaves the code unused.
+        await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${business.id}::uuid FOR UPDATE`;
+        const current = await tx.business.findUnique({ where: { id: business.id }, select: { isActive: true } });
+        if (!current?.isActive) throw new PaymentRejectedError('MERCHANT_UNAVAILABLE', 'This merchant cannot accept payments');
         if (txn.qrCodeId) await claimDynamicQr(tx, txn.qrCodeId);
         return transferLines(source.id, destination.id, txn.amount, txn.fee, (await getSystemWallet(tx, systemWalletCode.fees(currency))).id);
       },
@@ -472,6 +478,7 @@ export async function withdraw(input: ExternalTransferInput): Promise<Transactio
   assertPositive(input.amount);
   const user = await loadUser(input.userId);
   assertCanSend(user);
+  await assertWithinKycLimits(user, input.amount, input.idempotencyKey);
   const method = await loadPaymentMethod(user.id, input.paymentMethodId);
   const provider = getProvider(method.provider);
   if (provider.name === simulatedProvider.name) assertSimulatorAllowed(env.SIMULATED_RAILS, user);
@@ -523,6 +530,7 @@ export async function purchaseAirtime(input: { userId: string; phone: string; am
   assertPositive(input.amount);
   const user = await loadUser(input.userId);
   assertCanSend(user);
+  await assertWithinKycLimits(user, input.amount, input.idempotencyKey);
   const previous = await prisma.transaction.findUnique({ where: { initiatorUserId_idempotencyKey: { initiatorUserId: user.id, idempotencyKey: input.idempotencyKey } } });
   if (previous?.type === 'AIRTIME_PURCHASE' && (previous.metadata as { phone?: string } | null)?.phone !== input.phone) {
     throw new AppError('IDEMPOTENCY_KEY_REUSED', 'This payment key was already used for airtime sent to another number', 409);
@@ -562,6 +570,7 @@ export async function sendMobileMoney(input: { userId: string; phone: string; am
   assertPositive(input.amount);
   const user = await loadUser(input.userId);
   assertCanSend(user);
+  await assertWithinKycLimits(user, input.amount, input.idempotencyKey);
   const previous = await prisma.transaction.findUnique({ where: { initiatorUserId_idempotencyKey: { initiatorUserId: user.id, idempotencyKey: input.idempotencyKey } } });
   if (previous?.type === 'WITHDRAWAL' && (previous.metadata as { recipientPhone?: string } | null)?.recipientPhone &&
       (previous.metadata as { recipientPhone: string }).recipientPhone !== input.phone) {
