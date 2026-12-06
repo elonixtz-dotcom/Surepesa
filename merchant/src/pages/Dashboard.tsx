@@ -5,6 +5,7 @@ import { greeting, initials, relativeTime, short, splitMoney, titleCase } from '
 import type { MerchantOverview, Money, OnboardingStep, Receipt } from '../lib/types';
 import { RequestPaymentDialog } from '../components/RequestPaymentDialog';
 import { Brand } from '../components/Brand';
+import { CountUp, Horizon, useSpotlight } from '../components/Motion';
 
 export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSignOut: () => void; businessId?: string; onOpenVerification?: () => void }) {
   const [data, setData] = useState<MerchantOverview | null>(null);
@@ -12,6 +13,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
   const [requesting, setRequesting] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  useSpotlight();
 
   const load = useCallback(() => setRefreshKey(value => value + 1), []);
   useEffect(() => {
@@ -63,6 +65,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
         <Topbar data={data} onSignOut={onSignOut} />
 
         <section className="hero enter" style={{ ['--i' as string]: 0 }}>
+          <Horizon variant="banner" />
           <div>
             <h1>{greeting()}, {firstName || 'there'}</h1>
             <p>{business.tradingName} · {new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
@@ -104,7 +107,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
               <h2>Recent payments</h2>
             </div>
             {data.recent.length ? (
-              <ul className="payments">{data.recent.map((p) => <PaymentRow key={p.reference} p={p} />)}</ul>
+              <ul className="payments">{data.recent.map((p, i) => <PaymentRow key={p.reference} p={p} i={i} />)}</ul>
             ) : (
               <div className="empty">
                 <h3>No payments yet</h3>
@@ -252,10 +255,10 @@ function BusinessPhoneForm({ businessId, onClose, onSaved }: { businessId: strin
 function Stat({ i, label, money, value, foot, lead }: { i: number; label: string; money?: Money; value?: string; foot?: React.ReactNode; lead?: boolean }) {
   const m = money ? splitMoney(money) : null;
   return (
-    <div className={`card stat enter${lead ? ' lead' : ''}`} style={{ ['--i' as string]: i + 1 }}>
+    <div className={`card stat spot enter${lead ? ' lead' : ''}`} style={{ ['--i' as string]: i + 1 }}>
       <span className="stat-label">{label}</span>
       <span className="stat-value num">
-        {m ? (<><small>{m.currency}</small>{m.amount}</>) : value}
+        {m ? (<><small>{m.currency}</small><CountUp value={m.amount} delay={i * 80} /></>) : value !== undefined ? <CountUp value={value} delay={i * 80} /> : null}
       </span>
       {foot && <span className="stat-foot">{foot}</span>}
     </div>
@@ -300,11 +303,11 @@ function VolumeChart({ daily }: { daily: MerchantOverview['daily'] }) {
   );
 }
 
-function PaymentRow({ p }: { p: Receipt }) {
+function PaymentRow({ p, i }: { p: Receipt; i: number }) {
   const failed = p.status === 'FAILED';
   const name = titleCase(p.counterparty?.name) || 'Customer';
   return (
-    <li className={`payment${failed ? ' failed' : ''}`}>
+    <li className={`payment${failed ? ' failed' : ''}`} style={{ ['--i' as string]: i }}>
       <div className="avatar" aria-hidden>{initials(p.counterparty?.name)}</div>
       <div style={{ minWidth: 0 }}>
         <div className="payment-name">{name}</div>

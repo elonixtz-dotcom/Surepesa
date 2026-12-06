@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { signIn, signUp } from '../lib/api';
 import { Brand } from '../components/Brand';
+import { Horizon } from '../components/Motion';
 
 type Mode = 'sign-in' | 'sign-up';
 
@@ -51,19 +52,20 @@ export function SignIn({ onSignedIn, initialMode = 'sign-in' }: { onSignedIn: ()
   return (
     <main className="auth-split">
       <aside className="auth-panel" aria-hidden="true">
+        <Horizon variant="panel" />
         <Brand inverse />
         <div className="auth-panel-copy">
           <h2>Payments infrastructure for Tanzanian businesses</h2>
           <ul className="auth-points">
-            <li>
+            <li style={{ ['--i' as string]: 0 }}>
               <b>Every payment, recorded once</b>
               <span>Double-entry ledger with a full audit trail for each transaction.</span>
             </li>
-            <li>
+            <li style={{ ['--i' as string]: 1 }}>
               <b>Payment requests by QR</b>
               <span>Single-use TANQR codes for a fixed amount, valid for 15 minutes.</span>
             </li>
-            <li>
+            <li style={{ ['--i' as string]: 2 }}>
               <b>Controlled refunds</b>
               <span>Full or partial refunds, never more than the original payment.</span>
             </li>
@@ -93,6 +95,7 @@ export function SignIn({ onSignedIn, initialMode = 'sign-in' }: { onSignedIn: ()
               </p>
 
               <div className="segmented" role="tablist" aria-label="Account">
+                <span className="seg-thumb" aria-hidden="true" style={{ transform: signingUp ? 'translateX(100%)' : 'none' }} />
                 <button role="tab" aria-selected={!signingUp} className={!signingUp ? 'on' : ''} onClick={() => switchTo('sign-in')} type="button">
                   Sign in
                 </button>

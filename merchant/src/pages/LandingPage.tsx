@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Brand } from '../components/Brand';
+import { Horizon, RiseWords, useReveal, useSpotlight, useTilt } from '../components/Motion';
 
 const solutions = [
   {
@@ -27,6 +28,8 @@ const solutions = [
     tags: ['API keys', 'Webhooks', 'Developer workspace'],
   },
 ];
+
+const tickerItems = ['QR payments', 'POS devices', 'Payment requests', 'Payment links', 'Cashier access', 'Team roles', 'Reports', 'API keys', 'Webhooks', 'Business switching'];
 
 const steps = [
   ['Create your account', 'Register with your work email and provide the details of the person responsible for the account.'],
@@ -163,17 +166,22 @@ export function LandingPage() {
     document.title = home ? 'SurePesa for Business' : pageTitle + ' | SurePesa for Business';
     return () => { document.title = 'SurePesa for Business'; };
   }, [home, pageTitle]);
+  const site = useRef<HTMLElement>(null);
+  const stage = useTilt<HTMLDivElement>(5);
+  useReveal(site, [currentPath]);
+  useSpotlight();
   return (
-    <main className="public-site">
+    <main className="public-site" ref={site}>
       <style>{publicNavigationStyles}</style>
       <PublicNavigation currentPath={currentPath} />
-      {!home && <section className="public-page-heading"><div><a href="/">Home</a><span aria-hidden="true"> / </span>{solutionIndex !== -1 && <><a href="/solutions">Solutions</a><span aria-hidden="true"> / </span></>}<span>{pageTitle}</span><h1>{pageTitle}</h1><p>SurePesa for Business</p></div></section>}
+      {!home && <section className="public-page-heading"><Horizon variant="page" /><div><a href="/">Home</a><span aria-hidden="true"> / </span>{solutionIndex !== -1 && <><a href="/solutions">Solutions</a><span aria-hidden="true"> / </span></>}<span>{pageTitle}</span><h1>{pageTitle}</h1><p>SurePesa for Business</p></div></section>}
 
       {home && <><section className="public-hero">
+        <Horizon variant="hero" />
         <div className="public-hero-grid">
           <div className="public-hero-copy">
             <span className="public-kicker"><i /> SUREPESA FOR BUSINESS</span>
-            <h1>Business payments, <em>made clearer.</em></h1>
+            <h1><RiseWords text="Business payments," /> <em><RiseWords text="made clearer." start={2} /></em></h1>
             <p className="public-hero-lead">
               Accept and manage payments with practical tools for your business — from QR and POS checkout to payment requests, links and team workspaces.
             </p>
@@ -188,7 +196,10 @@ export function LandingPage() {
             </div>
           </div>
 
-          <div className="public-hero-visual" aria-label="Illustration of the SurePesa business payment workspace">
+          <div className="public-stage">
+          <div className="public-stage-halo" aria-hidden="true" />
+          <div className="public-stage-float">
+          <div className="public-hero-visual" ref={stage} aria-label="Illustration of the SurePesa business payment workspace">
             <div className="public-visual-glow" />
             <div className="public-visual-top">
               <span className="public-window-dots"><i /><i /><i /></span>
@@ -223,27 +234,36 @@ export function LandingPage() {
             </div>
             <div className="public-visual-caption"><span /> One workspace for your business payment operations</div>
           </div>
+          </div>
+          <div className="public-visual-reflection" aria-hidden="true" />
+          </div>
         </div>
       </section>
 
+      <div className="public-ticker" role="presentation">
+        <div className="public-ticker-track">
+          {[0, 1].map(copy => tickerItems.map(item => <span key={`${copy}-${item}`} aria-hidden={copy === 1 ? true : undefined}>{item}</span>))}
+        </div>
+      </div>
+
       <section className="public-proof">
-        <div><b>PAYMENTS</b><span>Accept through supported channels</span></div>
-        <div><b>VISIBILITY</b><span>Follow your business activity</span></div>
-        <div><b>CONTROL</b><span>Give teams appropriate access</span></div>
-        <div><b>INTEGRATION</b><span>Connect supported workflows</span></div>
+        <div data-reveal><b>PAYMENTS</b><span>Accept through supported channels</span></div>
+        <div data-reveal style={{ ['--d' as string]: 80 }}><b>VISIBILITY</b><span>Follow your business activity</span></div>
+        <div data-reveal style={{ ['--d' as string]: 160 }}><b>CONTROL</b><span>Give teams appropriate access</span></div>
+        <div data-reveal style={{ ['--d' as string]: 240 }}><b>INTEGRATION</b><span>Connect supported workflows</span></div>
       </section>
 
       </>}
 
       {solutionPage && <section className="public-section public-solutions" id="solutions">
-        <div className="public-section-heading">
+        <div className="public-section-heading" data-reveal>
           <span className="public-kicker">BUSINESS SOLUTIONS</span>
           <h2>{solutionIndex !== -1 ? solutions[solutionIndex].title : "The tools to collect and manage payments."}</h2>
           <p>{solutionIndex !== -1 ? solutions[solutionIndex].description : "Bring everyday payment acceptance and business operations into one organised workspace."}</p>
         </div>
         <div className="public-solution-grid">
-          {(solutionIndex === -1 ? solutions : [solutions[solutionIndex]]).map((solution) => (
-            <article className="public-solution-card" key={solution.number}>
+          {(solutionIndex === -1 ? solutions : [solutions[solutionIndex]]).map((solution, index) => (
+            <article className="public-solution-card spot" key={solution.number} data-reveal style={{ ['--d' as string]: index * 90 }}>
               <span className="public-card-number">{solution.number}</span>
               <h3>{solution.title}</h3>
               <p>{solution.description}</p>
@@ -254,7 +274,7 @@ export function LandingPage() {
         </div>
       </section>}
       {currentPath === "/getting-started" && <section className="public-how" id="how-it-works">
-        <div className="public-how-intro">
+        <div className="public-how-intro" data-reveal>
           <span className="public-kicker">GETTING STARTED</span>
           <h2>From business details to a ready workspace.</h2>
           <p>Start with your account and business information. The available payment services depend on the required setup, verification and activation.</p>
@@ -262,7 +282,7 @@ export function LandingPage() {
         </div>
         <div className="public-steps">
           {steps.map(([title, description], index) => (
-            <div className="public-step" key={title}>
+            <div className="public-step" key={title} data-reveal style={{ ['--d' as string]: index * 110 }}>
               <span className="public-step-number">0{index + 1}</span>
               <div><h3>{title}</h3><p>{description}</p></div>
             </div>
@@ -270,7 +290,7 @@ export function LandingPage() {
         </div>
       </section>}
 
-      {currentPath === "/developers" && <section className="public-developers" id="developers">
+      {currentPath === "/developers" && <section className="public-developers" id="developers" data-reveal>
         <div className="public-dev-mark" aria-hidden="true"><span>{'{ }'}</span><i /><i /></div>
         <div className="public-dev-copy">
           <span className="public-kicker">FOR DEVELOPERS</span>
@@ -281,7 +301,7 @@ export function LandingPage() {
         </div>
       </section>}
 
-      {currentPath === "/about" && <section className="public-about" id="about">
+      {currentPath === "/about" && <section className="public-about" id="about" data-reveal>
         <div>
           <span className="public-kicker">ABOUT SUREPESA</span>
           <h2>Designed for the way businesses work.</h2>
@@ -292,9 +312,9 @@ export function LandingPage() {
         </div>
       </section>}
 
-      {home && <section className="public-home-shortcuts"><div className="public-section-heading"><span className="public-kicker">EXPLORE SUREPESA</span><h2>Find the information you need.</h2></div><div className="public-shortcut-grid">{menuGroups.map(group => <a href={group.href} key={group.key}><b>{group.label}</b><span>{group.description}</span><i aria-hidden="true">→</i></a>)}</div></section>}
+      {home && <section className="public-home-shortcuts"><div className="public-section-heading" data-reveal><span className="public-kicker">EXPLORE SUREPESA</span><h2>Find the information you need.</h2></div><div className="public-shortcut-grid">{menuGroups.map((group, index) => <a className="spot" href={group.href} key={group.key} data-reveal style={{ ['--d' as string]: index * 80 }}><b>{group.label}</b><span>{group.description}</span><i aria-hidden="true">→</i></a>)}</div></section>}
 
-      <section className="public-final-cta">
+      <section className="public-final-cta" data-reveal>
         <div><span className="public-kicker">SUREPESA FOR BUSINESS</span><h2>Make your business payments easier to manage.</h2></div>
         <div><a className="btn primary" href="/register">Create a business account <span aria-hidden="true">→</span></a><a className="public-text-link" href="/login">Already registered? Sign in</a></div>
       </section>
@@ -318,11 +338,16 @@ const publicNavigationStyles = `
 .public-mega-header .public-header-inner { position: relative; gap: 24px; }
 .public-mega-nav { align-self: stretch; gap: clamp(14px, 1.7vw, 25px); }
 .public-home-link { display:flex; align-items:center; white-space:nowrap; }
-.public-home-link[aria-current="page"], .public-nav-trigger.selected { color:#b84c12; }
+.public-home-link[aria-current="page"], .public-nav-trigger.selected { color:#ffb27a; }
 .public-nav-group { display:flex; position:relative; align-items:stretch; }
 .public-nav-group.wide { position:static; }
-.public-nav-trigger { background:transparent; color:#55483e; border:0; padding:0; display:flex; align-items:center; gap:7px; white-space:nowrap; font:600 13px var(--font); cursor:pointer; }
-.public-nav-trigger:hover,.public-nav-trigger[aria-expanded="true"] { color:#b84c12; }
+.public-nav-trigger { background:transparent; color:#d7c1b0; border:0; padding:0; display:flex; align-items:center; gap:7px; white-space:nowrap; font:600 13px var(--font); cursor:pointer; }
+.public-nav-trigger:hover,.public-nav-trigger[aria-expanded="true"] { color:#ffb27a; }
+.public-menu-panel:not([hidden]) { animation: menu-in 280ms var(--ease-glide) both; transform-origin: top center; }
+@keyframes menu-in { from { opacity:0; transform:translateY(-6px) scale(.985); } }
+.public-mega-nav a.public-menu-link { transition: background-color 160ms ease; }
+.public-menu-arrow { transition: transform 200ms var(--ease-glide); }
+.public-mega-nav a.public-menu-link:hover .public-menu-arrow { transform: translateX(3px); }
 .public-chevron { width:6px; height:6px; margin-top:-3px; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:rotate(45deg); transition:transform 150ms; }
 .public-nav-trigger[aria-expanded="true"] .public-chevron { transform:rotate(225deg); margin-top:3px; }
 .public-menu-panel { position:absolute; top:100%; left:0; z-index:65; min-width:310px; padding:10px; border:1px solid #e9d9cc; border-radius:0 0 14px 14px; background:#fffaf6; box-shadow:0 20px 55px rgb(35 22 15 / 18%); }
@@ -368,13 +393,13 @@ const publicNavigationStyles = `
 @media(max-width:1000px) {
   .public-mega-header .public-header-inner { flex-wrap:wrap; min-height:68px; gap:12px; padding:12px 20px; }
   .public-mega-header .public-actions { margin-left:auto; }
-  .public-menu-toggle { display:inline-flex; align-items:center; gap:6px; background:transparent; border:1px solid #e4d6ca; border-radius:8px; min-height:40px; padding:0 12px; color:#55483e; font-size:12px; cursor:pointer; }
+  .public-menu-toggle { display:inline-flex; align-items:center; gap:6px; background:transparent; border:1px solid rgb(255 178 122 / 25%); border-radius:8px; min-height:40px; padding:0 12px; color:#f3e4d8; font-size:12px; cursor:pointer; }
   .public-menu-toggle>span:first-child { font-size:20px; line-height:1; }
   .public-mega-nav { display:none; order:4; width:100%; margin:0; padding:6px 0 0; overflow-y:auto; max-height:65dvh; gap:0; }
   .public-mega-nav.mobile-open { display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start; }
   .public-home-link,.public-nav-trigger { min-height:46px; padding:0 10px; font-size:14px!important; }
   .public-nav-trigger { justify-content:space-between; width:100%; }
-  .public-nav-group { flex-direction:column; border-top:1px solid #e9d9cc; }
+  .public-nav-group { flex-direction:column; border-top:1px solid rgb(255 178 122 / 14%); }
   .public-menu-panel,.public-menu-wide { position:static; min-width:0; width:100%; padding:7px; border:0; border-radius:10px; box-shadow:none; }
   .public-menu-wide { grid-template-columns:1fr; gap:8px; }
   .public-menu-wide .public-menu-intro { padding:16px; }
