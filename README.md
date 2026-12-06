@@ -75,8 +75,10 @@ cd mobile && flutter build web --release && cp web/vercel.json build/web/
 cd build/web && vercel deploy --prod   # linked to surepesa-app
 ```
 
-`mobile/web/vercel.json` tells Vercel the upload is already built, so the project's build
-command is skipped. The live API reads the Neon branch named **staging**: migrate and seed
+Git pushes also build the app on Vercel: the `surepesa-app` project runs
+`bash mobile/vercel-build.sh` from the repo root and serves `mobile/build/web`, using the
+rewrites in the root `vercel.json` (keep it in step with `mobile/web/vercel.json`). For a CLI
+deploy, `mobile/web/vercel.json` tells Vercel the upload is already built, so the build is skipped. The live API reads the Neon branch named **staging**: migrate and seed
 that branch (after taking a backup branch), not only the one named production.
 
 ## Money rules
