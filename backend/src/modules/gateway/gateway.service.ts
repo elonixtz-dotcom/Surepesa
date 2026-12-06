@@ -226,6 +226,7 @@ export async function cancelIntent(intentId: string): Promise<PaymentIntent> {
 
 /** Claims an intent for one payment attempt (CREATED -> PENDING); a second payer is refused. */
 async function claimForPayment(intent: PaymentIntent): Promise<void> {
+  await activeBusiness(intent.businessId);
   if (intent.status !== 'CREATED') {
     throw new PaymentRejectedError('INTENT_NOT_PAYABLE', intent.status === 'SUCCEEDED' ? 'This has already been paid' : `This payment request is ${intent.status.toLowerCase()}`);
   }

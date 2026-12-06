@@ -57,7 +57,7 @@ businessRouter.get('/workspaces', async (req, res) => {
 businessRouter.get('/:businessId/me', async (req, res) => {
   const access = await requireBusinessRole(req.user!.id, bid(req), ['OWNER', 'FINANCE', 'CASHIER', 'DEVELOPER']);
   res.json({
-    business: { id: access.business.id, tradingName: access.business.tradingName, merchantCode: access.business.merchantCode },
+    business: { id: access.business.id, tradingName: access.business.tradingName, merchantCode: access.business.merchantCode, isActive: access.business.isActive, kycStatus: access.business.kycStatus },
     role: access.role,
     outletId: access.outletId,
     permissions: Object.fromEntries(Object.entries(PERMISSIONS).map(([k, roles]) => [k, (roles as readonly string[]).includes(access.role)])),

@@ -23,6 +23,7 @@ const CONTROL: NavItem[] = [
 const SERVICE: NavItem[] = [
   { to: '/desk', label: 'Service desk', icon: '☎', permission: 'cases:manage' },
   { to: '/customers', label: 'Customers', icon: '☺', permission: 'customers:view' },
+  { to: '/merchants', label: 'Merchants', icon: '▦', permission: 'customers:view' },
   { to: '/cases', label: 'Cases', icon: '▤', permission: 'cases:view', countKey: 'myCases' },
 ];
 

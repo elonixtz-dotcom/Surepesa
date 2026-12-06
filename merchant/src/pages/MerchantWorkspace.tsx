@@ -3,6 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Brand } from '../components/Brand';
 import { Dashboard } from './Dashboard';
+import { BusinessVerification } from './BusinessVerification';
 import {
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice, createPosCharge,
   createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv, loadPaymentIntent, loadMerchantActivity, loadMerchantReconciliation,
@@ -125,6 +126,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
     if (n.id === 'team' || n.id === 'outlets' || n.id === 'pos') return canManage;
     if (n.id === 'reports' || n.id === 'reconciliation') return canFinance;
     if (n.id === 'developers') return canIntegrate;
+    if (n.id === 'settings') return canManage;
     if (n.id === 'payments' || n.id === 'qr' || n.id === 'links' || n.id === 'activity') return access.permissions.acceptPayments;
     return true;
   });
@@ -164,8 +166,9 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
         <div className="workspace-content"><div className="workspace-error" role="alert">{error} <button className="btn sm" onClick={() => businessId ? setAccessRetry(v => v + 1) : setSessionRetry(v => v + 1)}>Try again</button></div></div>
       ) : (
         <div className="workspace-content">
+          {access?.business.isActive === false && <div className="notice-inline" role="status">New business payment acceptance is paused by SUREPESA. <button className="btn sm" onClick={()=>setAccessRetry(v=>v+1)}>Refresh status</button></div>}
           {page === 'home' && (access?.role === 'OWNER'
-            ? <Dashboard onSignOut={onSignOut} businessId={businessId}/>
+            ? <Dashboard onSignOut={onSignOut} businessId={businessId} onOpenVerification={()=>setPage('settings')}/>
             : access && <StaffHome businessId={businessId} access={access} onOpenDeveloperTools={() => { setMode('enterprise'); setPage('developers'); }}/>) }
           {page === 'payments' && <PaymentsPage businessId={businessId}/>}
           {page === 'activity' && <ActivityPage businessId={businessId} access={access!}/>}
@@ -179,7 +182,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
           {page === 'developers' && <DevelopersPage businessId={businessId}/>}
           {page === 'invoices' && <Unavailable title="Invoices" detail="Invoice creation and payment reconciliation need a dedicated invoice API. We have not represented this as operational yet."/>}
           {page === 'methods' && <Unavailable title="Payment methods & integrations" detail="Provider channel activation is managed through licensed integrations. Merchant self-service connection will be added when the provider management API is ready."/>}
-          {page === 'settings' && <Unavailable title="Business settings" detail="Your existing business profile and verification remain available through onboarding. Extended settings will be connected in a later pass."/>}
+          {page === 'settings' && canManage && <BusinessVerification key={businessId} businessId={businessId}/>}
         </div>
       )}
     </main>

@@ -6,11 +6,13 @@ on:
     branches: [main]
     paths:
       - "merchant/**"
+      - "admin/**"
       - "backend/**"
       - ".github/workflows/merchant-build.yml"
   pull_request:
     paths:
       - "merchant/**"
+      - "admin/**"
       - "backend/**"
       - ".github/workflows/merchant-build.yml"
 
@@ -36,6 +38,20 @@ jobs:
         run: npm ci
       - name: Type-check and build merchant portal
         run: npm run build
+  admin-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+      - run: npm ci
+      - run: npm run build
   backend-check:
     runs-on: ubuntu-latest
     defaults:
