@@ -11,6 +11,18 @@ import {
   executeWithdrawal,
   getGoalFunding,
   requestWithdrawal,
+  raiseGoalDispute,
+  listGoalDisputes,
+  withdrawGoalDispute,
+  proposeDisputeResolution,
+  decideDisputeResolution,
+  proposeCollectiveSettlement,
+  decideCollectiveSettlement,
+  listCollectiveSettlements,
+  cancelAgreedSettlement,
+  requestSettlementWithdrawal,
+  getSettlementRecovery,
+  requestSettlementEscalation,
 } from './circles-funding.service';
 
 /**
@@ -39,18 +51,20 @@ function idempotencyKey(req: Request): string {
   return key;
 }
 
-const presentWithdrawal = (w: CircleWithdrawal & { approvals?: { approverId: string; decision: string }[] }) => ({
+const presentWithdrawal = (w: CircleWithdrawal & { settlementAllocation?: { agreementId: string } | null; approvals?: { approverId: string; decision: string }[]; business?: { tradingName: string; merchantCode: string | null } | null }) => ({
   id: w.id,
   goalId: w.goalId,
   requesterId: w.requesterId,
   amountMinor: w.amount.toString(),
   currencyCode: w.currencyCode,
   destination: w.destination,
+  merchant: w.business ? { name: w.business.tradingName, code: w.business.merchantCode } : null,
   reason: w.reason,
   status: w.status,
   policy: w.policy,
   approvalsRequired: w.approvalsRequired,
   votes: w.approvals?.map((a) => ({ userId: a.approverId, decision: a.decision })),
+  settlementAgreementId: w.settlementAllocation?.agreementId ?? null,
   transactionId: w.transactionId,
   createdAt: w.createdAt,
   executedAt: w.executedAt,
@@ -63,6 +77,12 @@ circlesFundingRouter.post('/:id/funded-goals', async (req, res) => {
       targetAmount: amount,
       dueDate: z.string().date().optional(),
       expectedPerMember: amount.optional(),
+      contributionModel: z.enum(['EQUAL', 'CUSTOM', 'GROUP_LUMP_SUM']).optional(),
+      planPeriods: z.number().int().min(1).max(24).optional(),
+      commitments: z.array(z.object({
+        userId: z.string().uuid(),
+        amount: z.string().regex(/^(0|[1-9]\d{0,17})$/),
+      })).max(500).optional(),
       frequency: z.enum(['ONCE', 'WEEKLY', 'MONTHLY']).optional(),
       releasePolicy: z.enum(['INDIVIDUAL_ALLOCATION', 'JOINT_APPROVAL', 'MAJORITY_APPROVAL', 'DIRECT_PAYMENT']),
       approverUserIds: z.array(z.string().uuid()).max(20).optional(),
@@ -73,6 +93,7 @@ circlesFundingRouter.post('/:id/funded-goals', async (req, res) => {
     targetAmount: BigInt(input.targetAmount),
     dueDate: input.dueDate ? new Date(`${input.dueDate}T00:00:00.000Z`) : undefined,
     expectedPerMember: input.expectedPerMember ? BigInt(input.expectedPerMember) : undefined,
+    commitments: input.commitments?.map(c => ({ userId: c.userId, amount: BigInt(c.amount) })),
   });
   res.status(201).json({
     id: goal.id,
@@ -86,7 +107,8 @@ circlesFundingRouter.post('/:id/funded-goals', async (req, res) => {
 });
 
 circlesFundingRouter.post('/goals/:goalId/accept-policy', async (req, res) => {
-  await acceptGoalPolicy(req.user!.id, String(req.params.goalId));
+  const input = z.object({ policyVersion: z.number().int().positive() }).parse(req.body);
+  await acceptGoalPolicy(req.user!.id, z.string().uuid().parse(req.params.goalId), input.policyVersion);
   res.json({ accepted: true });
 });
 
@@ -112,7 +134,15 @@ circlesFundingRouter.get('/goals/:goalId/funding', async (req, res) => {
     policyVersion: f.goal.policyVersion,
     currencyCode: f.goal.wallet.currencyCode,
     targetAmountMinor: f.goal.targetAmount.toString(),
+    contributionModel: f.goal.contributionModel,
+    planPeriods: f.goal.planPeriods,
+    frequency: f.goal.frequency,
+    dueDate: f.goal.dueDate,
     balanceMinor: f.balance.toString(),
+    openDisputeCount: f.openDisputeCount,
+    disputed: f.openDisputeCount > 0,
+    settlementReserved: f.activeSettlement !== null,
+    activeSettlement: f.activeSettlement,
     confirmedContributionsMinor: f.confirmedContributions.toString(),
     remainingMinor: f.remaining.toString(),
     milestone: f.milestone,
@@ -121,12 +151,82 @@ circlesFundingRouter.get('/goals/:goalId/funding', async (req, res) => {
       userId: m.userId,
       name: m.name,
       acceptedPolicy: m.acceptedPolicy,
+      commitmentMinor: m.commitment?.toString() ?? null,
       paidMinor: m.paid.toString(),
       dueMinor: m.due.toString(),
       missedMinor: m.missed.toString(),
     })),
     withdrawals: f.withdrawals.map(presentWithdrawal),
   });
+});
+
+circlesFundingRouter.get('/goals/:goalId/disputes', async (req, res) => {
+  res.json({ items: await listGoalDisputes(req.user!.id, z.string().uuid().parse(req.params.goalId)) });
+});
+circlesFundingRouter.post('/goals/:goalId/disputes', async (req, res) => {
+  const input = z.object({ reason: z.string().trim().min(1).max(1000) }).parse(req.body);
+  res.status(201).json(await raiseGoalDispute(req.user!.id, z.string().uuid().parse(req.params.goalId), input.reason));
+});
+circlesFundingRouter.post('/goals/:goalId/disputes/:disputeId/withdraw', async (req, res) => {
+  res.json(await withdrawGoalDispute(req.user!.id, z.string().uuid().parse(req.params.goalId), z.string().uuid().parse(req.params.disputeId)));
+});
+circlesFundingRouter.post('/goals/:goalId/disputes/:disputeId/resolutions', async (req, res) => {
+  const input = z.object({ terms: z.string().trim().min(1).max(2000) }).parse(req.body);
+  res.status(201).json(await proposeDisputeResolution(req.user!.id, z.string().uuid().parse(req.params.goalId), z.string().uuid().parse(req.params.disputeId), input.terms));
+});
+circlesFundingRouter.post('/goals/:goalId/disputes/:disputeId/resolutions/:resolutionId/decide', async (req, res) => {
+  const input = z.object({ decision: z.enum(['ACCEPT', 'REJECT']) }).parse(req.body);
+  res.json(await decideDisputeResolution(req.user!.id, z.string().uuid().parse(req.params.goalId), z.string().uuid().parse(req.params.disputeId), z.string().uuid().parse(req.params.resolutionId), input.decision));
+});
+
+// Serialize minor-unit BigInts explicitly, including nested withdrawal summaries.
+const presentSettlement = (a: Awaited<ReturnType<typeof listCollectiveSettlements>>[number] | Awaited<ReturnType<typeof proposeCollectiveSettlement>>) => ({
+  id: a.id, goalId: a.goalId, proposedById: a.proposedById, status: a.status,
+  balanceMinor: a.balance.toString(), currencyCode: a.currencyCode,
+  policyVersion: a.policyVersion, releasePolicy: a.releasePolicy, reason: a.reason,
+  createdAt: a.createdAt, agreedAt: a.agreedAt, completedAt: a.completedAt, cancelledAt: a.cancelledAt,
+  escalations: 'escalations' in a ? a.escalations : [],
+  allocations: a.allocations.map(row => ({
+    userId: row.userId, amountMinor: row.amount.toString(), acceptedAt: row.acceptedAt,
+    withdrawalId: row.withdrawalId,
+    withdrawal: 'withdrawal' in row && row.withdrawal ? presentWithdrawal(row.withdrawal as CircleWithdrawal) : null,
+  })),
+});
+
+circlesFundingRouter.get('/goals/:goalId/settlements', async (req, res) => {
+  res.json({ items: (await listCollectiveSettlements(req.user!.id, z.string().uuid().parse(req.params.goalId))).map(presentSettlement) });
+});
+circlesFundingRouter.post('/goals/:goalId/settlements', async (req, res) => {
+  const input = z.object({
+    reason: z.string().trim().min(1).max(1000),
+    allocations: z.array(z.object({ userId: z.string().uuid(), amount: z.string().regex(/^(0|[1-9]\d{0,17})$/) })).min(2).max(500),
+  }).parse(req.body);
+  const a = await proposeCollectiveSettlement(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    input.reason, input.allocations.map(row => ({ userId: row.userId, amount: BigInt(row.amount) })));
+  res.status(201).json(presentSettlement(a));
+});
+circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/decide', async (req, res) => {
+  const input = z.object({ decision: z.enum(['ACCEPT', 'REJECT']) }).parse(req.body);
+  res.json(presentSettlement(await decideCollectiveSettlement(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId), input.decision)));
+});
+circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/cancel', async (req, res) => {
+  res.json(presentSettlement(await cancelAgreedSettlement(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId))));
+});
+circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/escalations', async (req, res) => {
+  const input = z.object({ reason: z.string().trim().min(1).max(1000) }).parse(req.body);
+  const entry = await requestSettlementEscalation(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId), input.reason);
+  res.json({ id: entry.id, createdAt: entry.createdAt });
+});
+circlesFundingRouter.get('/goals/:goalId/settlements/:agreementId/recovery', async (req, res) => {
+  res.json(await getSettlementRecovery(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId)));
+});
+circlesFundingRouter.post('/goals/:goalId/settlements/:agreementId/withdrawal', async (req, res) => {
+  res.json(presentWithdrawal(await requestSettlementWithdrawal(req.user!.id, z.string().uuid().parse(req.params.goalId),
+    z.string().uuid().parse(req.params.agreementId))));
 });
 
 circlesFundingRouter.post('/goals/:goalId/withdrawals', async (req, res) => {

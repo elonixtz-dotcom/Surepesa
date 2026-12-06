@@ -5,11 +5,15 @@ import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import '../../state/circle_models.dart';
 import '../../widgets/common.dart';
+import '../pushbill/create_pushbill_screen.dart';
+import '../../state/payment_models.dart';
+import '../pay/pay_form_screen.dart';
+import 'goal_planner_screen.dart';
+import 'funded_goal_screen.dart';
+import 'exit_settlement_screen.dart';
 
 
-/// One Circle: goals with confirmed vs self-reported progress, members, and the
-/// organiser actions (invite, goals). Contributions are records — money stays in
-/// each member's own wallet.
+/// Circle dashboard with separate funded wallet balances and contribution records.
 class CircleDetailScreen extends StatefulWidget {
   const CircleDetailScreen({super.key, required this.circleId});
 
@@ -46,6 +50,42 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
     }
   }
 
+  Future<void> _memberActions(CircleMemberView member, String circleName) async {
+    if (member.userId == AppScope.read(context).me?.id) return;
+    final phone = member.phone;
+    final canSend = phone != null && isTzMobile(toE164(phone));
+    final mode = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(leading: InitialsAvatar(name: member.name ?? 'Member'), title: Text(member.name ?? 'Circle member'), subtitle: Text(circleName)),
+          ListTile(
+            leading: const Icon(Icons.send_rounded),
+            title: const Text('Send Money'),
+            subtitle: Text(canSend ? 'Transfer to this member’s SUREPESA wallet' : 'Member payment number unavailable'),
+            enabled: canSend,
+            onTap: canSend ? () => Navigator.pop(ctx, 'SEND') : null,
+          ),
+          ListTile(leading: const Icon(Icons.schedule_rounded), title: const Text('Standard PushBill'), subtitle: const Text('Request payment for later'), onTap: () => Navigator.pop(ctx, 'STANDARD')),
+          ListTile(leading: const Icon(Icons.bolt_rounded), title: const Text('Live PushBill'), subtitle: const Text('Request payment now'), onTap: () => Navigator.pop(ctx, 'LIVE')),
+        ],
+      )),
+    );
+    if (!mounted || mode == null) return;
+    if (mode == 'SEND') {
+      if (!canSend || phone == null) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => PayFormScreen(flow: PayFlow.send, initialRecipientPhone: phone, initialRecipientName: member.name ?? 'Circle member'),
+      ));
+    } else if (mode == 'STANDARD' || mode == 'LIVE') {
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => CreatePushBillScreen(initialMode: mode, initialPayer: member, initialCircleName: circleName),
+      ));
+    }
+    if (mounted) await _load();
+  }
+
   Future<void> _invite() async {
     final phoneCtl = TextEditingController();
     final phone = await showDialog<String>(
@@ -76,44 +116,19 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
   }
 
   Future<void> _addGoal() async {
-    final title = TextEditingController();
-    final target = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('New goal'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(controller: title, decoration: const InputDecoration(labelText: 'Goal')),
-            TextField(
-              controller: target,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(labelText: 'Target (TZS)'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add')),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    final minor = toMinorUnitsString(target.text);
-    if (title.text.trim().length < 2 || minor == null) {
-      if (mounted) showError(context, 'Enter a goal and a valid target amount');
-      return;
-    }
-    try {
-      await AppScope.read(context).circles.addGoal(widget.circleId, title: title.text.trim(), targetAmountMinor: minor);
-      await _load();
-    } catch (e) {
-      if (mounted) showError(context, e);
-    }
+    final detail = _detail;
+    if (detail == null || !detail.summary.isOrganiser || detail.summary.status != 'ACTIVE') return;
+    await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => GoalPlannerScreen(circle: detail),
+    ));
+    if (mounted) await _load();
   }
 
   Future<void> _contribute(CircleGoal? goal) async {
+    if (goal?.isFunded == true) {
+      showError(context, 'Funded goals require wallet authorization. Recording contributions here is disabled.');
+      return;
+    }
     final amount = TextEditingController();
     final note = TextEditingController();
     final ok = await showDialog<bool>(
@@ -163,11 +178,14 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
   }
 
   Future<void> _leave() async {
-    try {
-      await AppScope.read(context).circles.leave(widget.circleId);
-      if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      if (mounted) showError(context, e);
+    final completed = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => ExitSettlementScreen(circleId: widget.circleId),
+    ));
+    if (!mounted) return;
+    if (completed == true) {
+      Navigator.of(context).pop();
+    } else {
+      await _load();
     }
   }
 
@@ -180,7 +198,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
         title: Text(detail?.summary.name ?? 'Circle'),
         actions: [
           if (detail != null && detail.summary.myRole != 'OWNER')
-            IconButton(icon: const Icon(Icons.logout_rounded), tooltip: 'Leave circle', onPressed: _leave),
+            IconButton(icon: const Icon(Icons.logout_rounded), tooltip: 'Exit & settlement', onPressed: _leave),
         ],
       ),
       body: GradientBackground(
@@ -198,6 +216,34 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                   if (detail.summary.purpose?.isNotEmpty == true)
                     Text(detail.summary.purpose!, style: const TextStyle(color: SpColors.ink2)),
                   const SizedBox(height: 12),
+                  const SectionHeader(title: 'Members'),
+                  const SizedBox(height: 10),
+                  SizedBox(height: 110, child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: detail.members.length + (detail.summary.isOrganiser ? 1 : 0),
+                    separatorBuilder: (_, __) => const SizedBox(width: 12),
+                    itemBuilder: (context, index) {
+                      if (index == detail.members.length) {
+                        return SizedBox(width: 72, child: InkWell(onTap: _invite, child: const Column(children: [CircleAvatar(radius: 25, child: Icon(Icons.person_add_alt_1_rounded)), SizedBox(height: 8), Text('Invite')])));
+                      }
+                      final m = detail.members[index];
+                      final mine = m.userId == AppScope.read(context).me?.id;
+                      final name = mine ? 'You' : m.name ?? 'Member';
+                      return SizedBox(width: 76, child: InkWell(
+                        onTap: mine ? null : () => _memberActions(m, detail.summary.name),
+                        child: Column(children: [InitialsAvatar(name: name), const SizedBox(height: 8), Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center), if (!mine) const Icon(Icons.bolt_rounded, size: 14)]),
+                      ));
+                    },
+                  )),
+                  if (detail.summary.isOrganiser && detail.summary.status == 'ACTIVE') OutlinedButton.icon(onPressed: _addGoal, icon: const Icon(Icons.flag_outlined), label: const Text('New goal')),
+                  const SizedBox(height: 12),
+                  SpCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('Total funded goal balances', style: TextStyle(fontWeight: FontWeight.w600)),
+                    Text(progress.fundedBalanceMinor == null ? 'Balance unavailable' : formatMinorUnits(progress.fundedBalanceMinor, progress.currencyCode),
+                      style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
+                    const Text('Simulated funds across separate goal wallets, including any reserved funds.'),
+                  ])),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
@@ -205,7 +251,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text('Confirmed', style: TextStyle(color: SpColors.ink2, fontSize: 12)),
+                              const Text('Confirmed records', style: TextStyle(color: SpColors.ink2, fontSize: 12)),
                               Text(formatMinorUnits(progress.confirmedTotal, progress.currencyCode),
                                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
                             ],
@@ -218,7 +264,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text('Self-reported', style: TextStyle(color: SpColors.ink2, fontSize: 12)),
+                              const Text('Self-reported records', style: TextStyle(color: SpColors.ink2, fontSize: 12)),
                               Text(formatMinorUnits(progress.unverifiedTotal, progress.currencyCode),
                                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
                             ],
@@ -227,21 +273,54 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  const InfoNotice(text: 'Contribution records show historical activity. They are not current wallet balances. Reserved goal funds are not freely spendable.'),
                   const SizedBox(height: 20),
                   Row(
                     children: [
                       const Expanded(child: SectionHeader(title: 'Goals')),
-                      if (detail.summary.isOrganiser)
+                      if (detail.summary.isOrganiser && detail.summary.status == 'ACTIVE')
                         TextButton.icon(onPressed: _addGoal, icon: const Icon(Icons.add_rounded), label: const Text('Goal')),
                     ],
                   ),
-                  if (progress.goals.isEmpty)
+                  for (final goal in detail.goals.where((g) => g.isFunded)) ...[
+                    Builder(builder: (context) {
+                      final p = progress.goals.where((g) => g.goalId == goal.id).firstOrNull;
+                      final balance = BigInt.tryParse(p?.walletBalanceMinor ?? '');
+                      final target = BigInt.tryParse(goal.targetAmountMinor ?? '');
+                      final ratio = balance != null && target != null && target > BigInt.zero
+                        ? (balance.toDouble() / target.toDouble()).clamp(0.0, 1.0).toDouble() : 0.0;
+                      return
+                    SpCard(
+                      onTap: () async {
+                        await Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => FundedGoalScreen(goalId: goal.id),
+                        ));
+                        if (mounted) await _load();
+                      },
+                      child: Row(children: [
+                        const Icon(Icons.savings_outlined),
+                        const SizedBox(width: 12),
+                        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(goal.title, style: const TextStyle(fontWeight: FontWeight.bold)),
+                          Text('Funded goal · Target ${formatMinorUnits(goal.targetAmountMinor, progress.currencyCode)}'),
+                          Text(balance == null ? 'Wallet balance unavailable' : 'Current balance: ${formatMinorUnits(p?.walletBalanceMinor, progress.currencyCode)}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                          if (balance != null) ...[const SizedBox(height: 8), LinearProgressIndicator(value: ratio)],
+                          const Text('Open goal for withdrawal and reservation details'),
+                        ])),
+                        const Icon(Icons.chevron_right_rounded),
+                      ]),
+                    );
+                    }),
+                    const SizedBox(height: 10),
+                  ],
+                  if (detail.goals.isEmpty)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
                       child: Text('No goals yet', style: TextStyle(color: SpColors.ink2)),
                     )
                   else
-                    for (final g in progress.goals) ...[
+                    for (final g in progress.goals.where((g) => detail.goals.any((d) => d.id == g.goalId && !d.isFunded))) ...[
                       SpCard(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -277,21 +356,19 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      const Expanded(child: SectionHeader(title: 'Members')),
-                      if (detail.summary.isOrganiser)
+                      const Expanded(child: SectionHeader(title: 'Member contribution records')),
+                      if (detail.summary.isOrganiser && detail.summary.status == 'ACTIVE')
                         TextButton.icon(onPressed: _invite, icon: const Icon(Icons.person_add_alt_1_rounded), label: const Text('Invite')),
                     ],
                   ),
-                  for (final m in progress.members)
+                  for (final m in detail.members)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: InitialsAvatar(name: m.role),
-                      title: Text(m.userId, style: const TextStyle(fontSize: 13)),
+                      title: Text(m.name ?? 'Circle member', style: const TextStyle(fontSize: 13)),
                       subtitle: Text(m.role.toLowerCase(), style: const TextStyle(fontSize: 11)),
-                      trailing: Text(
-                        formatMinorUnits(m.confirmed, progress.currencyCode),
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
+                      leading: InitialsAvatar(name: m.name ?? 'Member'),
+                      onTap: () => _memberActions(m, detail.summary.name),
+                      trailing: Text(formatMinorUnits(progress.members.where((p) => p.userId == m.userId).firstOrNull?.confirmed, progress.currencyCode)),
                     ),
                   const SizedBox(height: 12),
                   OutlinedButton.icon(

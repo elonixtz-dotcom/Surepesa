@@ -1,4 +1,5 @@
 import { Prisma, PushBillSession, PushBillState } from '@prisma/client';
+import { createHash } from 'node:crypto';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError, PaymentRejectedError } from '../../lib/errors';
 import { newPushBillReference } from '../../lib/reference';
@@ -67,6 +68,35 @@ function termsOf(session: PushBillSession): PushBillTerms {
   };
 }
 
+type VerifiedBill = Awaited<ReturnType<typeof loadInquiry>>;
+
+/** Canonical, versioned commitment to the exact bill and designated parties. */
+function billTermsHash(session: Pick<PushBillSession, 'requesterId' | 'payerId' | 'businessId' | 'amount' | 'currencyCode' | 'mode' | 'note' | 'expiresAt'>, inquiry: VerifiedBill): string {
+  return 'bill-v2:' + createHash('sha256').update(JSON.stringify([
+    session.requesterId, session.payerId, session.businessId, session.amount.toString(),
+    session.currencyCode, session.mode, session.note ?? null, session.expiresAt.toISOString(),
+    inquiry.id, inquiry.userId, inquiry.billerId, inquiry.biller.code, inquiry.biller.name,
+    inquiry.biller.businessId, inquiry.reference, inquiry.beneficiaryName, inquiry.description,
+    inquiry.amountType, inquiry.amount?.toString() ?? null, inquiry.minAmount?.toString() ?? null,
+    inquiry.maxAmount?.toString() ?? null, inquiry.currencyCode,
+    inquiry.validUntil?.toISOString() ?? null, inquiry.providerRef, inquiry.fingerprint,
+  ])).digest('hex');
+}
+
+export async function verifiedPushBillInquiry(session: PushBillSession): Promise<VerifiedBill | null> {
+  if (session.destinationKind !== 'CONTROL_NUMBER') return null;
+  if (!session.billInquiryId || session.destinationInput !== session.billInquiryId) {
+    throw new AppError('PUSHBILL_TERMS_CHANGED', 'Bill reference requires fresh verification', 409);
+  }
+  const inquiry = await loadInquiry(session.billInquiryId);
+  if (inquiry.status !== 'VERIFIED' || inquiry.userId !== session.requesterId ||
+      inquiry.biller.businessId !== session.businessId || inquiry.currencyCode !== session.currencyCode ||
+      session.termsHash !== billTermsHash(session, inquiry)) {
+    throw new AppError('PUSHBILL_TERMS_CHANGED', 'Verified bill details changed or predate the current security rules; create a new request', 409);
+  }
+  return inquiry;
+}
+
 async function resolveDestination(
   kind: Exclude<CreatePushBillInput['destinationKind'], 'CONTROL_NUMBER'>,
   input: string,
@@ -106,16 +136,19 @@ async function transition(
   data?: Prisma.InputJsonValue,
 ): Promise<PushBillSession> {
   assertTransition(from, to, actor);
-  const [session] = await prisma.$transaction([
-    prisma.pushBillSession.updateMany({ where: { id: sessionId, state: from }, data: { state: to } }),
-    prisma.pushBillEvent.create({
+  return prisma.$transaction(async (tx) => {
+    const changed = await tx.pushBillSession.updateMany({
+      where: { id: sessionId, state: from, ...((to === 'PAYMENT_PROCESSING' || (PUSH_BILL_EXPIRABLE_STATES.has(from) && PUSH_BILL_EXPIRABLE_STATES.has(to))) ? { expiresAt: { gt: new Date() } } : {}) },
+      data: { state: to },
+    });
+    if (changed.count !== 1) {
+      throw new AppError('PUSHBILL_STATE_CHANGED', 'The PushBill request changed state or expired; refresh and try again', 409);
+    }
+    await tx.pushBillEvent.create({
       data: { sessionId, fromState: from, toState: to, actorType: actor === 'ADMIN' ? 'ADMIN' : actor === 'SYSTEM' || actor === 'VOICE_PROVIDER' ? 'SYSTEM' : 'USER', actorId, note, data },
-    }),
-  ]);
-  if (session.count !== 1) {
-    throw new AppError('PUSHBILL_STATE_CHANGED', 'The PushBill request changed state; refresh and try again', 409);
-  }
-  return prisma.pushBillSession.findUniqueOrThrow({ where: { id: sessionId } });
+    });
+    return tx.pushBillSession.findUniqueOrThrow({ where: { id: sessionId } });
+  }, TX_OPTIONS);
 }
 
 async function loadSession(id: string): Promise<PushBillSession> {
@@ -135,6 +168,16 @@ async function expireIfNeeded(session: PushBillSession): Promise<PushBillSession
     return transition(session.id, session.state, 'EXPIRED', 'SYSTEM', null, 'Session expired');
   }
   return session;
+}
+
+/** Check participation before any expiry mutation. */
+async function participantSession(userId: string, id: string, role?: 'PAYER' | 'REQUESTER'): Promise<PushBillSession> {
+  const session = await loadSession(id);
+  assertParticipant(session, userId);
+  if ((role === 'PAYER' && session.payerId !== userId) || (role === 'REQUESTER' && session.requesterId !== userId)) {
+    throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill request not found', 404);
+  }
+  return expireIfNeeded(session);
 }
 
 /** Payer by phone, or by user id when both are active members of a shared Circle. */
@@ -196,6 +239,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
   let destination: ResolvedDestination;
   let amount: bigint;
   let billInquiryId: string | undefined;
+  let verifiedBill: VerifiedBill | undefined;
   let billValidUntil: Date | null = null;
   if (input.destinationKind === 'CONTROL_NUMBER') {
     const inquiry = await loadInquiry(input.destination).catch(() => null);
@@ -208,6 +252,8 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
       businessId: inquiry.biller.businessId,
       label: `${inquiry.biller.name}${inquiry.beneficiaryName ? ` — ${inquiry.beneficiaryName}` : ''} (${inquiry.reference})`,
     };
+    if (!inquiry.biller.isActive || inquiry.currencyCode !== 'TZS' || amount <= 0n) throw new AppError('BILL_NOT_PAYABLE', 'This bill cannot be paid', 409);
+    verifiedBill = inquiry;
     billInquiryId = inquiry.id;
     billValidUntil = inquiry.validUntil;
   } else {
@@ -225,7 +271,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
 
   const now = new Date();
   const mode = input.mode ?? 'LIVE';
-  const callPolicy = callPolicyFor({
+  const callPolicy = mode === 'STANDARD' ? 'OPTIONAL' : callPolicyFor({
     knownContact: await isKnownContact(requester.id, payer.id),
     amount,
     thresholdMinor: BigInt(env.PUSHBILL_CALL_THRESHOLD_TZS) * 100n,
@@ -253,7 +299,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
       billValidUntil,
     }),
   };
-  const termsHash = computeTermsHash({
+  const termsHash = verifiedBill ? billTermsHash({ ...base, currencyCode: 'TZS', note: base.note ?? null }, verifiedBill) : computeTermsHash({
     destinationKind: input.destinationKind,
     destination: destination.businessId,
     amount,
@@ -261,7 +307,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
   });
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    const created = await prisma.$transaction(async (tx) => {
       const session = await tx.pushBillSession.create({
         data: { ...base, reference: newPushBillReference(), state: 'CREATED', termsHash },
       });
@@ -278,7 +324,7 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
         where: { id: session.id },
         data: { state: 'PAYER_NOTIFIED' },
       });
-      await tx.notification.create({
+      const notification = await tx.notification.create({
         data: {
           userId: payer.id,
           channel: 'IN_APP',
@@ -291,8 +337,15 @@ export async function createPushBill(input: CreatePushBillInput): Promise<PushBi
           data: { pushBillSessionId: session.id, reference: session.reference, mode, priority: mode === 'LIVE' ? 'high' : 'normal' },
         },
       });
+      const devices = await tx.pushDevice.findMany({ where: { userId: payer.id, active: true }, select: { id: true } });
+      if (devices.length) await tx.pushNotificationDelivery.createMany({
+        data: devices.map(device => ({ notificationId: notification.id, deviceId: device.id })),
+        skipDuplicates: true,
+      });
       return updated;
     }, TX_OPTIONS);
+    // Per-device delivery jobs were persisted atomically with the in-app notification.
+    return created;
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       const retry = await prisma.pushBillSession.findUnique({
@@ -315,9 +368,125 @@ export async function listPushBills(userId: string, before?: Date, limit = 20): 
   });
 }
 
+/** Reconcile existing internal wallet payments only. Never dispatch or post ledger entries.
+ * Legacy keys and external-rail outcomes require separate evidence review.
+ */
+export async function reconcilePushBillPayment(id: string): Promise<PushBillSession> {
+  return prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', id);
+    const session = await tx.pushBillSession.findUniqueOrThrow({ where: { id } });
+    if (!['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'].includes(session.state) || !session.payerId) return session;
+    const key = (session.billInquiryId ? 'bill:' + session.billInquiryId + ':' : '') + 'pushbill:' + id;
+    const txn = await tx.transaction.findUnique({
+      where: { initiatorUserId_idempotencyKey: { initiatorUserId: session.payerId, idempotencyKey: key } },
+      include: { sourceWallet: true, destinationWallet: true, reversedBy: true, billPayment: true,
+        ledgerEntries: { include: { wallet: true } } },
+    });
+    // No record is not proof of failure. An authorised dispatch may still be running.
+    if (!txn) return session;
+    await tx.$queryRawUnsafe('SELECT id FROM transactions WHERE id = $1::uuid FOR UPDATE', txn.id);
+    // Re-read after obtaining the transaction lock.
+    const evidence = await tx.transaction.findUniqueOrThrow({
+      where: { id: txn.id },
+      include: { sourceWallet: true, destinationWallet: true, reversedBy: true, billPayment: true,
+        ledgerEntries: { include: { wallet: true } } },
+    });
+    if (['PENDING', 'PROCESSING'].includes(evidence.status)) return session;
+    const bound = evidence.type === 'MERCHANT_PAYMENT' && evidence.initiatorUserId === session.payerId &&
+      evidence.amount === session.amount && evidence.currencyCode === session.currencyCode &&
+      evidence.sourceWallet?.userId === session.payerId && evidence.destinationWallet?.businessId === session.businessId &&
+      evidence.sourceWalletId !== evidence.destinationWalletId && evidence.fee >= 0n &&
+      evidence.sourceWallet?.currencyCode === session.currencyCode && evidence.destinationWallet?.currencyCode === session.currencyCode &&
+      (!session.paymentTransactionId || session.paymentTransactionId === evidence.id) &&
+      evidence.qrCodeId === session.qrCodeId && !evidence.providerName && !evidence.providerReference && !evidence.reversedBy;
+    const entries = evidence.ledgerEntries;
+    const exact = (walletId: string | null, amount: bigint, type: string) => entries.filter(e =>
+      e.walletId === walletId && e.amount === amount && e.entryType === type && e.currencyCode === session.currencyCode).length === 1;
+    const ledgerVerified = entries.length === (evidence.fee > 0n ? 4 : 2) &&
+      exact(evidence.sourceWalletId, -session.amount, 'PRINCIPAL') &&
+      exact(evidence.destinationWalletId, session.amount, 'PRINCIPAL') &&
+      (evidence.fee === 0n || (exact(evidence.sourceWalletId, -evidence.fee, 'FEE') &&
+        entries.filter(e => e.wallet.systemCode === 'FEES_' + session.currencyCode && e.amount === evidence.fee &&
+          e.entryType === 'FEE' && e.currencyCode === session.currencyCode).length === 1));
+    let billVerified = !session.billInquiryId && !evidence.billPayment;
+    if (session.billInquiryId && evidence.billPayment) {
+      const bill = evidence.billPayment;
+      const inquiry = await tx.billInquiry.findUnique({ where: { id: session.billInquiryId }, include: { biller: true } });
+      billVerified = !!inquiry && session.termsHash === billTermsHash(session, inquiry) &&
+        bill.inquiryId === inquiry.id && bill.billerId === inquiry.billerId && bill.reference === inquiry.reference &&
+        bill.payerId === session.payerId && bill.amount === session.amount && bill.pushBillSessionId === id;
+    }
+    const paid = bound && ledgerVerified && billVerified && evidence.status === 'SUCCESS';
+    const failed = bound && entries.length === 0 && evidence.status === 'FAILED' && !evidence.billPayment &&
+      evidence.failureCode !== 'INTERNAL_ERROR';
+    let next: PushBillState = paid ? 'PAID' : failed ? 'PAYMENT_FAILED' :
+      session.state === 'PAYMENT_PROCESSING' ? 'PAYMENT_UNKNOWN' : 'REVIEW_REQUIRED';
+    assertTransition(session.state, next, 'SYSTEM');
+    await tx.pushBillEvent.create({ data: {
+      sessionId: id, fromState: session.state, toState: next, actorType: 'SYSTEM',
+      note: paid ? 'Internal payment and ledger evidence verified' : failed ? 'Definitive failure with no ledger postings' : 'Payment evidence requires further review',
+      data: { candidateTransactionId: evidence.id, transactionStatus: evidence.status },
+    } });
+    return tx.pushBillSession.update({ where: { id }, data: {
+      state: next, ...(paid || failed ? { paymentTransactionId: evidence.id } : {}),
+    } });
+  }, TX_OPTIONS);
+}
+
+/** Bounded maintenance pass. Uses the existing session lock; never moves money.
+ * A 15-minute investigation threshold is a provisional internal test default.
+ */
+export async function sweepPushBillPayments(limit = 100, reviewAfterMs = 15 * 60_000) {
+  const summary = { checked: 0, paid: 0, failed: 0, waiting: 0, escalated: 0, errors: 0 };
+  const candidates = await prisma.pushBillSession.findMany({
+    where: { state: { in: ['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'] },
+      updatedAt: { lte: new Date(Date.now() - 30_000) } },
+    orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+    take: Math.max(1, Math.min(limit, 500)), select: { id: true },
+  });
+  for (const candidate of candidates) {
+    summary.checked++;
+    try {
+      let current = await reconcilePushBillPayment(candidate.id);
+      if (['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'].includes(current.state)) {
+        current = await prisma.$transaction(async tx => {
+          await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', candidate.id);
+          const s = await tx.pushBillSession.findUniqueOrThrow({ where: { id: candidate.id } });
+          if (!['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'].includes(s.state)) return s;
+          const authorization = await tx.pushBillEvent.findFirst({
+            where: { sessionId: s.id, toState: 'PAYMENT_PROCESSING' },
+            orderBy: { createdAt: 'asc' }, select: { createdAt: true },
+          });
+          const age = Date.now() - (authorization?.createdAt ?? s.createdAt).getTime();
+          if (age < reviewAfterMs) {
+            // Rotate waiting records to the back of the bounded sweep.
+            return tx.pushBillSession.update({ where: { id: s.id }, data: { updatedAt: new Date() } });
+          }
+          if (s.state === 'PAYMENT_PROCESSING') {
+            assertTransition(s.state, 'PAYMENT_UNKNOWN', 'SYSTEM');
+            await tx.pushBillEvent.create({ data: { sessionId: s.id, fromState: s.state, toState: 'PAYMENT_UNKNOWN', actorType: 'SYSTEM', note: 'Payment resolution deadline exceeded' } });
+          }
+          assertTransition('PAYMENT_UNKNOWN', 'REVIEW_REQUIRED', 'SYSTEM');
+          await tx.pushBillEvent.create({ data: { sessionId: s.id, fromState: 'PAYMENT_UNKNOWN', toState: 'REVIEW_REQUIRED', actorType: 'SYSTEM',
+            note: 'Unresolved payment escalated for financial investigation; do not retry' } });
+          return tx.pushBillSession.update({ where: { id: s.id }, data: { state: 'REVIEW_REQUIRED' } });
+        }, TX_OPTIONS);
+      }
+      if (current.state === 'PAID') summary.paid++;
+      else if (current.state === 'PAYMENT_FAILED') summary.failed++;
+      else if (current.state === 'REVIEW_REQUIRED') summary.escalated++;
+      else summary.waiting++;
+    } catch {
+      summary.errors++;
+    }
+  }
+  return summary;
+}
+
 export async function getPushBill(userId: string, id: string): Promise<PushBillSession> {
   const session = await loadSession(id);
   assertParticipant(session, userId);
+  if (['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN'].includes(session.state)) return reconcilePushBillPayment(id);
   return expireIfNeeded(session);
 }
 
@@ -341,9 +510,22 @@ export async function listIncomingPushBills(payerId: string): Promise<PushBillSe
  * authorisation — allowed only when risk rules made the call optional.
  */
 export async function reviewPushBill(payerId: string, sessionId: string): Promise<PushBillSession> {
-  const session = await expireIfNeeded(await loadSession(sessionId));
-  if (session.payerId !== payerId) throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill request not found', 404);
-  if (session.callPolicy === 'REQUIRED') {
+  const session = await participantSession(payerId, sessionId, 'PAYER');
+  if (session.state === 'AWAITING_PAYER_AUTH') return session;
+  if (session.state !== 'PAYER_NOTIFIED') throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'This request is no longer awaiting review', 409);
+  if (session.destinationKind === 'CONTROL_NUMBER') {
+    try {
+      const inquiry = await verifiedPushBillInquiry(session);
+      if (!inquiry) throw new AppError('BILL_NOT_PAYABLE', 'Bill details unavailable', 409);
+      await assertBillStillValid(inquiry);
+    } catch (err) {
+      if (err instanceof PaymentRejectedError || (err instanceof AppError && ['PUSHBILL_TERMS_CHANGED', 'BILL_INQUIRY_NOT_FOUND', 'BILL_NOT_PAYABLE'].includes(err.code))) {
+        await transition(session.id, session.state, 'MISMATCH', 'SYSTEM', null, 'Bill requires fresh verification').catch(() => null);
+      }
+      throw err;
+    }
+  }
+  if (session.mode !== 'STANDARD' && session.callPolicy === 'REQUIRED') {
     throw new AppError('PUSHBILL_CALL_REQUIRED', 'This request needs a quick call with the requester before you can pay', 409);
   }
   return transition(session.id, session.state, 'AWAITING_PAYER_AUTH', 'PAYER', payerId, 'Payer reviewed the request in app');
@@ -351,20 +533,19 @@ export async function reviewPushBill(payerId: string, sessionId: string): Promis
 
 /** Payer agrees to proceed: the request moves to CALL_REQUESTED, ready for the bridge. */
 export async function acceptPushBill(payerId: string, sessionId: string): Promise<PushBillSession> {
-  let session = await expireIfNeeded(await loadSession(sessionId));
-  if (session.payerId !== payerId) throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill request not found', 404);
+  const session = await participantSession(payerId, sessionId, 'PAYER');
+  if (session.mode === 'STANDARD') return reviewPushBill(payerId, sessionId);
+  if (session.state === 'CALL_REQUESTED') return session;
   return transition(session.id, session.state, 'CALL_REQUESTED', 'PAYER', payerId, 'Payer accepted');
 }
 
 export async function declinePushBill(payerId: string, sessionId: string): Promise<PushBillSession> {
-  const session = await expireIfNeeded(await loadSession(sessionId));
-  if (session.payerId !== payerId) throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill request not found', 404);
+  const session = await participantSession(payerId, sessionId, 'PAYER');
   return transition(session.id, session.state, 'DECLINED', 'PAYER', payerId, 'Payer declined');
 }
 
 export async function cancelPushBill(requesterId: string, sessionId: string): Promise<PushBillSession> {
-  const session = await expireIfNeeded(await loadSession(sessionId));
-  if (session.requesterId !== requesterId) throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill request not found', 404);
+  const session = await participantSession(requesterId, sessionId, 'REQUESTER');
   return transition(session.id, session.state, 'CANCELLED', 'REQUESTER', requesterId, 'Requester cancelled');
 }
 
@@ -378,9 +559,13 @@ export async function requestCall(
   sessionId: string,
   carrierName = simulatedVoiceCarrier.name,
 ): Promise<{ session: PushBillSession; providerCallId: string }> {
-  let session = await expireIfNeeded(await loadSession(sessionId));
-  assertParticipant(session, userId);
-  const actor: PushBillActor = session.payerId === userId ? 'PAYER' : 'REQUESTER';
+  let session = await participantSession(userId, sessionId);
+  if (session.mode === 'STANDARD') throw new AppError('PUSHBILL_CALL_NOT_ALLOWED', 'Standard PushBill does not require a call', 409);
+  if (session.destinationKind === 'CONTROL_NUMBER') {
+    const inquiry = await verifiedPushBillInquiry(session);
+    if (!inquiry) throw new AppError('BILL_NOT_PAYABLE', 'Bill details unavailable', 409);
+    await assertBillStillValid(inquiry);
+  }
 
   const [requester, payer] = await Promise.all([
     prisma.user.findUniqueOrThrow({ where: { id: session.requesterId } }),
@@ -390,30 +575,41 @@ export async function requestCall(
     throw new AppError('CALL_NOT_POSSIBLE', 'Both parties need a verified phone number for the call', 422);
   }
 
-  // accept() may already have moved the session to CALL_REQUESTED; only transition if needed.
-  if (session.state !== 'CALL_REQUESTED') {
-    session = await transition(session.id, session.state, 'CALL_REQUESTED', actor, userId, 'Call requested');
-  }
-
   const carrier: VoiceCarrier = getVoiceCarrier(carrierName);
+  // Persist a single dispatch claim BEFORE calling the external carrier.
+  const claim = await prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', sessionId);
+    const current = await tx.pushBillSession.findUniqueOrThrow({ where: { id: sessionId } });
+    assertParticipant(current, userId);
+    if (current.mode !== 'LIVE' || current.expiresAt <= new Date()) throw new AppError('PUSHBILL_EXPIRED', 'Live request expired', 409);
+    const previous = await tx.voiceCallAttempt.findFirst({ where: { sessionId }, orderBy: { requestedAt: 'desc' } });
+    if (previous) {
+      if (previous.providerCallId) return { attempt: previous, session: current, dispatch: false };
+      throw new AppError('CALL_DISPATCH_PENDING', 'Call dispatch already recorded; refresh status rather than starting another call', 409);
+    }
+    // Payer must explicitly accept before either participant starts a bridge.
+    if (current.state !== 'CALL_REQUESTED') throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'The payer must accept the Live request before a call starts', 409);
+    const attempt = await tx.voiceCallAttempt.create({ data: { sessionId, provider: carrier.name, status: 'REQUESTED' } });
+    return { attempt, session: current, dispatch: true };
+  }, TX_OPTIONS);
+  if (!claim.dispatch) return { session: claim.session, providerCallId: claim.attempt.providerCallId! };
   try {
     const bridge = await carrier.startBridge({
       sessionReference: session.reference,
       requesterPhone: requester.phoneNumber,
       payerPhone: payer.phoneNumber,
     });
-    await prisma.voiceCallAttempt.create({
-      data: {
-        sessionId: session.id,
-        provider: carrier.name,
-        providerCallId: bridge.providerCallId,
-        status: 'REQUESTED',
-      },
-    });
-    session = await transition(session.id, 'CALL_REQUESTED', 'CALLING', 'VOICE_PROVIDER', null, 'Carrier is ringing both parties');
+    await prisma.voiceCallAttempt.update({ where: { id: claim.attempt.id }, data: { providerCallId: bridge.providerCallId } });
+    // An early authenticated callback may already have advanced or ended the call.
+    session = await transition(session.id, 'CALL_REQUESTED', 'CALLING', 'VOICE_PROVIDER', null, 'Carrier accepted bridge request')
+      .catch(async err => {
+        if (!(err instanceof AppError) || err.code !== 'PUSHBILL_STATE_CHANGED') throw err;
+        return loadSession(session.id);
+      });
     return { session, providerCallId: bridge.providerCallId };
   } catch (err) {
-    await transition(session.id, 'CALL_REQUESTED', 'CALL_FAILED', 'SYSTEM', null, 'Carrier refused the call').catch(() => null);
+    // A timeout is ambiguous. Keep the dispatch claim; never initiate another call.
+    // Expiry or verified carrier events determine the outcome.
     throw err;
   }
 }
@@ -429,31 +625,58 @@ export async function confirmPushBill(
   method: 'IN_APP' | 'USSD',
   result: 'CONFIRMED' | 'REJECTED' | 'MISMATCH',
 ): Promise<PushBillSession> {
-  const session = await expireIfNeeded(await loadSession(sessionId));
-  assertParticipant(session, userId);
-  if (session.state !== 'CALL_CONNECTED') {
-    throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'Confirmations are only taken while the call is connected', 409);
+  const session = await participantSession(userId, sessionId);
+  if (session.mode !== 'LIVE') throw new AppError('PUSHBILL_CALL_NOT_ALLOWED', 'Standard PushBill does not require a call', 409);
+  if (session.destinationKind === 'CONTROL_NUMBER' && result === 'CONFIRMED' && session.state === 'CALL_CONNECTED') {
+    const inquiry = await verifiedPushBillInquiry(session);
+    if (!inquiry) throw new AppError('BILL_NOT_PAYABLE', 'Bill details unavailable', 409);
+    await assertBillStillValid(inquiry);
   }
-  const role = session.requesterId === userId ? 'REQUESTER' : 'PAYER';
-  const detailsHash = computeTermsHash(termsOf(session));
-
-  await prisma.pushBillConfirmation.create({
-    data: { sessionId: session.id, userId, role, method, detailsHash, result },
-  });
-
-  if (result !== 'CONFIRMED') {
-    return transition(session.id, 'CALL_CONNECTED', 'MISMATCH', role, userId, `Party reported ${result.toLowerCase()}`);
-  }
-
-  const confirmed = await prisma.pushBillConfirmation.findMany({
-    where: { sessionId: session.id, result: 'CONFIRMED' },
-    select: { role: true },
-  });
-  const roles = new Set(confirmed.map((c) => c.role));
-  if (!roles.has('REQUESTER') || !roles.has('PAYER')) return session;
-
-  const both = await transition(session.id, 'CALL_CONNECTED', 'BOTH_PARTIES_CONFIRMED', 'SYSTEM', null, 'Both parties confirmed the details');
-  return transition(session.id, 'BOTH_PARTIES_CONFIRMED', 'AWAITING_PAYER_AUTH', 'SYSTEM', null, 'Awaiting payer authorisation');
+  return prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', sessionId);
+    const current = await tx.pushBillSession.findUniqueOrThrow({ where: { id: sessionId } });
+    assertParticipant(current, userId);
+    if (current.mode !== 'LIVE' || current.termsHash !== session.termsHash || !current.termsHash ||
+        current.expiresAt <= new Date()) {
+      throw new AppError('PUSHBILL_TERMS_CHANGED', 'The request changed or expired; refresh the request', 409);
+    }
+    const role = current.requesterId === userId ? 'REQUESTER' : 'PAYER';
+    const detailsHash = current.termsHash;
+    const previous = await tx.pushBillConfirmation.findFirst({
+      where: { sessionId, userId, role, detailsHash }, orderBy: { createdAt: 'desc' },
+    });
+    if (previous && previous.result === result && current.state !== 'CALL_CONNECTED') return current;
+    if (current.state !== 'CALL_CONNECTED') throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'Confirmations require a connected Live call', 409);
+    if (result === 'CONFIRMED') {
+      if (current.destinationKind === 'CONTROL_NUMBER') {
+        const inquiry = await tx.billInquiry.findUnique({ where: { id: current.billInquiryId ?? '' }, include: { biller: true } });
+        if (!inquiry || inquiry.status !== 'VERIFIED' || inquiry.userId !== current.requesterId ||
+            current.destinationInput !== inquiry.id || current.businessId !== inquiry.biller.businessId ||
+            current.currencyCode !== inquiry.currencyCode || !inquiry.biller.isActive ||
+            detailsHash !== billTermsHash(current, inquiry)) throw new AppError('PUSHBILL_TERMS_CHANGED', 'Bill details require fresh verification', 409);
+      } else assertTermsUnchanged(detailsHash, termsOf(current));
+    }
+    if (!previous || previous.result !== result) {
+      await tx.pushBillConfirmation.create({ data: { sessionId, userId, role, method, detailsHash, result } });
+    }
+    if (result !== 'CONFIRMED') {
+      assertTransition('CALL_CONNECTED', 'MISMATCH', role);
+      await tx.pushBillEvent.create({ data: { sessionId, fromState: 'CALL_CONNECTED', toState: 'MISMATCH', actorType: 'USER', actorId: userId, note: 'Participant rejected or reported mismatch' } });
+      return tx.pushBillSession.update({ where: { id: sessionId }, data: { state: 'MISMATCH' } });
+    }
+    const confirmed = await tx.pushBillConfirmation.findMany({
+      where: { sessionId, detailsHash, result: 'CONFIRMED' }, select: { userId: true, role: true },
+    });
+    if (!confirmed.some(v => v.role === 'REQUESTER' && v.userId === current.requesterId) ||
+        !confirmed.some(v => v.role === 'PAYER' && v.userId === current.payerId)) return current;
+    assertTransition('CALL_CONNECTED', 'BOTH_PARTIES_CONFIRMED', 'SYSTEM');
+    assertTransition('BOTH_PARTIES_CONFIRMED', 'AWAITING_PAYER_AUTH', 'SYSTEM');
+    await tx.pushBillEvent.createMany({ data: [
+      { sessionId, fromState: 'CALL_CONNECTED', toState: 'BOTH_PARTIES_CONFIRMED', actorType: 'SYSTEM', note: 'Both participants confirmed identical protected terms' },
+      { sessionId, fromState: 'BOTH_PARTIES_CONFIRMED', toState: 'AWAITING_PAYER_AUTH', actorType: 'SYSTEM', note: 'Separate payer PIN authorization required' },
+    ] });
+    return tx.pushBillSession.update({ where: { id: sessionId }, data: { state: 'AWAITING_PAYER_AUTH' } });
+  }, TX_OPTIONS);
 }
 
 /**
@@ -467,24 +690,40 @@ export async function authorisePushBill(
   pin: string,
   idempotencyKey: string,
 ): Promise<PushBillSession> {
-  const session = await expireIfNeeded(await loadSession(sessionId));
-  if (session.payerId !== payerId) throw new AppError('PUSHBILL_NOT_FOUND', 'PushBill request not found', 404);
-  assertTermsUnchanged(session.termsHash!, termsOf(session));
+  const session = await participantSession(payerId, sessionId, 'PAYER');
+  // A client retry (even from a different device) must never dispatch a second payment.
+  if (['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'REVIEW_REQUIRED', 'PAID', 'PAYMENT_FAILED'].includes(session.state)) return session;
+  if (session.state !== 'AWAITING_PAYER_AUTH') {
+    throw new AppError('PUSHBILL_ILLEGAL_TRANSITION', 'Review the request before authorising payment', 409);
+  }
+  if (session.destinationKind !== 'CONTROL_NUMBER') assertTermsUnchanged(session.termsHash!, termsOf(session));
   await verifyPin(payerId, pin);
+  // The public request key is accepted for API compatibility; financial identity is the session.
+  void idempotencyKey;
+  const paymentKey = 'pushbill:' + session.id;
 
   // A bill must still be the bill the payer reviewed; otherwise end the request (no payment).
-  if (session.billInquiryId) {
+  if (session.destinationKind === 'CONTROL_NUMBER') {
     try {
-      await assertBillStillValid(await loadInquiry(session.billInquiryId));
+      const inquiry = await verifiedPushBillInquiry(session);
+      if (!inquiry) throw new AppError('BILL_NOT_PAYABLE', 'Bill details unavailable', 409);
+      await assertBillStillValid(inquiry);
     } catch (err) {
-      if (err instanceof AppError && session.state === 'AWAITING_PAYER_AUTH') {
+      if (err instanceof PaymentRejectedError || (err instanceof AppError && ['PUSHBILL_TERMS_CHANGED', 'BILL_INQUIRY_NOT_FOUND', 'BILL_NOT_PAYABLE'].includes(err.code))) {
         await transition(session.id, session.state, 'MISMATCH', 'SYSTEM', null, err.message).catch(() => null);
       }
       throw err;
     }
   }
 
-  await transition(session.id, session.state, 'PAYMENT_PROCESSING', 'PAYER', payerId, 'Payer authorised');
+  try {
+    await transition(session.id, session.state, 'PAYMENT_PROCESSING', 'PAYER', payerId, 'Payer authorised');
+  } catch (err) {
+    if (!(err instanceof AppError) || err.code !== 'PUSHBILL_STATE_CHANGED') throw err;
+    const current = await participantSession(payerId, sessionId, 'PAYER');
+    if (['PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'REVIEW_REQUIRED', 'PAID', 'PAYMENT_FAILED'].includes(current.state)) return current;
+    throw err;
+  }
 
   try {
     const txn = session.billInquiryId
@@ -494,7 +733,7 @@ export async function authorisePushBill(
             inquiryId: session.billInquiryId,
             amount: session.amount,
             pin,
-            idempotencyKey: `pushbill:${session.id}:${idempotencyKey}`,
+            idempotencyKey: paymentKey,
             pushBillSessionId: session.id,
             preAuthorised: true,
             alreadyValidated: true,
@@ -504,26 +743,30 @@ export async function authorisePushBill(
           payerUserId: payerId,
           businessId: session.businessId!,
           amount: session.amount,
-          idempotencyKey: `pushbill:${session.id}:${idempotencyKey}`,
+          idempotencyKey: paymentKey,
           qrCodeId: session.qrCodeId ?? undefined,
           description: `PushBill ${session.reference}${session.note ? ` — ${session.note}` : ''}`,
         });
-    if (txn.status !== 'SUCCESS') {
-      throw new PaymentRejectedError(txn.failureCode ?? 'PAYMENT_FAILED', txn.failureReason ?? 'The payment did not go through');
-    }
-    await transition(session.id, 'PAYMENT_PROCESSING', 'PAID', 'SYSTEM', null, `Payment verified: ${txn.reference}`);
-    return prisma.pushBillSession.update({
-      where: { id: session.id },
-      data: { paymentTransactionId: txn.id },
-    });
+    // Persist the transaction link and state in a single commit. A pending or
+    // unfamiliar status is not evidence of failure.
+    return await prisma.$transaction(async tx => {
+      await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', session.id);
+      const current = await tx.pushBillSession.findUniqueOrThrow({ where: { id: session.id } });
+      if (current.state !== 'PAYMENT_PROCESSING') return current;
+      const next: PushBillState = txn.status === 'SUCCESS' ? 'PAID' : 'PAYMENT_UNKNOWN';
+      assertTransition(current.state, next, 'SYSTEM');
+      await tx.pushBillEvent.create({ data: {
+        sessionId: session.id, fromState: current.state, toState: next, actorType: 'SYSTEM',
+        note: next === 'PAID' ? 'Payment verified: ' + txn.reference : 'Transaction outcome requires reconciliation',
+        data: { transactionId: txn.id, transactionStatus: txn.status },
+      } });
+      return tx.pushBillSession.update({ where: { id: session.id }, data: { state: next, paymentTransactionId: txn.id } });
+    }, TX_OPTIONS);
   } catch (err) {
-    if (err instanceof PaymentRejectedError) {
-      await transition(session.id, 'PAYMENT_PROCESSING', 'PAYMENT_FAILED', 'SYSTEM', null, err.message).catch(() => null);
-    } else {
-      // Uncertain outcome: reconcile before any retry; never pay twice.
-      await transition(session.id, 'PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'SYSTEM', null, 'Payment outcome uncertain').catch(() => null);
-    }
-    throw err;
+    // After dispatch begins, even a thrown rejection can follow a committed
+    // financial operation. Reconcile the ledger before asserting failure.
+    await transition(session.id, 'PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'SYSTEM', null, 'Payment outcome requires reconciliation').catch(() => null);
+    return participantSession(payerId, sessionId, 'PAYER');
   }
 }
 
@@ -544,62 +787,73 @@ export async function expireOverdueSessions(now = new Date()): Promise<number> {
 
 // ─────────────────────── voice webhooks ───────────────────────
 
-const VOICE_EVENT_TO_ATTEMPT_STATUS: Record<VoiceCallEvent['status'], string> = {
-  RINGING: 'RINGING',
-  CONNECTED: 'CONNECTED',
-  COMPLETED: 'COMPLETED',
-  NO_ANSWER: 'NO_ANSWER',
-  BUSY: 'NO_ANSWER',
-  FAILED: 'FAILED',
-};
-
-/**
- * Applies a verified voice-carrier event. Idempotent per event id; unknown calls are
- * reported, not created. An answered/connected call advances the session but is never by
- * itself payment consent.
+/** Apply authenticated carrier events under the same session lock as Live confirmations.
+ * Carrier callbacks can never authorize or settle a payment.
  */
 export async function handleVoiceEvent(
   carrier: VoiceCarrier,
   event: VoiceCallEvent,
 ): Promise<{ outcome: string }> {
-  const attempt = await prisma.voiceCallAttempt.findUnique({
+  const found = await prisma.voiceCallAttempt.findUnique({
     where: { provider_providerCallId: { provider: carrier.name, providerCallId: event.providerCallId } },
-    include: { session: true },
   });
-  if (!attempt) return { outcome: 'UNKNOWN_CALL' };
-  if (attempt.lastEventId === event.eventId) return { outcome: 'ALREADY_APPLIED' };
-
-  await prisma.voiceCallAttempt.update({
-    where: { id: attempt.id },
-    data: {
-      status: VOICE_EVENT_TO_ATTEMPT_STATUS[event.status] as never,
-      lastEventId: event.eventId,
-      failureCode: event.failureCode,
-      ...(event.status === 'CONNECTED' ? { connectedAt: new Date() } : {}),
-      ...(event.status === 'COMPLETED' || event.status === 'FAILED' ? { endedAt: new Date() } : {}),
-    },
-  });
-
-  const session = attempt.session;
-  switch (event.status) {
-    case 'CONNECTED':
-      if (session.state === 'CALLING') {
-        await transition(session.id, 'CALLING', 'CALL_CONNECTED', 'VOICE_PROVIDER', null, 'Call connected').catch(() => null);
+  if (!found) return { outcome: 'UNKNOWN_CALL' };
+  return prisma.$transaction(async tx => {
+    await tx.$queryRawUnsafe('SELECT id FROM pushbill_sessions WHERE id = $1::uuid FOR UPDATE', found.sessionId);
+    const attempt = await tx.voiceCallAttempt.findUniqueOrThrow({ where: { id: found.id }, include: { session: true } });
+    const session = attempt.session;
+    if (attempt.lastEventId === event.eventId) return { outcome: 'ALREADY_APPLIED' };
+    if (session.mode !== 'LIVE') return { outcome: 'IGNORED_MODE' };
+    // Persist every applied event id in the session audit trail, not just the latest id.
+    const seen = await tx.pushBillEvent.findFirst({ where: {
+      sessionId: session.id, data: { path: ['voiceEventKey'], equals: carrier.name + ':' + event.eventId },
+    }, select: { id: true } });
+    if (seen) return { outcome: 'ALREADY_APPLIED' };
+    const terminal = ['COMPLETED', 'NO_ANSWER', 'BUSY', 'FAILED', 'CANCELLED'];
+    if (terminal.includes(attempt.status)) return { outcome: 'IGNORED_TERMINAL_CALL' };
+    if (attempt.status === 'CONNECTED' && ['RINGING', 'CONNECTED', 'NO_ANSWER', 'BUSY'].includes(event.status)) {
+      return { outcome: 'IGNORED_STALE_EVENT' };
+    }
+    if (attempt.status === 'RINGING' && event.status === 'RINGING') return { outcome: 'ALREADY_APPLIED' };
+    const active = ['CALL_REQUESTED', 'CALLING', 'CALL_CONNECTED'].includes(session.state);
+    let next: PushBillState = session.state;
+    const now = new Date();
+    if (active && session.expiresAt <= now) {
+      next = 'EXPIRED';
+    } else if (active) {
+      if (event.status === 'CONNECTED' && session.state === 'CALLING') next = 'CALL_CONNECTED';
+      else if (['NO_ANSWER', 'BUSY'].includes(event.status) && ['CALL_REQUESTED', 'CALLING'].includes(session.state)) {
+        next = session.state === 'CALL_REQUESTED' ? 'CALL_FAILED' : 'NO_ANSWER';
+      } else if (event.status === 'FAILED' || event.status === 'COMPLETED') {
+        // Ending a call before both confirmations is not consent.
+        next = 'CALL_FAILED';
       }
-      break;
-    case 'NO_ANSWER':
-    case 'BUSY':
-      if (session.state === 'CALLING' || session.state === 'CALL_REQUESTED') {
-        await transition(session.id, session.state, 'NO_ANSWER', 'VOICE_PROVIDER', null, 'No answer').catch(() => null);
-      }
-      break;
-    case 'FAILED':
-      if (session.state === 'CALLING' || session.state === 'CALL_REQUESTED' || session.state === 'CALL_CONNECTED') {
-        await transition(session.id, session.state, 'CALL_FAILED', 'VOICE_PROVIDER', null, event.failureReason ?? 'Call failed').catch(() => null);
-      }
-      break;
-    default:
-      break; // RINGING and COMPLETED only update the attempt
-  }
-  return { outcome: 'APPLIED' };
+    }
+    // If dispatch has not yet advanced CALL_REQUESTED, allow a verified connection
+    // to record both legal steps atomically rather than lose an early callback.
+    if (active && session.expiresAt > now && event.status === 'CONNECTED' && session.state === 'CALL_REQUESTED') {
+      assertTransition('CALL_REQUESTED', 'CALLING', 'VOICE_PROVIDER');
+      await tx.pushBillEvent.create({ data: {
+        sessionId: session.id, fromState: 'CALL_REQUESTED', toState: 'CALLING', actorType: 'SYSTEM', note: 'Carrier bridge verified',
+      } });
+      next = 'CALL_CONNECTED';
+      assertTransition('CALLING', next, 'VOICE_PROVIDER');
+    } else if (next !== session.state) {
+      assertTransition(session.state, next, next === 'EXPIRED' ? 'SYSTEM' : 'VOICE_PROVIDER');
+    }
+    const status = event.status === 'BUSY' ? 'NO_ANSWER' : event.status;
+    await tx.voiceCallAttempt.update({ where: { id: attempt.id }, data: {
+      status, lastEventId: event.eventId, failureCode: event.failureCode,
+      ...(status === 'CONNECTED' ? { connectedAt: attempt.connectedAt ?? now } : {}),
+      ...(terminal.includes(status) ? { endedAt: now } : {}),
+    } });
+    await tx.pushBillEvent.create({ data: {
+      sessionId: session.id,
+      fromState: session.state === 'CALL_REQUESTED' && next === 'CALL_CONNECTED' ? 'CALLING' : session.state,
+      toState: next, actorType: 'SYSTEM', note: 'Verified carrier event: ' + event.status,
+      data: { voiceEventKey: carrier.name + ':' + event.eventId, attemptId: attempt.id, carrierStatus: event.status },
+    } });
+    if (next !== session.state) await tx.pushBillSession.update({ where: { id: session.id }, data: { state: next } });
+    return { outcome: 'APPLIED' };
+  }, TX_OPTIONS);
 }

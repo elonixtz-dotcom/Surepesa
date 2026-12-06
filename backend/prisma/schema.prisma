@@ -255,6 +255,7 @@ model User {
   paymentMethods        PaymentMethod[]
   initiatedTransactions Transaction[]                @relation("TransactionInitiator")
   notifications         Notification[]
+  pushDevices           PushDevice[]
   refreshTokens         RefreshToken[]
   supportCases          SupportCase[]
   virtualCards          VirtualCard[]
@@ -829,6 +830,7 @@ model Notification {
   createdAt DateTime            @default(now()) @map("created_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pushDeliveries PushNotificationDelivery[]
 
   @@index([userId, createdAt])
   @@map("notifications")
@@ -1192,6 +1194,7 @@ model Circle {
   goals         CircleGoal[]
   contributions ContributionRecord[]
   events        CircleEvent[]
+  exitRequests  CircleExitRequest[]
 
   @@index([ownerId, createdAt])
   @@index([status])
@@ -1219,6 +1222,26 @@ model CircleMember {
   @@map("circle_members")
 }
 
+enum CircleExitStatus {
+  PENDING_SETTLEMENT
+  COMPLETED
+  CANCELLED
+}
+
+model CircleExitRequest {
+  id          String @id @default(uuid()) @db.Uuid
+  circleId    String @map("circle_id") @db.Uuid
+  userId      String @map("user_id") @db.Uuid
+  status      CircleExitStatus @default(PENDING_SETTLEMENT)
+  reason      String
+  createdAt   DateTime @default(now()) @map("created_at")
+  resolvedAt  DateTime? @map("resolved_at")
+  circle      Circle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+
+  @@index([circleId, userId, status])
+  @@map("circle_exit_requests")
+}
+
 // An invite to join a Circle, addressed to a SurePesa user (by phone or user id).
 // The token is the accept link; invites expire and can be revoked.
 model CircleInvitation {
@@ -1244,6 +1267,12 @@ model CircleInvitation {
 
 // A defined goal inside a Circle, optionally with a contribution plan
 // (expected amount/frequency — a plan, never proof of money held).
+enum CircleContributionModel {
+  EQUAL
+  CUSTOM
+  GROUP_LUMP_SUM
+}
+
 model CircleGoal {
   id                String                 @id @default(uuid()) @db.Uuid
   circleId          String                 @map("circle_id") @db.Uuid
@@ -1251,7 +1280,10 @@ model CircleGoal {
   targetAmount      BigInt                 @map("target_amount") // minor units
   dueDate           DateTime?              @map("due_date") @db.Date
   status            CircleGoalStatus       @default(ACTIVE)
-  expectedPerMember BigInt?                @map("expected_per_member") // plan: minor units each
+  expectedPerMember BigInt?                @map("expected_per_member") // legacy equal plan
+  contributionModel CircleContributionModel @default(EQUAL) @map("contribution_model")
+  planPeriods       Int?                   @map("plan_periods")
+  commitments       CircleGoalCommitment[]
   frequency         ContributionFrequency? // plan cadence
   funding           CircleGoalFunding      @default(TRACKING_ONLY)
   releasePolicy     CircleReleasePolicy?   @map("release_policy") // FUNDED goals only
@@ -1265,9 +1297,115 @@ model CircleGoal {
   approvers     CircleGoalApprover[]
   acceptances   CircleGoalPolicyAcceptance[]
   withdrawals   CircleWithdrawal[]
+  disputes      CircleGoalDispute[]
+  settlements   CircleSettlementAgreement[]
 
   @@index([circleId, status])
   @@map("circle_goals")
+}
+
+enum CircleDisputeStatus {
+  OPEN
+  WITHDRAWN
+  RESOLVED
+}
+
+model CircleGoalDispute {
+  id          String @id @default(uuid()) @db.Uuid
+  goalId      String @map("goal_id") @db.Uuid
+  raisedById  String @map("raised_by_id") @db.Uuid
+  reason      String
+  status      CircleDisputeStatus @default(OPEN)
+  createdAt   DateTime @default(now()) @map("created_at")
+  resolvedAt  DateTime? @map("resolved_at")
+  goal        CircleGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+
+  resolutions CircleDisputeResolution[]
+
+  @@index([goalId, status])
+  @@map("circle_goal_disputes")
+}
+
+// Immutable resolution proposal; all listed members must explicitly consent.
+model CircleDisputeResolution {
+  id          String @id @default(uuid()) @db.Uuid
+  disputeId   String @map("dispute_id") @db.Uuid
+  proposedBy  String @map("proposed_by") @db.Uuid
+  terms       String
+  createdAt   DateTime @default(now()) @map("created_at")
+  cancelledAt DateTime? @map("cancelled_at")
+  acceptedAt  DateTime? @map("accepted_at")
+  dispute     CircleGoalDispute @relation(fields: [disputeId], references: [id], onDelete: Restrict)
+  consents    CircleDisputeConsent[]
+
+  @@index([disputeId])
+  @@map("circle_dispute_resolutions")
+}
+
+model CircleDisputeConsent {
+  resolutionId String @map("resolution_id") @db.Uuid
+  userId       String @map("user_id") @db.Uuid
+  acceptedAt   DateTime? @map("accepted_at")
+  resolution   CircleDisputeResolution @relation(fields: [resolutionId], references: [id], onDelete: Restrict)
+
+  @@id([resolutionId, userId])
+  @@map("circle_dispute_consents")
+}
+
+enum CircleSettlementStatus {
+  PROPOSED
+  AGREED
+  CANCELLED
+  COMPLETED
+}
+
+// Settlement is a fixed full-balance allocation agreement, not a payment.
+model CircleSettlementAgreement {
+  id            String @id @default(uuid()) @db.Uuid
+  goalId        String @map("goal_id") @db.Uuid
+  proposedById  String @map("proposed_by_id") @db.Uuid
+  status        CircleSettlementStatus @default(PROPOSED)
+  balance       BigInt
+  currencyCode  String @map("currency_code")
+  policyVersion Int @map("policy_version")
+  releasePolicy CircleReleasePolicy @map("release_policy")
+  reason        String
+  createdAt     DateTime @default(now()) @map("created_at")
+  agreedAt      DateTime? @map("agreed_at")
+  completedAt   DateTime? @map("completed_at")
+  cancelledAt   DateTime? @map("cancelled_at")
+  goal          CircleGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  allocations   CircleSettlementAllocation[]
+  escalations   CircleSettlementEscalation[]
+
+  @@index([goalId, status])
+  @@map("circle_settlement_agreements")
+}
+
+// Every active member is included, even when their allocation is zero.
+// Positive amounts may only be released via the linked ordinary withdrawal.
+model CircleSettlementAllocation {
+  agreementId  String @map("agreement_id") @db.Uuid
+  userId       String @map("user_id") @db.Uuid
+  amount       BigInt
+  acceptedAt   DateTime? @map("accepted_at")
+  withdrawalId String? @unique @map("withdrawal_id") @db.Uuid
+  agreement    CircleSettlementAgreement @relation(fields: [agreementId], references: [id], onDelete: Restrict)
+  withdrawal   CircleWithdrawal? @relation(fields: [withdrawalId], references: [id], onDelete: Restrict)
+
+  @@id([agreementId, userId])
+  @@map("circle_settlement_allocations")
+}
+
+// Immutable per-member planned amounts; acceptance uses the goal policy version.
+model CircleGoalCommitment {
+  goalId      String @map("goal_id") @db.Uuid
+  userId      String @map("user_id") @db.Uuid
+  amount      BigInt // minor units per period; zero is a voluntary participant
+  goal        CircleGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+
+  @@id([goalId, userId])
+  @@map("circle_goal_commitments")
 }
 
 // One recorded contribution. PROVIDER_CONFIRMED requires transactionId pointing at a
@@ -1865,6 +2003,7 @@ model CircleWithdrawal {
   business    Business?                  @relation(fields: [businessId], references: [id])
   transaction Transaction?               @relation(fields: [transactionId], references: [id])
   approvals   CircleWithdrawalApproval[]
+  settlementAllocation CircleSettlementAllocation?
 
   @@index([goalId, createdAt])
   @@map("circle_withdrawals")
@@ -2150,4 +2289,69 @@ model UssdSession {
 
   @@index([phoneNumber, createdAt])
   @@map("ussd_sessions")
+}
+
+model CircleSettlementEscalation {
+  id           String   @id @default(uuid()) @db.Uuid
+  agreementId  String   @map("agreement_id") @db.Uuid
+  requestedById String  @map("requested_by_id") @db.Uuid
+  reason       String
+  createdAt    DateTime @default(now()) @map("created_at")
+  agreement    CircleSettlementAgreement @relation(fields: [agreementId], references: [id], onDelete: Restrict)
+
+  @@unique([agreementId, requestedById])
+  @@index([createdAt])
+  @@map("circle_settlement_escalations")
+}
+
+enum PushDevicePlatform {
+  ANDROID
+  IOS
+}
+
+model PushDevice {
+  id             String            @id @default(uuid()) @db.Uuid
+  userId         String            @map("user_id") @db.Uuid
+  tokenHash      String            @unique @map("token_hash")
+  encryptedToken String            @map("encrypted_token")
+  platform       PushDevicePlatform
+  deviceId       String?           @map("device_id")
+  active         Boolean           @default(true)
+  lastSeenAt     DateTime          @default(now()) @map("last_seen_at")
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries PushNotificationDelivery[]
+
+  @@index([userId, active])
+  @@map("push_devices")
+}
+
+enum PushDeliveryStatus {
+  PENDING
+  SENDING
+  RETRY
+  SENT
+  DEAD
+}
+
+model PushNotificationDelivery {
+  id             String             @id @default(uuid()) @db.Uuid
+  notificationId String             @map("notification_id") @db.Uuid
+  deviceId       String             @map("device_id") @db.Uuid
+  status         PushDeliveryStatus @default(PENDING)
+  attempts       Int                @default(0)
+  nextAttemptAt  DateTime           @default(now()) @map("next_attempt_at")
+  sentAt         DateTime?          @map("sent_at")
+  lastError      String?            @map("last_error")
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  device       PushDevice   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([notificationId, deviceId])
+  @@index([status, nextAttemptAt])
+  @@map("push_notification_deliveries")
 }

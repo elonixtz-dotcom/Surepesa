@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { createHash } from 'node:crypto';
+import { encryptPushDeviceToken } from '../services/push-device-crypto';
 import { z } from 'zod';
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
@@ -96,6 +98,44 @@ meRouter.put('/pin', async (req, res) => {
 meRouter.post('/pin/verify', async (req, res) => {
   const { pin } = pinSchema.pick({ pin: true }).parse(req.body);
   await verifyPin(req.user!.id, pin);
+  res.status(204).end();
+});
+
+const pushDeviceSchema = z.object({
+  token: z.string().trim().min(32).max(4096),
+  platform: z.enum(['ANDROID', 'IOS']),
+  deviceId: z.string().trim().min(1).max(200).optional(),
+});
+
+/** Register/update this signed-in user's FCM device. Raw tokens are never stored in plaintext. */
+meRouter.post('/devices/push', async (req, res) => {
+  const input = pushDeviceSchema.parse(req.body);
+  const tokenHash = createHash('sha256').update(input.token).digest('hex');
+  const encryptedToken = encryptPushDeviceToken(input.token);
+  const device = await prisma.$transaction(async tx => {
+    const previous = await tx.pushDevice.findUnique({ where: { tokenHash }, select: { id: true, userId: true } });
+    if (previous && previous.userId !== req.user!.id) {
+      // A physical device changing accounts must never inherit the prior account's queued alerts.
+      await tx.pushNotificationDelivery.updateMany({
+        where: { deviceId: previous.id, status: { in: ['PENDING', 'RETRY', 'SENDING'] } },
+        data: { status: 'DEAD', lastError: 'Device account changed' },
+      });
+    }
+    return tx.pushDevice.upsert({
+      where: { tokenHash },
+      create: { userId: req.user!.id, tokenHash, encryptedToken, platform: input.platform, deviceId: input.deviceId, active: true, lastSeenAt: new Date() },
+      update: { userId: req.user!.id, encryptedToken, platform: input.platform, deviceId: input.deviceId, active: true, lastSeenAt: new Date() },
+      select: { id: true, platform: true, active: true, lastSeenAt: true },
+    });
+  });
+  res.status(200).json(device);
+});
+
+/** Remove only this user's device registration. */
+meRouter.delete('/devices/push', async (req, res) => {
+  const { token } = z.object({ token: z.string().trim().min(32).max(4096) }).parse(req.body);
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+  await prisma.pushDevice.updateMany({ where: { userId: req.user!.id, tokenHash }, data: { active: false } });
   res.status(204).end();
 });
 
