@@ -66,6 +66,19 @@ Prisma models, run `npm run db:deploy` (in `backend/`, with the production `DATA
 before the new API code serves traffic. Merging the Circles/Escrow/Borderless modules also
 needs `npx prisma db seed` once, so the TZ→KE corridor and the TZS→KES rate exist.
 
+The customer app is the exception: Vercel cannot build Flutter, so `surepesa-app` is deployed
+prebuilt from the CLI, and the root `vercel.json` turns off Git deployments for projects whose
+root directory is the repo root (a Git build there has nothing to serve and returns 404):
+
+```bash
+cd mobile && flutter build web --release && cp web/vercel.json build/web/
+cd build/web && vercel deploy --prod   # linked to surepesa-app
+```
+
+`mobile/web/vercel.json` tells Vercel the upload is already built, so the project's build
+command is skipped. The live API reads the Neon branch named **staging**: migrate and seed
+that branch (after taking a backup branch), not only the one named production.
+
 ## Money rules
 
 - Amounts are integers in minor units (`BigInt`). The API sends them as strings.
