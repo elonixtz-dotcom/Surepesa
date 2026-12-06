@@ -6,6 +6,8 @@ import { LandingPage } from './pages/LandingPage';
 import { Onboarding } from './pages/Onboarding';
 import { SignIn } from './pages/SignIn';
 import './styles.css';
+import './horizon.css';
+import { Splash } from './components/Motion';
 
 type State =
   | { kind: 'checking' }
@@ -74,6 +76,7 @@ function App() {
           <b>{ENV_LABEL}</b> · Test environment. Payments here use simulated mobile money and move no real funds.
         </div>
       )}
+      {state.kind === 'checking' && <Splash />}
       {state.kind === 'public' && <LandingPage />}
       {state.kind === 'out' && <SignIn initialMode={path === '/register' ? 'sign-up' : 'sign-in'} onSignedIn={signedIn} />}
       {state.kind === 'onboarding' && <Onboarding session={state.session} onDone={() => void route()} onSignOut={out} />}

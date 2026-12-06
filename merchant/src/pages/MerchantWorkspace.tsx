@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Brand } from '../components/Brand';
@@ -132,18 +132,37 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
   });
   const groups = [...new Set(visibleNav.map(n => n.group))];
 
+  // Sliding highlight behind the active navigation item (moved with transform only).
+  const navRef = useRef<HTMLElement>(null);
+  const [indicator, setIndicator] = useState<{ y: number; h: number; instant: boolean } | null>(null);
+  const navKey = visibleNav.map(n => n.id).join(',');
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const measure = () => {
+      const active = nav.querySelector<HTMLElement>('button.active');
+      setIndicator(prev => active ? { y: active.offsetTop, h: active.offsetHeight, instant: prev === null } : null);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, [page, navKey]);
+
   return <div className="merchant-workspace">
     <aside className={`merchant-sidebar ${mobileNav ? 'open' : ''}`}>
       <div className="merchant-brand"><Brand /><button className="sidebar-close" onClick={() => setMobileNav(false)}>×</button></div>
       <div className="workspace-switch">
         <span className="eyebrow">BUSINESS WORKSPACE</span>
         <div className="workspace-switch-row">
+          <span className="switch-thumb" aria-hidden="true" style={{ transform: mode === 'enterprise' ? 'translateX(calc(100% + 4px))' : 'none' }} />
           <button className={mode === 'standard' ? 'selected' : ''} onClick={() => { setMode('standard'); setPage('home'); }}>Standard</button>
           <button className={mode === 'enterprise' ? 'selected' : ''} onClick={() => { setShowUpgrade(true); }}>Enterprise</button>
         </div>
         <small>{mode === 'standard' ? 'Essential tools for your business' : 'Advanced business operations'}</small>
       </div>
-      <nav className="merchant-nav">
+      <nav className="merchant-nav" ref={navRef}>
+        {indicator && <span className={`nav-indicator${indicator.instant ? ' instant' : ''}`} aria-hidden="true" style={{ transform: `translateY(${indicator.y}px)`, height: indicator.h }} />}
         {groups.map(group => <div className="nav-group" key={group}>
           <div className="nav-label">{group}</div>
           {visibleNav.filter(n => n.group === group).map(n => <button key={n.id} className={page === n.id ? 'active' : ''} onClick={() => { setPage(n.id); setMobileNav(false); }}>
@@ -159,13 +178,13 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
       <div className="sidebar-bottom"><div className="merchant-user"><span className="user-avatar">{owner.split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase()}</span><span><b>{owner}</b><small>{businessName}</small></span></div><button className="signout-link" onClick={onSignOut}>Sign out</button></div>
     </aside>
     <main className="merchant-main">
-      <header className="merchant-topbar"><button className="mobile-menu" onClick={() => setMobileNav(v=>!v)}>☰</button><div><span className="top-eyebrow">{mode === 'standard' ? 'STANDARD WORKSPACE' : 'ENTERPRISE WORKSPACE'}</span><h1>{nav.find(n=>n.id===page)?.label ?? 'Overview'}</h1></div><div className="top-actions">{businesses.length > 1 && <select className="business-switcher" aria-label="Select business" value={businessId} onChange={e=>{setAccess(null);setAccessLoading(true);setBusinessName('Your business');setMerchantCode('');setError('');setBusinessId(e.target.value);setPage('home');}}>{businesses.map(b=><option key={b.id} value={b.id}>{b.tradingName}</option>)}</select>}<span className="environment-chip">TEST ENVIRONMENT</span><span className="top-user">{owner}</span></div></header>
+      <header className="merchant-topbar"><button className="mobile-menu" onClick={() => setMobileNav(v=>!v)}>☰</button><div><span className="top-eyebrow">{mode === 'standard' ? 'STANDARD WORKSPACE' : 'ENTERPRISE WORKSPACE'}</span><h1 key={page}>{nav.find(n=>n.id===page)?.label ?? 'Overview'}</h1></div><div className="top-actions">{businesses.length > 1 && <select className="business-switcher" aria-label="Select business" value={businessId} onChange={e=>{setAccess(null);setAccessLoading(true);setBusinessName('Your business');setMerchantCode('');setError('');setBusinessId(e.target.value);setPage('home');}}>{businesses.map(b=><option key={b.id} value={b.id}>{b.tradingName}</option>)}</select>}<span className="environment-chip">TEST ENVIRONMENT</span><span className="top-user">{owner}</span></div></header>
       {sessionLoading || (businessId && accessLoading) || (!businessId && !error) ? (
         <div className="workspace-content"><div className="workspace-loading"><div className="skeleton"/><div className="skeleton"/></div></div>
       ) : error ? (
         <div className="workspace-content"><div className="workspace-error" role="alert">{error} <button className="btn sm" onClick={() => businessId ? setAccessRetry(v => v + 1) : setSessionRetry(v => v + 1)}>Try again</button></div></div>
       ) : (
-        <div className="workspace-content">
+        <div className="workspace-content page-swap" key={page}>
           {access?.business.isActive === false && <div className="notice-inline" role="status">New business payment acceptance is paused by SUREPESA. <button className="btn sm" onClick={()=>setAccessRetry(v=>v+1)}>Refresh status</button></div>}
           {page === 'home' && (access?.role === 'OWNER'
             ? <Dashboard onSignOut={onSignOut} businessId={businessId} onOpenVerification={()=>setPage('settings')}/>
