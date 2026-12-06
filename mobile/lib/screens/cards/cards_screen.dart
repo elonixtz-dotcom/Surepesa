@@ -7,6 +7,7 @@ import '../../state/app_state.dart';
 import '../../state/card_models.dart';
 import '../../widgets/common.dart';
 import '../../widgets/solara.dart';
+import '../../widgets/card_stage.dart';
 import '../../widgets/virtual_card_face.dart';
 import '../pay/pay_widgets.dart';
 import 'card_detail_screen.dart';
@@ -82,7 +83,7 @@ class _CardsScreenState extends State<CardsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      VirtualCardFace(card: c),
+                      CardStage(muted: c.isClosed || c.status == 'FAILED', child: VirtualCardFace(card: c)),
                       const SizedBox(height: 8),
                       const SizedBox(height: 4),
                       Row(children: [
