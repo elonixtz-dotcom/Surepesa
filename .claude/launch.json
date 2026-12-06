@@ -4,15 +4,39 @@
     {
       "name": "api",
       "runtimeExecutable": "npm.cmd",
-      "runtimeArgs": ["--prefix", "backend", "run", "dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "backend",
+        "run",
+        "dev"
+      ],
       "port": 4000,
       "url": "http://localhost:4000"
     },
     {
       "name": "admin",
       "runtimeExecutable": "npm.cmd",
-      "runtimeArgs": ["--prefix", "admin", "run", "dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "admin",
+        "run",
+        "dev"
+      ],
       "port": 5173
+    },
+    {
+      "name": "app-demo",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "5300",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "mobile/build/web-demo"
+      ],
+      "port": 5300
     }
   ]
 }
