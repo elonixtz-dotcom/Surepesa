@@ -52,6 +52,9 @@ class DemoBackend {
 
     final full = request.url.hasQuery ? '$path?${request.url.query}' : path;
     final hit = _find(request.method, full) ?? _find(request.method, path);
+    if (hit != null && request.method == 'GET' && RegExp(r'^/v1/circles/[0-9a-f-]{36}$').hasMatch(path)) {
+      return _json(_withFamily(hit['body'] as Map<String, dynamic>), status: hit['status'] as int);
+    }
     if (hit != null) {
       final status = hit['status'] as int;
       return status == 204 ? http.Response('', 204) : _json(hit['body'], status: status);
@@ -63,6 +66,30 @@ class DemoBackend {
       'error': {'code': 'NOT_IN_DEMO', 'message': 'This screen has no demo data yet.'},
     }, status: 404);
   });
+
+  /// The demo Circle with a few synthetic relatives, so screens that list members have people to show.
+  static Map<String, dynamic> _withFamily(Map<String, dynamic> circle) {
+    final members = List<dynamic>.of(circle['members'] as List<dynamic>? ?? const []);
+    const family = [
+      ('Baba Mushi', '+255712345610'),
+      ('Mama Mushi', '+255754000221'),
+      ('Kaka Juma', '+255683220114'),
+      ('Dada Neema', '+255621880402'),
+    ];
+    for (final (i, (name, phone)) in family.indexed) {
+      members.add({
+        'memberId': '00000000-0000-4000-8000-00000000010$i',
+        'userId': '00000000-0000-4000-8000-00000000020$i',
+        'role': 'MEMBER',
+        'status': 'ACTIVE',
+        'reminders': true,
+        'joinedAt': '2026-12-06T06:30:00.000Z',
+        'name': name,
+        'phone': phone,
+      });
+    }
+    return {...circle, 'members': members, 'memberCount': members.length};
+  }
 
   /// Synthetic names for the recipient lookup, so the demo shows a name for any number.
   static Map<String, dynamic> _demoRecipient(String body) {

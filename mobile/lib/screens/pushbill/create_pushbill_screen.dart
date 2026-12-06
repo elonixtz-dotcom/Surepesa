@@ -7,6 +7,7 @@ import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
 import '../../state/circle_models.dart';
 import '../../widgets/common.dart';
+import '../../widgets/contacts_access.dart';
 import '../../widgets/keypad.dart';
 import '../../widgets/step_flow.dart';
 import '../pay/pay_widgets.dart';
@@ -29,16 +30,14 @@ class CreatePushBillScreen extends StatefulWidget {
   State<CreatePushBillScreen> createState() => _CreatePushBillScreenState();
 }
 
-/// Who the payer is to the customer: a label for the payer step and the review only.
-enum _Relation {
-  dad('Dad', Icons.man_rounded),
-  mum('Mum', Icons.woman_rounded),
-  other('Other person', Icons.person_rounded),
-  circle('From a Circle', Icons.groups_rounded);
+/// How the payer was chosen.
+enum _PayerSource { circle, contact, number }
 
-  const _Relation(this.label, this.icon);
-  final String label;
-  final IconData icon;
+/// A Circle member offered as a payer, with the Circle they share with the customer.
+class _CircleOption {
+  const _CircleOption(this.member, this.circleName);
+  final CircleMemberView member;
+  final String circleName;
 }
 
 class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
@@ -50,7 +49,9 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   late String _mode = widget.initialMode == 'LIVE' ? 'LIVE' : 'STANDARD';
   String _payerDigits = '';
   String _amount = '';
-  _Relation? _relation;
+  _PayerSource? _source;
+  String? _payerName; // from contacts
+  List<_CircleOption>? _circleOptions;
   late CircleMemberView? _circlePayer = widget.initialPayer;
   late String? _payerCircleName = widget.initialCircleName;
   Map<String, dynamic>? _inquiry;
@@ -70,7 +71,7 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   @override
   void initState() {
     super.initState();
-    if (_circlePayer != null) _relation = _Relation.circle;
+    if (_circlePayer != null) _source = _PayerSource.circle;
     WidgetsBinding.instance.addPostFrameCallback((_) => _initiate());
   }
 
@@ -115,7 +116,7 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
 
   String get _payerSummary => _circlePayer != null
       ? '${_circlePayer!.name ?? _circlePayer!.phone ?? 'Circle member'} ($_payerCircleName)'
-      : '${_relation != null && _relation != _Relation.other ? '${_relation!.label} · ' : ''}+255 ${_group(_payerDigits)}';
+      : '${_payerName != null ? '$_payerName · ' : ''}+255 ${_group(_payerDigits)}';
 
   void _go(int step) => setState(() {
         _forward = step > _step;
@@ -171,86 +172,72 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
         return;
       }
     }
-    if (mounted) _go(1);
+    if (mounted) {
+      _go(1);
+      _loadCircleOptions();
+    }
   }
 
   // ---- Step 2: who's paying ---------------------------------------------------------------
 
-  Future<void> _pickRelation(_Relation r) async {
-    if (r == _Relation.circle) return _chooseCirclePayer();
-    setState(() {
-      _relation = r;
-      _circlePayer = null;
-      _payerCircleName = null;
-      _error = null;
-    });
-  }
-
-  Future<void> _chooseCirclePayer() async {
-    if (_choosingPayer || _busy) return;
+  /// Everyone the customer shares an active Circle with, for the avatar row.
+  Future<void> _loadCircleOptions() async {
+    if (_circleOptions != null || _choosingPayer) return;
     final app = AppScope.read(context);
     setState(() => _choosingPayer = true);
     try {
       final circles = (await app.circles.list()).where((c) => c.status == 'ACTIVE').toList();
-      if (!mounted) return;
-      if (circles.isEmpty) {
-        showError(context, 'You have no active Circles yet. Pick Dad, Mum or Other person and enter their number.');
-        return;
+      final details = await Future.wait(circles.map((c) => app.circles.get(c.id)));
+      final seen = <String>{};
+      final options = <_CircleOption>[];
+      for (var i = 0; i < circles.length; i++) {
+        for (final m in details[i].members) {
+          if (m.userId == app.me?.id || !seen.add(m.userId)) continue;
+          options.add(_CircleOption(m, circles[i].name));
+        }
       }
-      final circle = await showModalBottomSheet<CircleSummary>(
-        context: context,
-        builder: (context) => SafeArea(
-          child: ListView(shrinkWrap: true, children: [
-            const ListTile(title: Text('Choose a Circle', style: TextStyle(fontWeight: FontWeight.w800))),
-            for (final c in circles)
-              ListTile(
-                leading: const Icon(Icons.groups_outlined),
-                title: Text(c.name),
-                subtitle: Text('${c.memberCount} members'),
-                onTap: () => Navigator.pop(context, c),
-              ),
-          ]),
-        ),
-      );
-      if (!mounted || circle == null) return;
-      final detail = await app.circles.get(circle.id);
-      if (!mounted) return;
-      final members = detail.members.where((m) => m.userId != app.me?.id).toList();
-      final member = await showModalBottomSheet<CircleMemberView>(
-        context: context,
-        builder: (context) => SafeArea(
-          child: ListView(shrinkWrap: true, children: [
-            ListTile(title: Text(circle.name, style: const TextStyle(fontWeight: FontWeight.w800))),
-            if (members.isEmpty) const ListTile(title: Text('No other active members')),
-            for (final m in members)
-              ListTile(
-                leading: const CircleAvatar(child: Icon(Icons.person_outline)),
-                title: Text(m.name ?? m.phone ?? 'Circle member'),
-                subtitle: Text(m.role),
-                onTap: () => Navigator.pop(context, m),
-              ),
-          ]),
-        ),
-      );
-      if (mounted && member != null) {
-        setState(() {
-          _relation = _Relation.circle;
-          _circlePayer = member;
-          _payerCircleName = circle.name;
-          _payerDigits = '';
-          _error = null;
-        });
-      }
-    } catch (e) {
-      if (mounted) showError(context, e);
+      if (mounted) setState(() => _circleOptions = options);
+    } catch (_) {
+      if (mounted) setState(() => _circleOptions = const []); // the other two ways still work
     } finally {
       if (mounted) setState(() => _choosingPayer = false);
     }
   }
 
+  void _pickCircleMember(_CircleOption o) => setState(() {
+        _source = _PayerSource.circle;
+        _circlePayer = o.member;
+        _payerCircleName = o.circleName;
+        _payerDigits = '';
+        _payerName = null;
+        _error = null;
+      });
+
+  Future<void> _pickContact() async {
+    final choice = await chooseFromContacts(context);
+    if (choice == null || !mounted) return;
+    setState(() {
+      _source = _PayerSource.contact;
+      _circlePayer = null;
+      _payerCircleName = null;
+      _payerName = choice.name;
+      _payerDigits = choice.phone.substring(4);
+      _error = null;
+    });
+  }
+
+  void _enterNumber() => setState(() {
+        _source = _PayerSource.number;
+        _circlePayer = null;
+        _payerCircleName = null;
+        _payerName = null;
+        _payerDigits = '';
+        _error = null;
+      });
+
   void _submitPayer() {
     if (_circlePayer == null) {
-      if (_relation == null) return _fail("Choose who's paying");
+      if (_source == null) return _fail("Choose who's paying");
       if (!isTzMobile(_payerPhone)) return _fail('Enter a valid Tanzanian mobile number');
       if (_payerPhone == AppScope.read(context).me?.phoneNumber) return _fail('Choose someone other than yourself');
     }
@@ -312,7 +299,7 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
 
   // ---- Keypad -----------------------------------------------------------------------------
 
-  bool get _keypadStep => (_step == 1 && _relation != null && _circlePayer == null) || (_step == 2 && !_fixedBill);
+  bool get _keypadStep => (_step == 1 && _source == _PayerSource.number) || (_step == 2 && !_fixedBill);
 
   void _digit(String d) {
     HapticFeedback.selectionClick();
@@ -487,48 +474,66 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
           ),
       ];
 
-  List<Widget> _payerStep() => [
-        _question("Who's paying?", 'They get the request and approve it with their own PIN.'),
-        GridView.count(
-          crossAxisCount: 4,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 8,
-          crossAxisSpacing: 8,
-          childAspectRatio: 0.82,
-          children: [for (final r in _Relation.values) _RelationTile(relation: r, selected: _relation == r, onTap: () => _pickRelation(r))],
+  List<Widget> _payerStep() {
+    final options = _circleOptions;
+    return [
+      _question('Who should pay?', 'Choose someone you trust to complete this payment.'),
+      if (options == null || options.isNotEmpty) ...[
+        const Text('From your Circles', style: TextStyle(fontWeight: FontWeight.w800, color: SpColors.ink)),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 96,
+          child: options == null
+              ? const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)))
+              : ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: options.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 14),
+                  itemBuilder: (context, i) => _MemberAvatar(
+                    option: options[i],
+                    index: i,
+                    selected: _source == _PayerSource.circle && _circlePayer?.userId == options[i].member.userId,
+                    onTap: () => _pickCircleMember(options[i]),
+                  ),
+                ),
         ),
-        const SizedBox(height: 16),
-        if (_circlePayer != null)
-          SpCard(
-            child: Row(children: [
-              const CircleAvatar(child: Icon(Icons.person_outline)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(_circlePayer!.name ?? _circlePayer!.phone ?? 'Circle member', style: const TextStyle(fontWeight: FontWeight.w800)),
-                  Text(_payerCircleName ?? '', style: const TextStyle(fontSize: 12.5, color: SpColors.inkMuted)),
-                ]),
-              ),
-            ]),
-          )
-        else if (_relation != null)
-          SpCard(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-            child: Row(children: [
-              Text(_relation == _Relation.other ? 'Number' : "${_relation!.label}'s number",
-                  style: const TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2, fontSize: 13)),
-              const Spacer(),
-              const Text('+255 ', style: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2, fontSize: 16)),
-              FittedBox(
+        const Divider(height: 24),
+      ],
+      _PayerOption(
+        icon: Icons.contact_page_rounded,
+        title: 'Choose from phone contacts',
+        subtitle: _source == _PayerSource.contact ? '$_payerName · +255 ${_group(_payerDigits)}' : 'Find someone in your contacts.',
+        selected: _source == _PayerSource.contact,
+        onTap: _pickContact,
+      ),
+      _PayerOption(
+        icon: Icons.phone_rounded,
+        title: 'Enter a phone number',
+        subtitle: 'Request payment from someone outside your Circles.',
+        selected: _source == _PayerSource.number,
+        onTap: _enterNumber,
+      ),
+      if (_source == _PayerSource.number) ...[
+        const SizedBox(height: 10),
+        SpCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          child: Row(children: [
+            const Text('+255 ', style: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2, fontSize: 18)),
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
                 child: Text(
                   _payerDigits.isEmpty ? '712 345 678' : _group(_payerDigits),
-                  style: moneyStyle(size: 20, color: _payerDigits.isEmpty ? SpColors.inkMuted.withValues(alpha: 0.5) : SpColors.ink),
+                  style: moneyStyle(size: 22, color: _payerDigits.isEmpty ? SpColors.inkMuted.withValues(alpha: 0.5) : SpColors.ink),
                 ),
               ),
-            ]),
-          ),
-      ];
+            ),
+          ]),
+        ),
+      ],
+    ];
+  }
 
   List<Widget> _amountStep() => [
         _question('How much?', 'To $_destinationSummary'),
@@ -657,52 +662,95 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
   }
 }
 
-class _RelationTile extends StatelessWidget {
-  const _RelationTile({required this.relation, required this.selected, required this.onTap});
+/// A Circle member as a coloured initial with their first name, like a quick-contacts row.
+class _MemberAvatar extends StatelessWidget {
+  const _MemberAvatar({required this.option, required this.index, required this.selected, required this.onTap});
 
-  final _Relation relation;
+  final _CircleOption option;
+  final int index;
+  final bool selected;
+  final VoidCallback onTap;
+
+  static const _colors = [Color(0xFF2E7D5B), Color(0xFF9B6BC4), Color(0xFF4A7DB8), Color(0xFFD0717F), Color(0xFFD9822B), Color(0xFF3C8D93)];
+
+  @override
+  Widget build(BuildContext context) {
+    final m = option.member;
+    final full = (m.name ?? m.phone ?? 'Member').trim();
+    final first = full.split(RegExp(r'\s+')).first;
+    final color = _colors[index % _colors.length];
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '$full, ${option.circleName}',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(40),
+        onTap: onTap,
+        child: SizedBox(
+          width: 68,
+          child: Column(children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              padding: const EdgeInsets.all(3),
+              decoration:
+                  BoxDecoration(shape: BoxShape.circle, border: Border.all(color: selected ? color : Colors.transparent, width: 2.5)),
+              child: AnimatedScale(
+                scale: selected ? 1.06 : 1,
+                duration: const Duration(milliseconds: 220),
+                child: CircleAvatar(
+                  radius: 26,
+                  backgroundColor: color,
+                  child: selected
+                      ? const Icon(Icons.check_rounded, color: Colors.white)
+                      : Text(first.isEmpty ? '?' : first[0].toUpperCase(),
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 20)),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(first, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class _PayerOption extends StatelessWidget {
+  const _PayerOption({required this.icon, required this.title, required this.subtitle, required this.selected, required this.onTap});
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: relation.label,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            color: selected ? SpColors.teal.withValues(alpha: 0.12) : Colors.white.withValues(alpha: 0.55),
-            border: Border.all(color: selected ? SpColors.teal : Colors.white, width: selected ? 2 : 1),
-          ),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            AnimatedScale(
-              scale: selected ? 1.1 : 1,
-              duration: const Duration(milliseconds: 220),
-              child: Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: selected ? SpColors.brandGradient : null,
-                  color: selected ? null : SpColors.teal.withValues(alpha: 0.1),
-                ),
-                child: Icon(relation.icon, color: selected ? Colors.white : SpColors.tealDark),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(relation.label,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, height: 1.15)),
-          ]),
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          color: selected ? SpColors.positive.withValues(alpha: 0.08) : Colors.transparent,
         ),
+        child: Row(children: [
+          Icon(icon, color: SpColors.positive, size: 26),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+              const SizedBox(height: 2),
+              Text(subtitle, style: const TextStyle(fontSize: 12.5, color: SpColors.inkMuted)),
+            ]),
+          ),
+          Icon(selected ? Icons.check_circle_rounded : Icons.chevron_right_rounded,
+              color: selected ? SpColors.positive : SpColors.inkMuted),
+        ]),
       ),
     );
   }

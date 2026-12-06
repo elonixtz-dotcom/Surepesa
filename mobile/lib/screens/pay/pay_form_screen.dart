@@ -7,6 +7,7 @@ import '../../state/app_state.dart';
 import '../../state/networks.dart';
 import '../../state/payment_models.dart';
 import '../../widgets/common.dart';
+import '../../widgets/contacts_access.dart';
 import '../../widgets/keypad.dart';
 import '../../widgets/step_flow.dart';
 import '../linked_accounts_screen.dart';
@@ -436,7 +437,16 @@ class _PayFormScreenState extends State<PayFormScreen> {
               style: const TextStyle(fontSize: 12.5, color: SpColors.inkMuted),
             ),
           ),
-          const SizedBox(height: 14),
+          if (!_phoneLocked)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _fromContacts,
+                icon: const Icon(Icons.contact_page_rounded, color: SpColors.positive),
+                label: const Text('Choose from phone contacts', style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            ),
+          const SizedBox(height: 6),
           AnimatedSwitcher(
             duration: const Duration(milliseconds: 260),
             transitionBuilder: (c, a) => FadeTransition(
@@ -554,6 +564,16 @@ class _PayFormScreenState extends State<PayFormScreen> {
           ActionChip(label: Text(splitAmount(q).whole), onPressed: () => setState(() => (_amount = q, _error = null))),
       ]),
     ];
+  }
+
+  Future<void> _fromContacts() async {
+    final choice = await chooseFromContacts(context);
+    if (choice == null || !mounted) return;
+    setState(() {
+      _phone = choice.phone.substring(4);
+      _error = _recipientProblem();
+      _numberChanged();
+    });
   }
 
   /// Under the number: a spinner while we ask, then the registered name with a tick.
