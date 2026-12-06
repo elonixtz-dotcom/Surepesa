@@ -35,6 +35,7 @@ export function CasesPage() {
         }
       />
       <PushBillReconciliationQueue />
+      <CircleFinancialExceptions />
       <SettlementEscalationQueue />
       <div className="card">
         {error != null && <div className="card-pad"><ErrorBox error={error} /></div>}
@@ -173,6 +174,52 @@ function PushBillReconciliationQueue() {
             <td>{entry.supportCase ? <Link to={'/cases/' + entry.supportCase.caseId}>{entry.supportCase.reference}</Link>
               : can('cases:manage') ? <button className="btn sm primary" disabled={busy !== null} onClick={() => void openCase(entry)}>{busy === entry.id ? 'Opening...' : 'Open support case'}</button>
               : 'Awaiting authorized officer'}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+      </>)}
+    </div>
+  );
+}
+
+interface CircleFinancialException {
+  id: string;
+  circleId: string;
+  status: string;
+  currencyCode: string | null;
+  balanceMinor: string | null;
+  withdrawalReservedMinor: string;
+  pendingWithdrawals: number;
+  openDisputes: number;
+  activeSettlement: string | null;
+}
+
+function CircleFinancialExceptions() {
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const { data, loading, error } = useApi(
+    () => api<Page<CircleFinancialException>>('/circle-financial-exceptions?page=' + page), [page, revision],
+  );
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-head">
+        <h2>Circle financial exceptions</h2>
+        <button className="btn sm" disabled={loading} onClick={() => setRevision(v => v + 1)}>Refresh</button>
+      </div>
+      <div className="card-pad">
+        <p>Funded goals with open disputes, outstanding withdrawals or active settlements. Read-only financial oversight; no member lists or private dispute narratives. Amounts are in minor units. Withdrawal reservations and collective settlement holds must not be added together.</p>
+        {error != null && <ErrorBox error={error} />}
+      </div>
+      {loading ? <Loading /> : !error && data && (data.items.length === 0 ? <Empty>No Circle financial exceptions.</Empty> : <>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Goal reference</th><th>Status</th><th>Funded balance</th><th>Withdrawal reservations</th><th>Open disputes</th><th>Collective settlement</th></tr></thead>
+          <tbody>{data.items.map(entry => <tr key={entry.id}>
+            <td className="mono">{entry.id}</td>
+            <td>{entry.status}</td>
+            <td>{entry.balanceMinor === null ? 'Unavailable' : entry.currencyCode + ' ' + entry.balanceMinor}</td>
+            <td>{entry.currencyCode ?? ''} {entry.withdrawalReservedMinor}<div>{entry.pendingWithdrawals} outstanding</div></td>
+            <td>{entry.openDisputes}</td>
+            <td>{entry.activeSettlement ?? 'None'}</td>
           </tr>)}</tbody>
         </table></div>
         <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
