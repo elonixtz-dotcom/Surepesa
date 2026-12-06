@@ -166,6 +166,12 @@ export interface BusinessInput {
   tin?: string;
 }
 
+/** Update only the business contact number; never resubmit verified legal identifiers. */
+export async function saveBusinessPhone(businessId: string, phoneNumber: string): Promise<void> {
+  if (DEMO) throw new ApiError('Saving business details requires a real test account.', 400, 'DEMO_ONLY');
+  await api('/v1/merchant/businesses/' + encodeURIComponent(businessId), { method: 'PATCH', body: { phoneNumber } });
+}
+
 export async function registerBusiness(input: BusinessInput): Promise<{ id: string; merchantCode: string }> {
   if (DEMO) return { id: 'demo', merchantCode: 'SPM100001' };
   return api('/v1/merchant/businesses', { method: 'POST', body: input });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEMO, loadOverview } from '../lib/api';
+import { DEMO, loadOverview, saveBusinessPhone } from '../lib/api';
+import type { FormEvent } from 'react';
 import { greeting, initials, relativeTime, short, splitMoney, titleCase } from '../lib/format';
 import type { MerchantOverview, Money, OnboardingStep, Receipt } from '../lib/types';
 import { RequestPaymentDialog } from '../components/RequestPaymentDialog';
@@ -9,6 +10,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
   const [data, setData] = useState<MerchantOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [editingDetails, setEditingDetails] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const load = useCallback(() => setRefreshKey(value => value + 1), []);
@@ -27,6 +29,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
       });
     return () => { active = false; };
   }, [onSignOut, businessId, refreshKey]);
+  useEffect(() => { setEditingDetails(false); }, [businessId]);
 
   if (error) {
     return (
@@ -73,7 +76,8 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
           </div>
         </section>
 
-        {!setupDone && <Setup steps={onboarding.steps} done={onboarding.done} total={onboarding.total} onOpenVerification={onOpenVerification} />}
+        {!setupDone && <Setup steps={onboarding.steps} done={onboarding.done} total={onboarding.total} onOpenVerification={onOpenVerification} onOpenDetails={() => setEditingDetails(true)} onFirstPayment={() => setRequesting(true)} />}
+        {editingDetails && <BusinessPhoneForm key={business.id} businessId={business.id} onClose={() => setEditingDetails(false)} onSaved={() => { setEditingDetails(false); load(); }} />}
 
         <section className="grid stats" aria-label="Last 30 days">
           <Stat i={1} lead label="Available balance" money={business.balance} foot={data.openPaymentRequests ? `${data.openPaymentRequests} open payment request${data.openPaymentRequests > 1 ? 's' : ''}` : 'Ready to withdraw'} />
@@ -163,7 +167,7 @@ const STEP_ACTION: Record<OnboardingStep['key'], string> = {
   first_payment: 'Request payment',
 };
 
-function Setup({ steps, done, total, onOpenVerification }: { steps: OnboardingStep[]; done: number; total: number; onOpenVerification?: () => void }) {
+function Setup({ steps, done, total, onOpenVerification, onOpenDetails, onFirstPayment }: { steps: OnboardingStep[]; done: number; total: number; onOpenVerification?: () => void; onOpenDetails: () => void; onFirstPayment: () => void }) {
   const next = steps.find((s) => !s.done && s.state !== 'PENDING');
   return (
     <section className="card setup enter" style={{ ['--i' as string]: 1 }} aria-labelledby="setup-title">
@@ -192,7 +196,8 @@ function Setup({ steps, done, total, onOpenVerification }: { steps: OnboardingSt
               ) : s.state === 'REJECTED' ? (
                 <span className="pill bad">Needs changes</span>
               ) : (
-                state === 'next' && <button className="btn sm primary">{STEP_ACTION[s.key]}</button>
+                !s.done && (s === next || s.key === 'first_payment') && (s.key === 'payout' ? <span className="muted">Linking not available yet</span> :
+                  <button className="btn sm primary" type="button" onClick={s.key === 'details' ? onOpenDetails : s.key === 'first_payment' ? onFirstPayment : onOpenVerification}>{STEP_ACTION[s.key]}</button>)
               )}
             </li>
           );
@@ -200,6 +205,48 @@ function Setup({ steps, done, total, onOpenVerification }: { steps: OnboardingSt
       </ol>
     </section>
   );
+}
+
+/** Contact details can be completed without touching the already-reviewed KYB identifiers. */
+function BusinessPhoneForm({ businessId, onClose, onSaved }: { businessId: string; onClose: () => void; onSaved: () => void }) {
+  const [phone, setPhone] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const digits = phone.replace(/[\\s()-]/g, '');
+  const normalized = digits.startsWith('+255') ? digits : digits.startsWith('255') ? '+' + digits : '+255' + digits.replace(/^0/, '');
+  const valid = /^\\+255[67]\\d{8}$/.test(normalized);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !valid) return;
+    setBusy(true);
+    setError('');
+    try {
+      await saveBusinessPhone(businessId, normalized);
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save business details');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="card" aria-labelledby="business-details-heading" style={{ marginBottom: 20 }}>
+    <form onSubmit={submit}>
+      <h2 id="business-details-heading">Business contact details</h2>
+      <p className="muted">Add your business phone number. Your approved legal details and verification will not change.</p>
+      <div className="field">
+        <label htmlFor="business-contact-phone">Business mobile number</label>
+        <input id="business-contact-phone" className="text-input" type="tel" autoComplete="tel" autoFocus placeholder="0712 345 678" value={phone} disabled={busy} onChange={e => setPhone(e.target.value)} required />
+        <span className={phone && !valid ? 'hint bad' : 'hint'}>Enter a Tanzanian mobile number, e.g. 0712 345 678 or +255712345678.</span>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="form-actions">
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="submit" className="btn primary" disabled={busy || !valid}>{busy ? 'Saving…' : 'Save details'}</button>
+      </div>
+    </form>
+  </section>;
 }
 
 function Stat({ i, label, money, value, foot, lead }: { i: number; label: string; money?: Money; value?: string; foot?: React.ReactNode; lead?: boolean }) {
