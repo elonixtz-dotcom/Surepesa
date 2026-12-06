@@ -61,6 +61,11 @@ class _PayFormScreenState extends State<PayFormScreen> {
   String? _error;
   bool _phoneLocked = false;
 
+  /// The account holder for the number or code typed, looked up as soon as it is complete.
+  RecipientName? _holder;
+  String? _holderFor;
+  bool _lookingUp = false;
+
   List<PaymentMethod>? _methods;
   String? _methodId;
   bool _loadingMethods = false;
@@ -88,6 +93,52 @@ class _PayFormScreenState extends State<PayFormScreen> {
     // A scanned code or a Circle member already answers "who": start at the amount.
     if (target != null || _phoneLocked) _step = 1;
     if (flow.usesLinkedAccount) _loadMethods();
+    if (_step == 1 && (flow.usesPhone || flow == PayFlow.merchant)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _lookup().catchError((Object _) => const RecipientName()));
+    }
+  }
+
+  /// What the lookup is for: the number (and network) or merchant code as typed now.
+  String get _lookupKey => flow == PayFlow.merchant ? _merchant.text.trim().toUpperCase() : '$_e164|${_network?.id}';
+
+  bool get _canLookup => switch (flow) {
+        PayFlow.send => isTzMobile(_e164),
+        PayFlow.mobileSend => isTzMobile(_e164) && _network != null && _recipientProblem() == null,
+        PayFlow.merchant => _merchant.text.trim().length >= 3,
+        _ => false,
+      };
+
+  /// Asks the server whose number (or merchant code) this is. Cached per number.
+  Future<RecipientName> _lookup() async {
+    final key = _lookupKey;
+    if (_holder != null && _holderFor == key) return _holder!;
+    final result = await AppScope.read(context).payments.recipient(_request());
+    if (mounted && _lookupKey == key) {
+      setState(() {
+        _holder = result;
+        _holderFor = key;
+      });
+    }
+    return result;
+  }
+
+  /// Runs the lookup in the background once the number is complete, like a bank app.
+  Future<void> _autoLookup() async {
+    if (!flow.usesPhone || !_canLookup) return;
+    final key = _lookupKey;
+    setState(() => _lookingUp = true);
+    try {
+      await _lookup();
+    } catch (e) {
+      if (mounted && _lookupKey == key) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _lookingUp = false);
+    }
+  }
+
+  void _numberChanged() {
+    if (_holderFor != _lookupKey) _holder = null;
+    if (_holder == null && _canLookup) Future.microtask(_autoLookup);
   }
 
   @override
@@ -179,7 +230,13 @@ class _PayFormScreenState extends State<PayFormScreen> {
       _ => ('Checking account', 'Confirming your linked account…'),
     };
     try {
-      await runStepProcess<void>(context, title: title, subtitle: subtitle, icon: Icons.person_search_rounded, task: () async {});
+      await runStepProcess<RecipientName?>(
+        context,
+        title: title,
+        subtitle: subtitle,
+        icon: Icons.person_search_rounded,
+        task: () async => _canLookup ? await _lookup() : null,
+      );
       if (mounted) _go(1);
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
@@ -223,6 +280,7 @@ class _PayFormScreenState extends State<PayFormScreen> {
       _error = null;
       if (_step == 0) {
         if (_phone.length < 10) _phone += d;
+        _numberChanged();
       } else if (_amount.length < 12 && !(_amount.isEmpty && d == '0')) {
         _amount += d;
       }
@@ -233,12 +291,20 @@ class _PayFormScreenState extends State<PayFormScreen> {
         _error = null;
         if (_step == 0) {
           if (_phone.isNotEmpty) _phone = _phone.substring(0, _phone.length - 1);
+          _numberChanged();
         } else if (_amount.isNotEmpty) {
           _amount = _amount.substring(0, _amount.length - 1);
         }
       });
 
-  void _clear() => setState(() => _step == 0 ? _phone = '' : _amount = '');
+  void _clear() => setState(() {
+        if (_step == 0) {
+          _phone = '';
+          _numberChanged();
+        } else {
+          _amount = '';
+        }
+      });
 
   bool get _keypadStep => _step == 1 || (_step == 0 && flow.usesPhone && !_phoneLocked);
 
@@ -370,6 +436,15 @@ class _PayFormScreenState extends State<PayFormScreen> {
               style: const TextStyle(fontSize: 12.5, color: SpColors.inkMuted),
             ),
           ),
+          const SizedBox(height: 14),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 260),
+            transitionBuilder: (c, a) => FadeTransition(
+              opacity: a,
+              child: SlideTransition(position: Tween(begin: const Offset(0, 0.15), end: Offset.zero).animate(a), child: c),
+            ),
+            child: _holderCard(),
+          ),
         ];
       case PayFlow.merchant:
         return [
@@ -446,10 +521,24 @@ class _PayFormScreenState extends State<PayFormScreen> {
         Padding(
           padding: const EdgeInsets.only(bottom: 14),
           child: Row(children: [
-            if (_network != null) ...[NetworkBadge(network: _network!, size: 26), const SizedBox(width: 8)],
-            Flexible(
-                child: Text('To $who',
-                    overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2))),
+            if (_network != null) ...[NetworkBadge(network: _network!, size: 30), const SizedBox(width: 10)],
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (_holder?.name != null)
+                  Row(children: [
+                    Flexible(
+                      child: Text(_holder!.name!,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w800, color: SpColors.ink, fontSize: 15)),
+                    ),
+                    const SizedBox(width: 6),
+                    const Icon(Icons.verified_rounded, size: 16, color: SpColors.positive),
+                  ]),
+                Text('To $who',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600, color: SpColors.ink2, fontSize: 12.5)),
+              ]),
+            ),
           ]),
         ),
       Center(child: StepAmount(digits: _amount)),
@@ -466,6 +555,42 @@ class _PayFormScreenState extends State<PayFormScreen> {
       ]),
     ];
   }
+
+  /// Under the number: a spinner while we ask, then the registered name with a tick.
+  Widget _holderCard() {
+    if (_lookingUp) {
+      return const Row(key: ValueKey('looking'), children: [
+        SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+        SizedBox(width: 10),
+        Text('Finding the account holder…', style: TextStyle(color: SpColors.inkMuted, fontWeight: FontWeight.w600)),
+      ]);
+    }
+    final name = _holderFor == _lookupKey ? _holder?.name : null;
+    if (name == null) return const SizedBox(key: ValueKey('none'), width: double.infinity);
+    return SpCard(
+      key: ValueKey(name),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(children: [
+        CircleAvatar(
+          radius: 20,
+          backgroundColor: SpColors.positive.withValues(alpha: 0.14),
+          child: Text(_initials(name), style: const TextStyle(fontWeight: FontWeight.w800, color: SpColors.positive)),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, letterSpacing: 0.2)),
+            Text(flow == PayFlow.send ? 'Registered SurePesa account' : 'Registered with ${_network?.wallet ?? 'the network'}',
+                style: const TextStyle(fontSize: 12, color: SpColors.inkMuted)),
+          ]),
+        ),
+        const Icon(Icons.verified_rounded, color: SpColors.positive),
+      ]),
+    );
+  }
+
+  static String _initials(String name) =>
+      name.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).take(2).map((w) => w[0]).join().toUpperCase();
 
   static String _groupPhone(String d) {
     final s = d.startsWith('0') ? d.substring(1) : d;

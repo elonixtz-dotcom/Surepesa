@@ -25,6 +25,17 @@ class PaymentsApi {
         await _api.post('/v1/payments/quote', {'type': request.flow.quoteType, ...request.toJson()}),
       );
 
+  /// The name behind the number or merchant code in [request], before any amount is entered.
+  /// Throws RECIPIENT_NOT_FOUND, MERCHANT_NOT_FOUND, SELF_TRANSFER or ACCOUNT_INVALID.
+  Future<RecipientName> recipient(PaymentRequest request) async => RecipientName.fromJson(
+        await _api.post('/v1/payments/recipient', {
+          'type': request.flow.quoteType,
+          if (request.recipientPhone != null) 'recipientPhone': request.recipientPhone,
+          if (request.network != null) 'network': request.network,
+          if (request.merchantCode != null) 'merchantCode': request.merchantCode,
+        }),
+      );
+
   /// Makes the payment. Send the same [idempotencyKey] when retrying the same attempt, so a
   /// request that timed out after the server got it returns the original receipt instead of
   /// paying twice. [pin] is ignored for deposits (the customer approves on their phone).
@@ -50,8 +61,7 @@ class PaymentsApi {
   Future<ScannedCode> resolveQr(String payload) async =>
       ScannedCode.fromJson(await _api.post('/v1/payments/qr/resolve', {'payload': payload}));
 
-  Future<Receipt> receipt(String reference) async =>
-      Receipt.fromJson(await _api.get('/v1/transactions/${Uri.encodeComponent(reference)}'));
+  Future<Receipt> receipt(String reference) async => Receipt.fromJson(await _api.get('/v1/transactions/${Uri.encodeComponent(reference)}'));
 
   Future<String> airtimeOperator(String phone) async {
     final data = await _api.post('/v1/airtime/operator', {'phone': phone});
@@ -59,7 +69,8 @@ class PaymentsApi {
   }
 
   Future<Receipt> buyAirtime({required String phone, required String amount, required String pin, required String idempotencyKey}) async =>
-      Receipt.fromJson(await _api.post('/v1/airtime/topup', {'phone': phone, 'amount': amount, 'pin': pin}, headers: {'Idempotency-Key': idempotencyKey}));
+      Receipt.fromJson(await _api
+          .post('/v1/airtime/topup', {'phone': phone, 'amount': amount, 'pin': pin}, headers: {'Idempotency-Key': idempotencyKey}));
 
   Future<ReceiptPage> history({String? before, int limit = 20}) async => ReceiptPage.fromJson(
         await _api.get('/v1/transactions', query: {'limit': '$limit', if (before != null) 'before': before}),

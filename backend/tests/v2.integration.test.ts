@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { lookupRecipient } from '../src/services/recipient.service';
 import { prisma } from '../src/lib/prisma';
 import { deposit, payMerchant, refundPayment, reverseTransaction, sendMobileMoney, SYSTEM } from '../src/services/payment.service';
 import { businessDayRange, businessDayLabel } from '../src/lib/business-day';
@@ -104,6 +105,24 @@ describe.skipIf(!hasDb)('MVP V2 journeys (database)', () => {
       const stored = await prisma.transaction.findUniqueOrThrow({ where: { id: txn.id } });
       expect(stored.description).toBe(`Airtel Money to ${to}`);
       expect(stored.metadata).toMatchObject({ recipientPhone: to, network: 'AIRTEL_TZ' });
+    });
+  });
+
+  describe('recipient name before the amount', () => {
+    it('names SurePesa accounts, mobile money numbers and merchants, and refuses the rest', async () => {
+      const sender = (await createUser()).user;
+      const other = (await createUser()).user;
+      const p2p = await lookupRecipient(sender.id, { type: 'P2P_TRANSFER', recipientPhone: other.phoneNumber! });
+      expect(p2p.account).not.toBe(other.phoneNumber); // masked
+      await expect(lookupRecipient(sender.id, { type: 'P2P_TRANSFER', recipientPhone: sender.phoneNumber! })).rejects.toMatchObject({ code: 'SELF_TRANSFER' });
+      await expect(lookupRecipient(sender.id, { type: 'P2P_TRANSFER', recipientPhone: '+255699999990' })).rejects.toMatchObject({ code: 'RECIPIENT_NOT_FOUND' });
+
+      const mobile = await lookupRecipient(sender.id, { type: 'MOBILE_PAYOUT', recipientPhone: '+255681234567', network: 'AIRTEL_TZ' });
+      expect(mobile.name).toBeTruthy();
+      await expect(lookupRecipient(sender.id, { type: 'MOBILE_PAYOUT', recipientPhone: '+255681239999', network: 'AIRTEL_TZ' }))
+        .rejects.toMatchObject({ code: 'ACCOUNT_INVALID' });
+
+      await expect(lookupRecipient(sender.id, { type: 'MERCHANT_PAYMENT', merchantCode: 'NOPE0000' })).rejects.toMatchObject({ code: 'MERCHANT_NOT_FOUND' });
     });
   });
 

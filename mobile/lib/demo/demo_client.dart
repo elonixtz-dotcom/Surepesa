@@ -48,6 +48,8 @@ class DemoBackend {
       });
     }
 
+    if (path == '/v1/payments/recipient') return _json(_demoRecipient(request.body));
+
     final full = request.url.hasQuery ? '$path?${request.url.query}' : path;
     final hit = _find(request.method, full) ?? _find(request.method, path);
     if (hit != null) {
@@ -61,6 +63,21 @@ class DemoBackend {
       'error': {'code': 'NOT_IN_DEMO', 'message': 'This screen has no demo data yet.'},
     }, status: 404);
   });
+
+  /// Synthetic names for the recipient lookup, so the demo shows a name for any number.
+  static Map<String, dynamic> _demoRecipient(String body) {
+    final j = jsonDecode(body) as Map<String, dynamic>;
+    final code = j['merchantCode'] as String?;
+    if (code != null) return {'name': 'DEMO SHOP ${code.toUpperCase()}', 'account': code.toUpperCase()};
+    final phone = (j['recipientPhone'] as String?) ?? '';
+    const first = ['ASHA', 'BARAKA', 'NEEMA', 'JUMA', 'REHEMA', 'HAMISI', 'ZAWADI', 'EMMANUEL', 'MWANAIDI', 'SAMWEL'];
+    const last = ['MOSHI', 'KIMARO', 'MWAKYUSA', 'NJAU', 'SHAYO', 'MASSAWE', 'LYIMO', 'TEMBA', 'MREMA', 'URIO'];
+    final d = phone.replaceAll(RegExp(r'\D'), '');
+    final a = d.isEmpty ? 0 : int.parse(d[d.length - 1]);
+    final b = d.length < 2 ? 0 : int.parse(d[d.length - 2]);
+    final masked = d.length == 12 ? '+255 ${d.substring(3, 5)}• ••• ${d.substring(9)}' : phone;
+    return {'name': '${first[a]} ${last[b]}', 'account': masked};
+  }
 
   Map<String, dynamic>? _find(String method, String path) {
     final shape = _shape(path);

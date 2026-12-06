@@ -139,6 +139,16 @@ class ScannedPaymentRequest extends ScannedCode {
   final String? description;
 }
 
+/// Who a number or merchant code belongs to, shown before the amount.
+class RecipientName {
+  const RecipientName({this.name, this.account});
+
+  final String? name;
+  final String? account;
+
+  factory RecipientName.fromJson(Map<String, dynamic> j) => RecipientName(name: j['name'] as String?, account: j['account'] as String?);
+}
+
 class Quote {
   Quote({
     required this.type,
