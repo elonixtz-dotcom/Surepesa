@@ -147,7 +147,13 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
 
   Future<void> _submit() async {
     if (_working || !_form.currentState!.validate()) return;
-    if (_destination.text.trim().length < 3 || !RegExp(r'^[0-9]{1,15}(\.[0-9]{1,2})?
+    if (_destination.text.trim().length < 3 ||
+        !RegExp(r'^[0-9]{1,15}(\.[0-9]{1,2})?$').hasMatch(_amount.text.trim()) ||
+        (double.tryParse(_amount.text.trim()) ?? 0) <= 0 ||
+        (_circlePayer == null && !isTzMobile(toE164(_payerPhone.text)))) {
+      showError(context, 'Please check the destination, amount and payer.');
+      return;
+    }
     if (_isBill && _inquiry?['status'] != 'VERIFIED') {
       showError(context, 'Verify the bill before sending a request.');
       return;
@@ -305,6 +311,7 @@ class _CreatePushBillScreenState extends State<CreatePushBillScreen> {
                 const SizedBox(height: 12),
               TextFormField(
                 controller: _note,
+                enabled: !_busy,
                 maxLength: 140,
                 decoration: const InputDecoration(labelText: 'Purpose (optional)', counterText: ''),
               ),
