@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -77,6 +78,7 @@ class _HomeShellState extends State<HomeShell> {
         if (_tabsFor(AppScope.read(context).features).contains(t)) setState(() => _tab = t);
       },
       child: Scaffold(
+        extendBody: true,
         body: IndexedStack(index: tabs.indexOf(tab), children: [for (final t in tabs) _page(t)]),
         bottomNavigationBar: _ShellBar(
           tabs: _barTabs(tabs),
@@ -122,7 +124,14 @@ class _ShellBar extends StatelessWidget {
         children: [
           Positioned.fill(
             top: _rise,
-            child: CustomPaint(painter: _NotchedBar(notchRadius: _button / 2 + 7)),
+            // Smoked glass: the page scrolls on behind the bar, blurred.
+            child: ClipPath(
+              clipper: const _NotchClip(_button / 2 + 7),
+              child: BackdropFilter(
+                filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                child: CustomPaint(painter: _NotchedBar(notchRadius: _button / 2 + 7)),
+              ),
+            ),
           ),
           Positioned(
             left: 0,
@@ -150,6 +159,25 @@ class _ShellBar extends StatelessWidget {
   }
 }
 
+Path _barShape(Size size, double notchRadius) {
+  final bar = Path()
+    ..addRRect(RRect.fromRectAndCorners(Offset.zero & size, topLeft: const Radius.circular(22), topRight: const Radius.circular(22)));
+  final notch = Path()..addOval(Rect.fromCircle(center: Offset(size.width / 2, 2), radius: notchRadius));
+  return Path.combine(PathOperation.difference, bar, notch);
+}
+
+class _NotchClip extends CustomClipper<Path> {
+  const _NotchClip(this.notchRadius);
+
+  final double notchRadius;
+
+  @override
+  Path getClip(Size size) => _barShape(size, notchRadius);
+
+  @override
+  bool shouldReclip(_NotchClip old) => old.notchRadius != notchRadius;
+}
+
 class _NotchedBar extends CustomPainter {
   _NotchedBar({required this.notchRadius});
 
@@ -157,12 +185,16 @@ class _NotchedBar extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bar = Path()
-      ..addRRect(RRect.fromRectAndCorners(Offset.zero & size, topLeft: const Radius.circular(22), topRight: const Radius.circular(22)));
-    final notch = Path()..addOval(Rect.fromCircle(center: Offset(size.width / 2, 2), radius: notchRadius));
-    final shape = Path.combine(PathOperation.difference, bar, notch);
-    canvas.drawShadow(shape, Colors.black, 10, false);
-    canvas.drawPath(shape, Paint()..color = SpColors.night);
+    final shape = _barShape(size, notchRadius);
+    canvas.drawPath(
+      shape,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [SpColors.nightRaised.withValues(alpha: 0.72), SpColors.night.withValues(alpha: 0.86)],
+        ).createShader(Offset.zero & size),
+    );
     // A thin warm rim along the top edge.
     canvas.drawPath(
       shape,

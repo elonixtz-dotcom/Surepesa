@@ -330,7 +330,6 @@ Future<String?> showAmountKeypad(BuildContext context, {String initial = '', Str
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(SpRadii.hero))),
     builder: (_) => _AmountPad(initial: initial.split('.').first, title: title, quick: quick),
   );

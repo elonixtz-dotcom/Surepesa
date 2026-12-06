@@ -44,7 +44,6 @@ class _LinkedAccountsScreenState extends State<LinkedAccountsScreen> {
     final added = await showModalBottomSheet<PaymentMethod>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (_) => const _AddAccountSheet(),
     );

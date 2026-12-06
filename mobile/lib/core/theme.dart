@@ -1,5 +1,8 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+
+import '../widgets/glass.dart';
 
 /// "Ledger": the SurePesa visual system (see the SurePesa app design canvas).
 ///
@@ -90,7 +93,8 @@ ThemeData buildTheme() {
       onSurface: SpColors.ink,
       error: SpColors.negative,
     ),
-    scaffoldBackgroundColor: SpColors.ground,
+    // Pages are transparent: each route sits on the glass backdrop (see GlassPageTransitions).
+    scaffoldBackgroundColor: Colors.transparent,
     splashFactory: InkSparkle.splashFactory,
   );
   // Inter for reading, Bricolage Grotesque for headings, as in the merchant portal.
@@ -113,8 +117,19 @@ ThemeData buildTheme() {
   final buttonShape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(SpRadii.control));
   final buttonText = text.titleSmall?.copyWith(fontWeight: FontWeight.w700, fontSize: 16);
 
+  const glassFill = Color(0x9EFFFFFF); // white at 62%: frosted fields, chips, outlines
+  final glassEdge = Colors.white.withValues(alpha: 0.9);
+
   return base.copyWith(
     textTheme: text,
+    pageTransitionsTheme: const PageTransitionsTheme(builders: {
+      TargetPlatform.android: GlassPageTransitions(ZoomPageTransitionsBuilder()),
+      TargetPlatform.iOS: GlassPageTransitions(CupertinoPageTransitionsBuilder()),
+      TargetPlatform.macOS: GlassPageTransitions(CupertinoPageTransitionsBuilder()),
+      TargetPlatform.windows: GlassPageTransitions(ZoomPageTransitionsBuilder()),
+      TargetPlatform.linux: GlassPageTransitions(ZoomPageTransitionsBuilder()),
+      TargetPlatform.fuchsia: GlassPageTransitions(ZoomPageTransitionsBuilder()),
+    }),
     appBarTheme: AppBarTheme(
       backgroundColor: SpColors.night,
       surfaceTintColor: Colors.transparent,
@@ -129,15 +144,15 @@ ThemeData buildTheme() {
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: SpColors.surface,
+      fillColor: glassFill,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       labelStyle: const TextStyle(color: SpColors.ink2, fontWeight: FontWeight.w600),
       floatingLabelStyle: const TextStyle(color: SpColors.teal, fontWeight: FontWeight.w700),
       hintStyle: const TextStyle(color: SpColors.inkMuted),
       helperStyle: const TextStyle(color: SpColors.inkMuted, fontSize: 12),
       prefixStyle: const TextStyle(color: SpColors.ink2, fontWeight: FontWeight.w700, fontSize: 16),
-      border: outline(SpColors.border),
-      enabledBorder: outline(SpColors.border),
+      border: outline(glassEdge),
+      enabledBorder: outline(glassEdge),
       focusedBorder: outline(SpColors.teal, 2),
       errorBorder: outline(SpColors.negative),
       focusedErrorBorder: outline(SpColors.negative, 2),
@@ -156,9 +171,9 @@ ThemeData buildTheme() {
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         foregroundColor: SpColors.ink,
-        backgroundColor: SpColors.surface,
+        backgroundColor: glassFill,
         minimumSize: const Size.fromHeight(52),
-        side: const BorderSide(color: SpColors.border, width: 1.5),
+        side: BorderSide(color: glassEdge, width: 1.5),
         shape: buttonShape,
         textStyle: buttonText?.copyWith(fontSize: 15),
       ),
@@ -189,11 +204,11 @@ ThemeData buildTheme() {
         textStyle: const TextStyle(fontWeight: FontWeight.w700),
       ),
     ),
-    chipTheme: const ChipThemeData(
-      backgroundColor: SpColors.surface,
-      side: BorderSide(color: SpColors.border, width: 1.5),
-      shape: StadiumBorder(),
-      labelStyle: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink, fontSize: 13),
+    chipTheme: ChipThemeData(
+      backgroundColor: glassFill,
+      side: BorderSide(color: glassEdge, width: 1.5),
+      shape: const StadiumBorder(),
+      labelStyle: const TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink, fontSize: 13),
     ),
     snackBarTheme: SnackBarThemeData(
       backgroundColor: SpColors.ink,
@@ -201,14 +216,15 @@ ThemeData buildTheme() {
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     ),
+    // Sheets and dialogs: milky glass over the dimmed page.
     bottomSheetTheme: const BottomSheetThemeData(
-      backgroundColor: SpColors.surface,
+      backgroundColor: Color(0xF2FFFAF6),
       surfaceTintColor: Colors.transparent,
       showDragHandle: true,
       dragHandleColor: SpColors.border,
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: SpColors.surface,
+      backgroundColor: const Color(0xF2FFFAF6),
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
     ),

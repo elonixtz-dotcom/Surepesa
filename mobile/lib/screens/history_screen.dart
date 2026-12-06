@@ -145,7 +145,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         child: ListView(
           controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
+          padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom), // clear the glass tab bar
           children: [
             SolaraHero(
               title: 'Activity',
@@ -170,74 +170,76 @@ class _HistoryScreenState extends State<HistoryScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final f in _Filter.values)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(f.label),
-                        selected: _filter == f,
-                        showCheckmark: false,
-                        onSelected: (_) => setState(() => _filter = f),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            ActivityInsights(items: _items),
-            if (_items.isNotEmpty) const SizedBox(height: 16),
-            if (_error != null && _items.isEmpty) ...[
-              const SizedBox(height: 40),
-              Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: SpColors.negative)),
-              TextButton(onPressed: _reload, child: const Text('Try again')),
-            ] else if (!_loaded)
-              const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator()))
-            else if (shown.isEmpty) ...[
-              const SizedBox(height: 40),
-              const Center(child: IconChip(icon: Icons.receipt_long_outlined, color: SpColors.ink2, background: SpColors.line, size: 56)),
-              const SizedBox(height: 12),
-              Text(_items.isEmpty ? 'No activity yet' : 'Nothing matches',
-                  textAlign: TextAlign.center, style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-              const SizedBox(height: 6),
-              Text(
-                _items.isEmpty
-                    ? 'Payments you send and receive will show here, with their SPX reference and status.'
-                    : 'Try another name or reference, or choose All.',
-                textAlign: TextAlign.center,
-                style: text.bodySmall?.copyWith(color: SpColors.ink2, height: 1.5),
-              ),
-            ] else ...[
-              for (final MapEntry(key: day, value: rows) in groups.entries) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
-                  child: Text(day.toUpperCase(),
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: SpColors.inkMuted)),
-                ),
-                SpCard(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Column(
-                    children: [
-                      for (var i = 0; i < rows.length; i++) ...[
-                        if (i > 0) const Divider(height: 1, indent: 66, endIndent: 16),
-                        ReceiptTile(receipt: rows[i]),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final f in _Filter.values)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(f.label),
+                              selected: _filter == f,
+                              showCheckmark: false,
+                              onSelected: (_) => setState(() => _filter = f),
+                            ),
+                          ),
                       ],
-                    ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 16),
-              ],
-            ],
-            if (_loaded && _items.isNotEmpty)
-              if (_loading)
-                const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator()))
-              else if (_error != null)
-                TextButton(onPressed: _loadMore, child: const Text('Could not load more. Try again'))
-              else if (_next != null)
-                TextButton(onPressed: _loadMore, child: const Text('Load older activity')),
+                  const SizedBox(height: 16),
+                  ActivityInsights(items: _items),
+                  if (_items.isNotEmpty) const SizedBox(height: 16),
+                  if (_error != null && _items.isEmpty) ...[
+                    const SizedBox(height: 40),
+                    Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: SpColors.negative)),
+                    TextButton(onPressed: _reload, child: const Text('Try again')),
+                  ] else if (!_loaded)
+                    const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator()))
+                  else if (shown.isEmpty) ...[
+                    const SizedBox(height: 40),
+                    const Center(
+                        child: IconChip(icon: Icons.receipt_long_outlined, color: SpColors.ink2, background: SpColors.line, size: 56)),
+                    const SizedBox(height: 12),
+                    Text(_items.isEmpty ? 'No activity yet' : 'Nothing matches',
+                        textAlign: TextAlign.center, style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    Text(
+                      _items.isEmpty
+                          ? 'Payments you send and receive will show here, with their SPX reference and status.'
+                          : 'Try another name or reference, or choose All.',
+                      textAlign: TextAlign.center,
+                      style: text.bodySmall?.copyWith(color: SpColors.ink2, height: 1.5),
+                    ),
+                  ] else ...[
+                    for (final MapEntry(key: day, value: rows) in groups.entries) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+                        child: Text(day.toUpperCase(),
+                            style:
+                                const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 0.8, color: SpColors.inkMuted)),
+                      ),
+                      SpCard(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Column(
+                          children: [
+                            for (var i = 0; i < rows.length; i++) ...[
+                              if (i > 0) const Divider(height: 1, indent: 66, endIndent: 16),
+                              ReceiptTile(receipt: rows[i]),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                  ],
+                  if (_loaded && _items.isNotEmpty)
+                    if (_loading)
+                      const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator()))
+                    else if (_error != null)
+                      TextButton(onPressed: _loadMore, child: const Text('Could not load more. Try again'))
+                    else if (_next != null)
+                      TextButton(onPressed: _loadMore, child: const Text('Load older activity')),
                 ],
               ),
             ),

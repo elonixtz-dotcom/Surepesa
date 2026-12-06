@@ -39,7 +39,7 @@ class HomeScreen extends StatelessWidget {
           }
         },
         child: ListView(
-          padding: EdgeInsets.zero,
+          padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom), // clear the glass tab bar
           children: [
             // "Solara" hero: a dark, immersive zone — aurora glass balance card and frosted
             // quick actions — melting into the warm Ledger content below.

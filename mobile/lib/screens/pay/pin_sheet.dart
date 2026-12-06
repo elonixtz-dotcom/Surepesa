@@ -16,7 +16,6 @@ Future<T?> showPinSheet<T>(
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(SpRadii.hero))),
     builder: (_) => _PinSheet<T>(summary: summary, submit: submit),
   );

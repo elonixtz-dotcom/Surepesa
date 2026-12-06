@@ -65,10 +65,12 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
       if (alert != null) {
         _messenger.currentState?.showSnackBar(SnackBar(
           content: Text('${alert.title}: ${alert.body}'),
-          action: alert.sessionId == null ? null : SnackBarAction(
-            label: 'VIEW',
-            onPressed: () => state.queuePushBillNavigation(alert.sessionId!),
-          ),
+          action: alert.sessionId == null
+              ? null
+              : SnackBarAction(
+                  label: 'VIEW',
+                  onPressed: () => state.queuePushBillNavigation(alert.sessionId!),
+                ),
           duration: const Duration(seconds: 6),
         ));
       }
@@ -163,7 +165,7 @@ class _ShellError extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        backgroundColor: SpColors.ground,
+        backgroundColor: Colors.transparent,
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
@@ -194,7 +196,7 @@ class _Suspended extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     return Scaffold(
-      backgroundColor: SpColors.ground,
+      backgroundColor: Colors.transparent,
       body: SafeArea(
         child: Center(
           child: Padding(
@@ -227,7 +229,7 @@ class _Splash extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const Scaffold(
-      backgroundColor: SpColors.ground,
+      backgroundColor: Colors.transparent,
       body: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
