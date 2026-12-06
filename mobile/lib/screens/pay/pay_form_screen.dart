@@ -7,6 +7,7 @@ import '../../state/app_state.dart';
 import '../../state/payment_models.dart';
 import '../../widgets/common.dart';
 import '../linked_accounts_screen.dart';
+import '../pushbill/create_pushbill_screen.dart';
 import 'confirm_screen.dart';
 import 'pay_widgets.dart';
 import 'scan_qr_screen.dart';
@@ -114,6 +115,42 @@ class _PayFormScreenState extends State<PayFormScreen> {
       return;
     }
     final request = _request();
+    // Only ordinary merchant payments can switch to PushBill here. A scanned
+    // checkout or signed QR must retain its original payment semantics.
+    if (flow == PayFlow.merchant && widget.qrToken == null) {
+      FocusScope.of(context).unfocus();
+      setState(() => _busy = true);
+      final choice = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (context) => SafeArea(child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Text('How would you like to pay?', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            ListTile(leading: const Icon(Icons.account_balance_wallet_outlined), title: const Text('Pay with Wallet'), subtitle: const Text('Use your own balance'), onTap: () => Navigator.pop(context, 'wallet')),
+            ListTile(leading: const Icon(Icons.bolt_rounded, color: Color(0xFF3456BB)), title: const Text('PushBill'), subtitle: const Text('Ask someone else to pay'), onTap: () => Navigator.pop(context, 'pushbill')),
+          ]),
+        )),
+      );
+      if (!mounted) return;
+      if (choice == 'pushbill') {
+        try {
+          await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => CreatePushBillScreen(
+            initialDestinationKind: 'MERCHANT_CODE',
+            initialDestination: request.merchantCode,
+            initialAmount: request.amount,
+          )));
+        } finally {
+          if (mounted) setState(() => _busy = false);
+        }
+        return;
+      }
+      if (choice != 'wallet') {
+        setState(() => _busy = false);
+        return;
+      }
+    }
     setState(() => _busy = true);
     try {
       final quote = await AppScope.read(context).payments.quote(request);
