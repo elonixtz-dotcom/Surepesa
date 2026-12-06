@@ -5,20 +5,28 @@ import type { MerchantOverview, Money, OnboardingStep, Receipt } from '../lib/ty
 import { RequestPaymentDialog } from '../components/RequestPaymentDialog';
 import { Brand } from '../components/Brand';
 
-export function Dashboard({ onSignOut, businessId }: { onSignOut: () => void; businessId?: string }) {
+export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSignOut: () => void; businessId?: string; onOpenVerification?: () => void }) {
   const [data, setData] = useState<MerchantOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
 
-  const load = useCallback(() => {
+  const load = useCallback(() => setRefreshKey(value => value + 1), []);
+  useEffect(() => {
+    let active = true;
+    setData(null);
+    setError(null);
     loadOverview(businessId)
       .then((d) => {
-        setData(d);
-        setError(null);
+        if (active) setData(d);
       })
-      .catch((e) => (e?.status === 401 ? onSignOut() : setError(e instanceof Error ? e.message : 'Could not load your dashboard')));
-  }, [onSignOut, businessId]);
-  useEffect(load, [load]);
+      .catch((e) => {
+        if (!active) return;
+        if (e?.status === 401) onSignOut();
+        else setError(e instanceof Error ? e.message : 'Could not load your dashboard');
+      });
+    return () => { active = false; };
+  }, [onSignOut, businessId, refreshKey]);
 
   if (error) {
     return (
@@ -65,7 +73,7 @@ export function Dashboard({ onSignOut, businessId }: { onSignOut: () => void; bu
           </div>
         </section>
 
-        {!setupDone && <Setup steps={onboarding.steps} done={onboarding.done} total={onboarding.total} />}
+        {!setupDone && <Setup steps={onboarding.steps} done={onboarding.done} total={onboarding.total} onOpenVerification={onOpenVerification} />}
 
         <section className="grid stats" aria-label="Last 30 days">
           <Stat i={1} lead label="Available balance" money={business.balance} foot={data.openPaymentRequests ? `${data.openPaymentRequests} open payment request${data.openPaymentRequests > 1 ? 's' : ''}` : 'Ready to withdraw'} />
@@ -155,13 +163,13 @@ const STEP_ACTION: Record<OnboardingStep['key'], string> = {
   first_payment: 'Request payment',
 };
 
-function Setup({ steps, done, total }: { steps: OnboardingStep[]; done: number; total: number }) {
+function Setup({ steps, done, total, onOpenVerification }: { steps: OnboardingStep[]; done: number; total: number; onOpenVerification?: () => void }) {
   const next = steps.find((s) => !s.done && s.state !== 'PENDING');
   return (
     <section className="card setup enter" style={{ ['--i' as string]: 1 }} aria-labelledby="setup-title">
       <div>
         <h2 id="setup-title">Finish setting up</h2>
-        <p>Verified businesses can withdraw to their account and take card payments. It takes about 10 minutes.</p>
+        <p>Complete the business details and submit documents for verification. Available payment services depend on activation.</p>
         <div className="segments" style={{ ['--n' as string]: total }} aria-hidden>
           {steps.map((s, i) => <i key={s.key} className={i < done ? 'on' : ''} />)}
         </div>
@@ -177,7 +185,9 @@ function Setup({ steps, done, total }: { steps: OnboardingStep[]; done: number; 
                 <div className="step-title">{s.label}</div>
                 <div className="step-detail">{s.detail}</div>
               </div>
-              {s.state === 'PENDING' ? (
+              {s.key === 'verification' && !s.done && onOpenVerification ? (
+                <button className="btn sm primary" onClick={onOpenVerification}>{s.state === 'PENDING' ? 'View status' : s.state === 'REJECTED' ? 'Review & resubmit' : 'Upload'}</button>
+              ) : s.state === 'PENDING' ? (
                 <span className="pill warn">In review</span>
               ) : s.state === 'REJECTED' ? (
                 <span className="pill bad">Needs changes</span>

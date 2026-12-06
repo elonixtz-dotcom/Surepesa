@@ -176,7 +176,7 @@ export async function registerBusiness(input: BusinessInput): Promise<{ id: stri
 // ───────────────── Merchant workspace APIs ─────────────────
 
 export interface MerchantBusinessAccess {
-  business: { id: string; tradingName: string; merchantCode: string };
+  business: { id: string; tradingName: string; merchantCode: string; isActive?: boolean; kycStatus?: string };
   role: 'OWNER' | 'FINANCE' | 'CASHIER' | 'DEVELOPER';
   outletId: string | null;
   permissions: { manageBusiness: boolean; viewFinance: boolean; acceptPayments: boolean; manageIntegrations: boolean };
@@ -290,6 +290,45 @@ export async function removeTeamMember(businessId: string, userId: string): Prom
   if (DEMO) return;
   await api(businessPath(businessId, `team/${encodeURIComponent(userId)}`), { method: 'DELETE' });
 }
+export interface MerchantPosCharge extends MerchantIntent {
+  qrPayload: string;
+}
+
+export async function createPosCharge(businessId: string, input: { deviceId: string; amount: string; description?: string }): Promise<MerchantPosCharge> {
+  if (DEMO) throw new ApiError('A scannable POS charge requires the connected sandbox API. Demo mode cannot create a real TANQR.', 400, 'DEMO_ONLY');
+  return api<MerchantPosCharge>(businessPath(businessId, 'pos/charges'), { method: 'POST', body: input });
+}
+
+export async function loadPaymentIntent(businessId: string, intentId: string): Promise<MerchantPaymentReceipt> {
+  if (DEMO) throw new ApiError('Payment status checks require the connected sandbox API.', 400, 'DEMO_ONLY');
+  return api<MerchantPaymentReceipt>(businessPath(businessId, `payment-intents/${encodeURIComponent(intentId)}`));
+}
+
+export interface MerchantPaymentReceipt extends MerchantIntent {
+  attempts: { method: string; status: string; payerPhone: string | null; failureReason: string | null; createdAt: string }[];
+}
+
+export interface MerchantActivity {
+  summary: { total: number; created: number; pending: number; succeeded: number; failed: number; expired: number; cancelled: number };
+  items: (MerchantIntent & {
+    outletName: string | null;
+    deviceLabel: string | null;
+    deviceSerial: string | null;
+    transaction: { id: string; reference: string; status: string; provider: string | null; createdAt: string; completedAt: string | null } | null;
+  })[];
+}
+
+export async function loadMerchantActivity(businessId: string, input: { day?: string; status?: MerchantIntent['status']; channel?: 'API' | 'DASHBOARD' | 'PAYMENT_LINK' | 'POS'; limit?: number } = {}): Promise<MerchantActivity> {
+  if (DEMO) return { summary: { total: 0, created: 0, pending: 0, succeeded: 0, failed: 0, expired: 0, cancelled: 0 }, items: [] };
+  const params = new URLSearchParams();
+  if (input.day) params.set('day', input.day);
+  if (input.status) params.set('status', input.status);
+  if (input.channel) params.set('channel', input.channel);
+  if (input.limit) params.set('limit', String(input.limit));
+  const query = params.toString();
+  return api<MerchantActivity>(businessPath(businessId, `activity${query ? `?${query}` : ''}`));
+}
+
 export async function loadPaymentIntents(businessId: string, status?: MerchantIntent['status']): Promise<MerchantIntent[]> {
   if (DEMO) return [];
   const query = status ? `?status=${encodeURIComponent(status)}` : '';
@@ -332,6 +371,27 @@ export async function downloadMerchantTransactionsCsv(businessId: string): Promi
   anchor.click();
   URL.revokeObjectURL(url);
 }
+export interface MerchantReconciliation {
+  day: string;
+  mode: 'SIMULATED_LEDGER';
+  bankStatementConnected: false;
+  note: string;
+  summary: { total: number; successful: number; pending: number; failed: number; reversed: number; escalated: number; needsReview: number; gross: string; refunds: string; net: string; walletBalance: string };
+  items: {
+    id: string; reference: string; type: string; status: string; direction: 'IN' | 'OUT';
+    amount: string; fee: string; currency: string; description: string | null; provider: string | null;
+    providerReference: string | null; railStatus: string | null; failureCode: string | null;
+    createdAt: string; completedAt: string | null; refundedAmount: string; remainingRefundable: string; refundable: boolean;
+    refunds: { id: string; reference: string; amount: string; createdAt: string }[];
+    refundOf: { id: string; reference: string } | null; reversedBy: { id: string; reference: string } | null;
+    reverses: { id: string; reference: string } | null; requiresReview: boolean; matchStatus: 'NOT_MATCHED';
+  }[];
+}
+
+export async function loadMerchantReconciliation(businessId: string, day: string): Promise<MerchantReconciliation> {
+  if (DEMO) return { day, mode: 'SIMULATED_LEDGER', bankStatementConnected: false, note: 'Demo data only. No bank statement is connected.', summary: { total: 0, successful: 0, pending: 0, failed: 0, reversed: 0, escalated: 0, needsReview: 0, gross: '0', refunds: '0', net: '0', walletBalance: '0' }, items: [] };
+  return api<MerchantReconciliation>(businessPath(businessId, `reports/reconciliation?day=${encodeURIComponent(day)}`));
+}
 export async function loadMerchantSettlements(businessId: string): Promise<{ walletBalance: string; settlementMode: string; days: { day: string; gross: string; refunds: string; net: string; transactions: number }[] }> {
   if (DEMO) return { walletBalance: '0', settlementMode: 'SIMULATED', days: [] };
   return api(businessPath(businessId, 'reports/settlements'));
@@ -359,4 +419,26 @@ export async function createMerchantWebhook(businessId: string, input: { url: st
 export async function disableMerchantWebhook(businessId: string, endpointId: string): Promise<void> {
   if (DEMO) return;
   await api(businessPath(businessId, `webhooks/${encodeURIComponent(endpointId)}/disable`), { method: 'POST', body: {} });
+}
+
+export interface BusinessVerification {
+  id: string; legalName: string; registrationNo: string | null; tin: string | null; kycStatus: string; isActive: boolean;
+  submission: { id: string; status: string; submittedAt: string; reviewedAt: string | null; rejectionReason: string | null; documents: { id: string; type: string }[] } | null;
+}
+export async function loadBusinessVerification(id: string): Promise<BusinessVerification> {
+  if (DEMO) throw new ApiError('Verification requires a real test account.', 400, 'DEMO_ONLY');
+  return api('/v1/merchant/businesses/'+encodeURIComponent(id)+'/verification');
+}
+export async function saveBusinessIdentifier(id: string, input: { registrationNo?: string; tin?: string }) {
+  if (DEMO) throw new ApiError('Verification requires a real test account.', 400, 'DEMO_ONLY');
+  return api('/v1/merchant/businesses/'+encodeURIComponent(id), { method: 'PATCH', body: input });
+}
+export async function submitBusinessVerification(id: string, type: 'BUSINESS_REGISTRATION' | 'TIN_CERTIFICATE', file: File) {
+  if (DEMO) throw new ApiError('Verification requires a real test account.', 400, 'DEMO_ONLY');
+  const token = await accessToken();
+  if (!token) throw new ApiError('Please sign in', 401, 'SIGNED_OUT');
+  const res = await fetch('/v1/merchant/businesses/'+encodeURIComponent(id)+'/verification?type='+type, { method: 'POST', headers: { authorization: 'Bearer '+token, 'content-type': file.type }, body: file });
+  const result = await res.json().catch(()=>null);
+  if (!res.ok) throw new ApiError(result?.error?.message ?? 'Document submission failed', res.status, result?.error?.code);
+  return result;
 }

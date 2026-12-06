@@ -16,6 +16,7 @@ interface KycDetail {
   reviewedBy: string | null;
   rejectionReason: string | null;
   customer: { id: string; name: string; phoneNumber: string | null; email: string | null; joinedAt: string } | null;
+  business: { id: string; tradingName: string; legalName: string; merchantCode: string } | null;
   documents: { id: string; type: string; mimeType: string; sizeBytes: number; sha256: string; url: string }[];
   stage: string;
   decisionSource: string | null;
@@ -56,7 +57,7 @@ export function KycDetailPage() {
     try {
       await api(`/kyc/${k!.id}/approve`, { method: 'POST', body: {} });
       const passedSelfie = ['LIVENESS', 'FACE_MATCH', 'NIDA_LOOKUP'].every((kind) => k!.checks.filter((c) => c.kind === kind).at(-1)?.status === 'PASSED');
-      toast(passedSelfie ? 'Approved at Tier 2 (NIDA and selfie passed).' : 'Approved at Tier 1. Higher limits need a passed NIDA and selfie check.');
+      toast(k!.business ? 'Business verification approved.' : passedSelfie ? 'Approved at Tier 2 (NIDA and selfie passed).' : 'Approved at Tier 1. Higher limits need a passed NIDA and selfie check.');
       reload();
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Approval failed', 'bad');
@@ -68,13 +69,13 @@ export function KycDetailPage() {
   return (
     <>
       <PageHead
-        title={`KYC · ${k.fullName}`}
+        title={`${k.business ? 'KYB' : 'KYC'} · ${k.fullName}`}
         subtitle={<><Badge value={k.status} /> Submitted {when(k.submittedAt)}</>}
         actions={k.status === 'PENDING' && (
           <>
             <button className="btn danger" onClick={() => setRejecting(true)} disabled={busy}>Reject</button>
             <button className="btn primary" onClick={approve} disabled={busy || k.documents.length === 0} title={k.documents.length === 0 ? 'No documents uploaded yet' : undefined}>
-              Approve identity
+              {k.business ? 'Approve business' : 'Approve identity'}
             </button>
           </>
         )}
@@ -123,6 +124,7 @@ export function KycDetailPage() {
             <dt>Date of birth</dt><dd>{day(k.dateOfBirth)}</dd>
             <dt>ID type</dt><dd>{humanize(k.idType)}</dd>
             <dt>ID number</dt><dd className="mono">{k.idNumber}</dd>
+            {k.business && <><dt>Business</dt><dd><Link to={`/merchants/${k.business.id}`}>{k.business.tradingName} · {k.business.merchantCode}</Link></dd></>}
             <dt>Customer</dt><dd>{k.customer ? <Link to={`/customers/${k.customer.id}`}>{k.customer.name}</Link> : '—'}</dd>
             <dt>Phone</dt><dd>{k.customer?.phoneNumber ?? '—'}</dd>
             <dt>Joined</dt><dd>{day(k.customer?.joinedAt)}</dd>
@@ -150,8 +152,8 @@ export function KycDetailPage() {
       </div>
       {rejecting && (
         <ReasonModal
-          title="Reject identity verification"
-          description="The customer will be asked to submit again. Be specific so they can fix it."
+          title={k.business ? "Reject business verification" : "Reject identity verification"}
+          description="The applicant will be asked to submit again. Be specific so they can fix it."
           label="Reason"
           confirmLabel="Reject"
           danger

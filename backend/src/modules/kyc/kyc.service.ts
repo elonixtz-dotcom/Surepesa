@@ -380,11 +380,15 @@ export async function applyManualDecision(
   decision: 'APPROVED' | 'REJECTED',
   reason?: string,
 ): Promise<{ tier: 'TIER_1' | 'TIER_2' | null }> {
-  const s = await tx.kycSubmission.findUnique({ where: { id: submissionId }, include: { checks: true } });
+  await tx.$queryRaw`SELECT id FROM kyc_submissions WHERE id = ${submissionId}::uuid FOR UPDATE`;
+  const s = await tx.kycSubmission.findUnique({ where: { id: submissionId }, include: { checks: true, documents: { select: { type: true } } } });
   if (!s) throw new AppError('KYC_NOT_FOUND', 'Submission not found', 404);
   if (s.status !== 'PENDING') throw new AppError('ALREADY_REVIEWED', `Submission is already ${s.status.toLowerCase()}`, 409);
   if (decision === 'APPROVED') {
-    if (s.idType === 'NATIONAL_ID') {
+    if (s.businessId && (s.stage !== 'IN_REVIEW' || !s.documents.some(d => d.type === 'BUSINESS_REGISTRATION' || d.type === 'TIN_CERTIFICATE'))) {
+      throw new AppError('KYB_DOCUMENT_REQUIRED', 'A submitted business registration or TIN certificate is required', 409);
+    }
+    if (!s.businessId && s.idType === 'NATIONAL_ID') {
       const n = normaliseNin(s.idNumber);
       const holder = n ? await tx.user.findUnique({ where: { nationalIdHash: ninHash(n) }, select: { id: true } }) : null;
       if (holder && holder.id !== s.userId) {

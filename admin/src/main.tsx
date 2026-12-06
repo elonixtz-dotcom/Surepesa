@@ -11,6 +11,7 @@ import { OverviewPage } from './pages/OverviewPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SupportDeskPage } from './pages/SupportDeskPage';
 import { CustomersPage } from './pages/CustomersPage';
+import { MerchantsPage, MerchantDetailPage } from './pages/MerchantsPage';
 import { CustomerDetailPage } from './pages/CustomerDetailPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 import { TransactionDetailPage } from './pages/TransactionDetailPage';
@@ -47,6 +48,8 @@ function App() {
         <Route path="reports" element={<Guard permission="reports:view"><ReportsPage /></Guard>} />
         <Route path="desk" element={<Guard permission="cases:view"><SupportDeskPage /></Guard>} />
         <Route path="customers" element={<Guard permission="customers:view"><CustomersPage /></Guard>} />
+        <Route path="merchants" element={<Guard permission="customers:view"><MerchantsPage /></Guard>} />
+        <Route path="merchants/:id" element={<Guard permission="customers:view"><MerchantDetailPage /></Guard>} />
         <Route path="customers/:id" element={<Guard permission="customers:view"><CustomerDetailPage /></Guard>} />
         <Route path="transactions" element={<Guard permission="transactions:view"><TransactionsPage /></Guard>} />
         <Route path="transactions/:id" element={<Guard permission="transactions:view"><TransactionDetailPage /></Guard>} />

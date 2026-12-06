@@ -12,6 +12,7 @@ import {
 import { env } from '../../config/env';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError, PaymentRejectedError } from '../../lib/errors';
+import { businessDayLabel } from '../../lib/business-day';
 import { fromMinorUnits } from '../../lib/money';
 import {
   newApiKeyPrefix,
@@ -225,6 +226,7 @@ export async function cancelIntent(intentId: string): Promise<PaymentIntent> {
 
 /** Claims an intent for one payment attempt (CREATED -> PENDING); a second payer is refused. */
 async function claimForPayment(intent: PaymentIntent): Promise<void> {
+  await activeBusiness(intent.businessId);
   if (intent.status !== 'CREATED') {
     throw new PaymentRejectedError('INTENT_NOT_PAYABLE', intent.status === 'SUCCEEDED' ? 'This has already been paid' : `This payment request is ${intent.status.toLowerCase()}`);
   }
@@ -320,6 +322,192 @@ export async function sweepIntents(now = new Date()): Promise<{ expired: number;
   return { expired, settled };
 }
 
+export interface BusinessActivityInput {
+  businessId: string;
+  role: MerchantRole;
+  outletId: string | null;
+  dayStart: Date;
+  dayEnd: Date;
+  status?: PaymentIntent['status'];
+  channel?: PaymentIntentChannel;
+  limit: number;
+}
+
+/**
+ * Daily merchant activity, including the actual ledger transaction reference when an intent
+ * has settled. Cashiers are always constrained to their assigned outlet; a missing assignment
+ * fails closed rather than widening their visibility to the whole business.
+ */
+export async function loadBusinessActivity(input: BusinessActivityInput) {
+  if (input.role === 'CASHIER' && !input.outletId) {
+    return { summary: { total: 0, created: 0, pending: 0, succeeded: 0, failed: 0, expired: 0, cancelled: 0 }, items: [] };
+  }
+  const scopeWhere: Prisma.PaymentIntentWhereInput = {
+    businessId: input.businessId,
+    createdAt: { gte: input.dayStart, lt: input.dayEnd },
+    ...(input.role === 'CASHIER' ? { outletId: input.outletId! } : {}),
+  };
+
+  // Bring the newest activity records up to date before reporting their states.
+  const stale = await prisma.paymentIntent.findMany({
+    where: { ...scopeWhere, status: { in: ['CREATED', 'PENDING'] } },
+    orderBy: { createdAt: 'desc' },
+    take: 100,
+  });
+  await Promise.all(stale.map((intent) => refreshIntent(intent)));
+
+  const [grouped, total] = await Promise.all([
+    prisma.paymentIntent.groupBy({ by: ['status'], where: scopeWhere, _count: { _all: true } }),
+    prisma.paymentIntent.count({ where: scopeWhere }),
+  ]);
+  const counts = new Map(grouped.map((row) => [row.status, row._count._all]));
+
+  const listWhere: Prisma.PaymentIntentWhereInput = {
+    ...scopeWhere,
+    ...(input.status ? { status: input.status } : {}),
+    ...(input.channel ? { channel: input.channel } : {}),
+  };
+  const selected = await prisma.paymentIntent.findMany({
+    where: listWhere,
+    orderBy: { createdAt: 'desc' },
+    take: input.limit,
+    select: { id: true },
+  });
+  const ids = selected.map((item) => item.id);
+  if (ids.length) {
+    const toRefresh = await prisma.paymentIntent.findMany({ where: { id: { in: ids } } });
+    await Promise.all(toRefresh.map((intent) => refreshIntent(intent)));
+  }
+  const rows = ids.length ? await prisma.paymentIntent.findMany({
+    where: { ...listWhere, id: { in: ids } },
+    orderBy: { createdAt: 'desc' },
+    include: {
+      outlet: { select: { name: true } },
+      posDevice: { select: { label: true, serial: true } },
+      transaction: { select: { id: true, reference: true, status: true, providerName: true, completedAt: true, createdAt: true } },
+    },
+  }) : [];
+
+  return {
+    summary: {
+      total,
+      created: counts.get('CREATED') ?? 0,
+      pending: counts.get('PENDING') ?? 0,
+      succeeded: counts.get('SUCCEEDED') ?? 0,
+      failed: counts.get('FAILED') ?? 0,
+      expired: counts.get('EXPIRED') ?? 0,
+      cancelled: counts.get('CANCELLED') ?? 0,
+    },
+    items: await Promise.all(rows.map(async (intent) => ({
+      ...(await presentIntent(intent)),
+      outletName: intent.outlet?.name ?? null,
+      deviceLabel: intent.posDevice?.label ?? null,
+      deviceSerial: intent.posDevice?.serial ?? null,
+      transaction: intent.transaction ? {
+        id: intent.transaction.id,
+        reference: intent.transaction.reference,
+        status: intent.transaction.status,
+        provider: intent.transaction.providerName,
+        createdAt: intent.transaction.createdAt,
+        completedAt: intent.transaction.completedAt,
+      } : null,
+    }))),
+  };
+}
+
+export async function loadBusinessReconciliation(input: { businessId: string; dayStart: Date; dayEnd: Date }) {
+  const wallet = await getOrCreateBusinessWallet(prisma, input.businessId, 'TZS');
+  const dayWindow = { gte: input.dayStart, lt: input.dayEnd };
+  const postings: Prisma.LedgerEntryWhereInput = { walletId: wallet.id, createdAt: dayWindow };
+  const transactionScope: Prisma.TransactionWhereInput = {
+    OR: [
+      { createdAt: dayWindow, OR: [{ destinationWalletId: wallet.id }, { sourceWalletId: wallet.id }] },
+      { ledgerEntries: { some: postings } },
+    ],
+  };
+  const rows = await prisma.transaction.findMany({
+    where: transactionScope,
+    orderBy: { createdAt: 'desc' },
+    take: 500,
+    select: {
+      id: true, reference: true, type: true, status: true, amount: true, fee: true, currencyCode: true,
+      description: true, providerName: true, providerReference: true, sourceWalletId: true, destinationWalletId: true,
+      railStatus: true, escalatedAt: true, failureCode: true, createdAt: true, completedAt: true,
+      refundedBy: { where: { status: 'SUCCESS' }, select: { id: true, reference: true, amount: true, createdAt: true } },
+      refunds: { select: { id: true, reference: true } },
+      reversedBy: { select: { id: true, reference: true } },
+      reverses: { select: { id: true, reference: true } },
+    },
+  });
+  const units = await minorUnitsOf('TZS');
+  // Use signed, immutable wallet postings on the selected business day.
+  // A reversal may change the original transaction's status on a later day;
+  // neither that status nor the display row limit changes the original posting.
+  const [grossEntries, refundEntries, netEntries, grouped, escalated, needsReview] = await Promise.all([
+    prisma.ledgerEntry.aggregate({ where: { ...postings, entryType: 'PRINCIPAL', amount: { gt: 0n }, transaction: { type: { in: ['MERCHANT_PAYMENT', 'MERCHANT_COLLECTION'] } } }, _sum: { amount: true } }),
+    prisma.ledgerEntry.aggregate({ where: { ...postings, entryType: 'PRINCIPAL', amount: { lt: 0n }, transaction: { type: 'REFUND' } }, _sum: { amount: true } }),
+    prisma.ledgerEntry.aggregate({ where: postings, _sum: { amount: true } }),
+    prisma.transaction.groupBy({ by: ['status'], where: transactionScope, _count: { _all: true } }),
+    prisma.transaction.count({ where: { AND: [transactionScope, { escalatedAt: { not: null } }] } }),
+    prisma.transaction.count({ where: { AND: [transactionScope, { OR: [{ status: { not: 'SUCCESS' } }, { escalatedAt: { not: null } }, { railStatus: 'AMBIGUOUS' }] }] } }),
+  ]);
+  const byStatus = new Map(grouped.map(row => [row.status, row._count._all]));
+  const counts = {
+    total: grouped.reduce((sum, row) => sum + row._count._all, 0),
+    successful: byStatus.get('SUCCESS') ?? 0,
+    pending: (byStatus.get('PENDING') ?? 0) + (byStatus.get('PROCESSING') ?? 0),
+    failed: (byStatus.get('FAILED') ?? 0) + (byStatus.get('CANCELLED') ?? 0),
+    reversed: byStatus.get('REVERSED') ?? 0,
+    escalated,
+    needsReview,
+  };
+  const gross = grossEntries._sum.amount ?? 0n;
+  const refunds = -(refundEntries._sum.amount ?? 0n);
+  const net = netEntries._sum.amount ?? 0n;
+  return {
+    day: businessDayLabel(input.dayStart),
+    mode: 'SIMULATED_LEDGER' as const,
+    bankStatementConnected: false as const,
+    note: 'Internal ledger review only. No bank statement or NBC settlement confirmation is connected in this test environment.',
+    summary: {
+      ...counts,
+      gross: fromMinorUnits(gross, units),
+      refunds: fromMinorUnits(refunds, units),
+      net: fromMinorUnits(net, units),
+      walletBalance: fromMinorUnits(wallet.balance, units),
+    },
+    items: rows.map((row) => {
+      const refundedAmount = row.refundedBy.reduce((sum, refund) => sum + refund.amount, 0n);
+      const remainingRefundable = row.type === 'MERCHANT_PAYMENT' && row.status === 'SUCCESS' ? row.amount - refundedAmount : 0n;
+      return {
+      id: row.id,
+      reference: row.reference,
+      type: row.type,
+      status: row.status,
+      direction: row.destinationWalletId === wallet.id ? 'IN' as const : 'OUT' as const,
+      amount: fromMinorUnits(row.amount, units),
+      fee: fromMinorUnits(row.fee, units),
+      currency: row.currencyCode,
+      description: row.description,
+      provider: row.providerName,
+      providerReference: row.providerReference,
+      railStatus: row.railStatus,
+      failureCode: row.failureCode,
+      createdAt: row.createdAt,
+      completedAt: row.completedAt,
+      refundedAmount: fromMinorUnits(refundedAmount, units),
+      remainingRefundable: fromMinorUnits(remainingRefundable, units),
+      refundable: remainingRefundable > 0n,
+      refunds: row.refundedBy.map((refund) => ({ id: refund.id, reference: refund.reference, amount: fromMinorUnits(refund.amount, units), createdAt: refund.createdAt })),
+      refundOf: row.refunds,
+      reversedBy: row.reversedBy,
+      reverses: row.reverses,
+      requiresReview: row.status !== 'SUCCESS' || Boolean(row.escalatedAt) || row.railStatus === 'AMBIGUOUS',
+      matchStatus: 'NOT_MATCHED' as const,
+      };
+    }),
+  };
+}
 export async function presentIntent(intent: PaymentIntent) {
   const units = await minorUnitsOf(intent.currencyCode);
   return {

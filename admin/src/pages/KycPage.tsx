@@ -13,6 +13,7 @@ interface KycItem {
   documents: number;
   checks: Record<string, string>;
   customer: { id: string; name: string; phoneNumber: string | null } | null;
+  business: { id: string; tradingName: string; merchantCode: string } | null;
   submittedAt: string;
 }
 
@@ -24,8 +25,8 @@ export function KycPage() {
   return (
     <>
       <PageHead
-        title="KYC review"
-        subtitle="Oldest submissions first. Customers cannot send money until approved."
+        title="KYC / KYB review"
+        subtitle="Review personal identity and business verification submissions."
         actions={
           <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
             <option value="PENDING">Pending</option>
@@ -43,7 +44,7 @@ export function KycPage() {
               <tbody>
                 {data.items.map((k) => (
                   <tr key={k.id} className="clickable" onClick={() => navigate(`/kyc/${k.id}`)}>
-                    <td><span className="party"><span>{k.customer?.name ?? '—'}</span><small>{k.customer?.phoneNumber}</small></span></td>
+                    <td><span className="party"><span>{k.business?.tradingName ?? k.customer?.name ?? '—'}</span><small>{k.business ? `Business · ${k.business.merchantCode}` : k.customer?.phoneNumber}</small></span></td>
                     <td>{k.fullName}</td>
                     <td>{humanize(k.idType)}<div className="mono muted">{k.idNumber}</div></td>
                     <td>{k.documents === 0 ? <span className="badge warn">None uploaded</span> : k.documents}</td>

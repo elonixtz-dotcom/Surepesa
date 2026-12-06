@@ -1,6 +1,9 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
+import { createHash, randomUUID } from 'node:crypto';
+import { env } from '../config/env';
+import { putObject } from '../lib/storage';
 import { z } from 'zod';
-import { prisma } from '../lib/prisma';
+import { prisma, TX_OPTIONS } from '../lib/prisma';
 import { AppError } from '../lib/errors';
 import { requireAuth } from '../middleware/auth';
 import { displayMoney, maskPhone, presentReceipt, receiptInclude, registeredName } from '../services/receipt.service';
@@ -206,14 +209,66 @@ merchantRouter.post('/businesses', async (req, res) => {
   throw new AppError('MERCHANT_CODE_UNAVAILABLE', 'Could not allocate a till number. Please try again.', 503);
 });
 
-/** Complete or correct business details (the "Business details" onboarding step). */
+/** Complete or correct business details. Legal identifiers are locked during and after review. */
 merchantRouter.patch('/businesses/:id', async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
   const input = z.object(businessFields).partial().parse(req.body);
-  const business = await prisma.business.findUnique({ where: { id: String(req.params.id) } });
-  if (!business || business.ownerId !== req.user!.id) throw new AppError('BUSINESS_NOT_FOUND', 'Business not found', 404);
-  if (business.kycStatus === 'APPROVED' && (input.legalName || input.registrationNo || input.tin)) {
-    throw new AppError('VERIFIED_DETAILS_LOCKED', 'Contact support to change the legal name, BRELA number or TIN of a verified business', 409);
-  }
-  const updated = await prisma.business.update({ where: { id: business.id }, data: input });
+  const updated = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${id}::uuid FOR UPDATE`;
+    const business = await tx.business.findUnique({ where: { id } });
+    if (!business || business.ownerId !== req.user!.id) throw new AppError('BUSINESS_NOT_FOUND', 'Business not found', 404);
+    if (['APPROVED', 'PENDING'].includes(business.kycStatus) && (input.legalName !== undefined || input.registrationNo !== undefined || input.tin !== undefined)) {
+      throw new AppError('VERIFIED_DETAILS_LOCKED', 'Contact support to change legal identifiers during or after verification', 409);
+    }
+    return tx.business.update({ where: { id }, data: input });
+  }, TX_OPTIONS);
   res.json({ id: updated.id, tradingName: updated.tradingName, merchantCode: updated.merchantCode });
+});
+
+const KYB_TYPES = ['BUSINESS_REGISTRATION', 'TIN_CERTIFICATE'] as const;
+const KYB_MIME: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf' };
+const KYB_MAX = 4 * 1024 * 1024;
+
+merchantRouter.get('/businesses/:id/verification', async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const b = await prisma.business.findFirst({ where: { id, ownerId: req.user!.id }, select: {
+    id: true, legalName: true, registrationNo: true, tin: true, kycStatus: true, isActive: true,
+    kycSubmissions: { orderBy: { submittedAt: 'desc' }, take: 1, select: { id: true, status: true, submittedAt: true, reviewedAt: true, rejectionReason: true, documents: { select: { id: true, type: true } } } },
+  } });
+  if (!b) throw new AppError('BUSINESS_NOT_FOUND', 'Business not found', 404);
+  const { kycSubmissions, ...business } = b;
+  res.json({ ...business, submission: kycSubmissions[0] ?? null });
+});
+
+// Submit the existing registered identifier and its supporting document as one review case.
+merchantRouter.post('/businesses/:id/verification', express.raw({ type: Object.keys(KYB_MIME), limit: KYB_MAX }), async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const type = z.enum(KYB_TYPES).parse(req.query.type);
+  const mimeType = req.headers['content-type']?.split(';')[0] ?? '';
+  const extension = KYB_MIME[mimeType];
+  if (!extension || !Buffer.isBuffer(req.body) || !req.body.length || req.body.length > KYB_MAX) throw new AppError('INVALID_DOCUMENT', 'Upload a JPEG, PNG or PDF up to 4 MB', 400);
+  const body: Buffer = req.body;
+  const valid = mimeType === 'application/pdf' ? body.subarray(0, 5).toString() === '%PDF-' : mimeType === 'image/png' ? body.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) : body[0] === 255 && body[1] === 216 && body[2] === 255;
+  if (!valid) throw new AppError('INVALID_DOCUMENT', 'File contents do not match the selected format', 400);
+  const result = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${id}::uuid FOR UPDATE`;
+    const b = await tx.business.findFirst({ where: { id, ownerId: req.user!.id } });
+    if (!b) throw new AppError('BUSINESS_NOT_FOUND', 'Business not found', 404);
+    if (b.kycStatus === 'APPROVED') throw new AppError('KYB_ALREADY_APPROVED', 'Business already verified', 409);
+    if (b.kycStatus === 'PENDING' || await tx.kycSubmission.findFirst({ where: { businessId: id, status: 'PENDING' }, select: { id: true } })) throw new AppError('KYB_ALREADY_PENDING', 'Business verification is already under review', 409);
+    const identifier = type === 'BUSINESS_REGISTRATION' ? b.registrationNo : b.tin;
+    if (!identifier) throw new AppError('BUSINESS_IDENTIFIER_REQUIRED', 'Save the matching BRELA number or TIN first', 400);
+    const submissionId = randomUUID();
+    const storageKey = `businesses/${id}/kyb/${submissionId}/${type.toLowerCase()}-${randomUUID()}.${extension}`;
+    await putObject(env.KYC_BUCKET, storageKey, body, mimeType);
+    const submission = await tx.kycSubmission.create({ data: {
+      id: submissionId, businessId: id, fullName: b.legalName, idType: type, idNumber: identifier,
+      status: 'PENDING', stage: 'IN_REVIEW',
+      declaredData: { legalName: b.legalName, tradingName: b.tradingName, merchantCode: b.merchantCode, registrationNo: b.registrationNo, tin: b.tin },
+      documents: { create: { type, storageKey, mimeType, sizeBytes: body.length, sha256: createHash('sha256').update(body).digest('hex') } },
+    }, select: { id: true, status: true } });
+    await tx.business.update({ where: { id }, data: { kycStatus: 'PENDING' } });
+    return submission;
+  }, TX_OPTIONS);
+  res.status(201).json(result);
 });

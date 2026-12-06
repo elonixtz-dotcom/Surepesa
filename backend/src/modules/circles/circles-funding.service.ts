@@ -434,7 +434,14 @@ export async function executeWithdrawal(userId: string, withdrawalId: string, pi
     },
     actor,
   );
-  const txn = await run(opened, (t) => settle(t, async () => transferLines(goal.wallet.id, destination.id, t.amount, 0n, destination.id), actor));
+  const txn = await run(opened, (t) => settle(t, async (tx) => {
+    if (w.destination === 'MERCHANT') {
+      await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${w.businessId!}::uuid FOR UPDATE`;
+      const merchant = await tx.business.findUnique({ where: { id: w.businessId! }, select: { isActive: true } });
+      if (!merchant?.isActive) throw new PaymentRejectedError('MERCHANT_UNAVAILABLE', 'This merchant cannot accept payments');
+    }
+    return transferLines(goal.wallet.id, destination.id, t.amount, 0n, destination.id);
+  }, actor));
   if (txn.status !== 'SUCCESS') {
     throw new PaymentRejectedError(txn.failureCode ?? 'RELEASE_FAILED', txn.failureReason ?? 'The release could not be completed');
   }

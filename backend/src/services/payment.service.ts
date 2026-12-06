@@ -366,6 +366,9 @@ export async function payMerchant(input: PayMerchantInput): Promise<Transaction>
       async (tx) => {
         // Claimed in the same DB transaction that moves the money: two payments racing for one
         // dynamic code cannot both succeed, and a payment that fails leaves the code unused.
+        await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${business.id}::uuid FOR UPDATE`;
+        const current = await tx.business.findUnique({ where: { id: business.id }, select: { isActive: true } });
+        if (!current?.isActive) throw new PaymentRejectedError('MERCHANT_UNAVAILABLE', 'This merchant cannot accept payments');
         if (txn.qrCodeId) await claimDynamicQr(tx, txn.qrCodeId);
         return transferLines(source.id, destination.id, txn.amount, txn.fee, (await getSystemWallet(tx, systemWalletCode.fees(currency))).id);
       },

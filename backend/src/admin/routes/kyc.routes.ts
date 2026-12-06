@@ -34,7 +34,7 @@ kycReviewRouter.get('/kyc', async (req, res) => {
       skip,
       take,
       orderBy: { submittedAt: status === 'PENDING' ? 'asc' : 'desc' }, // oldest first while waiting
-      include: { user: { select: userSelect }, _count: { select: { documents: true } }, checks: { orderBy: { createdAt: 'asc' } } },
+      include: { user: { select: userSelect }, business: { select: { id: true, tradingName: true, merchantCode: true } }, _count: { select: { documents: true } }, checks: { orderBy: { createdAt: 'asc' } } },
     }),
   ]);
   res.json({
@@ -53,6 +53,7 @@ kycReviewRouter.get('/kyc', async (req, res) => {
       // Latest verdict per automated check, e.g. { NIDA_LOOKUP: 'PASSED', FACE_MATCH: 'REVIEW' }.
       checks: Object.fromEntries(k.checks.map((c) => [c.kind, c.status])),
       customer: k.user ? { id: k.user.id, name: displayName(k.user), phoneNumber: k.user.phoneNumber } : null,
+      business: k.business,
       submittedAt: k.submittedAt,
     })),
   });
@@ -63,6 +64,7 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
     where: { id: String(req.params.id) },
     include: {
       user: { select: { ...userSelect, kycTier: true } },
+      business: { select: { id: true, tradingName: true, legalName: true, merchantCode: true } },
       documents: true,
       checks: { orderBy: { createdAt: 'asc' } },
       reviewedBy: { select: { fullName: true } },
@@ -98,6 +100,7 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
     customer: k.user
       ? { id: k.user.id, name: displayName(k.user), phoneNumber: k.user.phoneNumber, email: k.user.email, profileDateOfBirth: k.user.profile?.dateOfBirth, joinedAt: k.user.createdAt, kycTier: k.user.kycTier }
       : null,
+    business: k.business,
     documents: await Promise.all(
       k.documents.map(async (d) => ({
         id: d.id,
@@ -113,7 +116,7 @@ kycReviewRouter.get('/kyc/:id', async (req, res) => {
 
 async function decide(id: string, adminId: string, decision: 'APPROVED' | 'REJECTED', reason?: string) {
   const result = await prisma.$transaction(async (tx) => {
-    const before = await tx.kycSubmission.findUnique({ where: { id }, select: { status: true, userId: true } });
+    const before = await tx.kycSubmission.findUnique({ where: { id }, select: { status: true, userId: true, business: { select: { id: true, ownerId: true, tradingName: true } } } });
     const { tier } = await applyManualDecision(tx, id, adminId, decision, reason);
     await audit(
       {
@@ -126,6 +129,10 @@ async function decide(id: string, adminId: string, decision: 'APPROVED' | 'REJEC
       },
       tx,
     );
+    if (before?.business) {
+      const b = before.business;
+      await tx.notification.create({ data: { userId: b.ownerId, channel: 'IN_APP', title: decision === 'APPROVED' ? 'Business verified' : 'Business verification needs changes', body: decision === 'APPROVED' ? `${b.tradingName} has been verified.` : `${b.tradingName}: ${reason}`, data: { kind: 'KYB', businessId: b.id } } });
+    }
     return { userId: before?.userId ?? null, tier };
   }, TX_OPTIONS);
   if (result.userId) {

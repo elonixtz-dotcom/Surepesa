@@ -5,8 +5,8 @@ import { Brand } from '../components/Brand';
 type Mode = 'sign-in' | 'sign-up';
 
 /** Sign in, or create a merchant account. Neon Auth holds the credentials; SurePesa never sees the password at rest. */
-export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
-  const [mode, setMode] = useState<Mode>('sign-in');
+export function SignIn({ onSignedIn, initialMode = 'sign-in' }: { onSignedIn: () => void; initialMode?: Mode }) {
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -73,6 +73,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
       </aside>
 
       <section className="auth-form-wrap">
+        <a className="auth-back-link" href="/">← Back to SurePesa for Business</a>
         <div className="auth-form">
           <div className="auth-mobile-brand"><Brand /></div>
 
