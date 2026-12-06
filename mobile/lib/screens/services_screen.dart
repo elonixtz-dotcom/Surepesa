@@ -13,6 +13,7 @@ import 'escrow/escrow_screen.dart';
 import 'home_shell.dart';
 import 'linked_accounts_screen.dart';
 import 'my_qr_screen.dart';
+import 'pay/scan_qr_screen.dart';
 import 'pay/pay_form_screen.dart';
 import 'pushbill/pushbill_list_screen.dart';
 import 'borderless/borderless_screen.dart';
@@ -33,7 +34,8 @@ class _ServicesScreenState extends State<ServicesScreen> {
     _ServiceGroup('Pay and transfer', [
       _Service('Send to mobile money', Icons.send_rounded, 'Send to M-Pesa, Airtel Money and more', 'mobileSend'),
       _Service('Send to SurePesa', Icons.people_alt_rounded, 'Send to another SurePesa account', 'send'),
-      _Service('Pay merchant', Icons.qr_code_2_rounded, 'Pay with a merchant code', 'merchant'),
+      _Service('Scan to pay', Icons.qr_code_scanner_rounded, 'Scan a shop, till or friend’s QR code', 'scan'),
+      _Service('Pay merchant', Icons.storefront_rounded, 'Pay with a merchant code', 'merchant'),
       _Service('Receive money', Icons.call_received_rounded, 'Show your personal QR', 'receive'),
       _Service('Add money', Icons.add_card_rounded, 'Request a mobile money payment', 'deposit'),
       _Service('Withdraw', Icons.account_balance_wallet_rounded, 'Withdraw to mobile money', 'withdraw'),
@@ -85,6 +87,8 @@ class _ServicesScreenState extends State<ServicesScreen> {
         openPayFlow(context, PayFlow.send);
       case 'mobileSend':
         openPayFlow(context, PayFlow.mobileSend);
+      case 'scan':
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ScanQrScreen()));
       case 'merchant':
         openPayFlow(context, PayFlow.merchant);
       case 'receive':

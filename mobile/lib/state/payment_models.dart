@@ -51,9 +51,17 @@ class PaymentRequest {
     this.recipientPhone,
     this.merchantCode,
     this.paymentMethodId,
+    this.qrToken,
+    this.checkoutToken,
   });
 
   final PayFlow flow;
+
+  /// From a scanned one-off merchant code: ties the payment to that code (paid once, exact amount).
+  final String? qrToken;
+
+  /// From a scanned POS or checkout code: the payment request this pays.
+  final String? checkoutToken;
 
   /// Decimal string as typed, e.g. "25000".
   final String amount;
@@ -66,7 +74,66 @@ class PaymentRequest {
         if (recipientPhone != null) 'recipientPhone': recipientPhone,
         if (merchantCode != null) 'merchantCode': merchantCode,
         if (paymentMethodId != null) 'paymentMethodId': paymentMethodId,
+        if (qrToken != null) 'qrToken': qrToken,
       };
+}
+
+/// What a scanned QR code turned out to be (POST /v1/payments/qr/resolve).
+sealed class ScannedCode {
+  const ScannedCode();
+
+  factory ScannedCode.fromJson(Map<String, dynamic> j) => switch (j['kind']) {
+        'PERSON' => ScannedPerson(j['phone'] as String),
+        'MERCHANT' => ScannedMerchant(
+            merchantCode: j['merchantCode'] as String,
+            merchantName: j['merchantName'] as String,
+            verified: j['verified'] as bool? ?? false,
+            amount: j['amount'] as String?,
+            qrToken: j['qrToken'] as String?,
+          ),
+        'PAYMENT_REQUEST' => ScannedPaymentRequest(
+            checkoutToken: j['checkoutToken'] as String,
+            merchantCode: j['merchantCode'] as String,
+            merchantName: j['merchantName'] as String,
+            verified: j['verified'] as bool? ?? false,
+            amount: j['amount'] as String,
+            description: j['description'] as String?,
+          ),
+        _ => throw const FormatException('This QR code could not be read. Try again or enter the code instead.'),
+      };
+}
+
+class ScannedPerson extends ScannedCode {
+  const ScannedPerson(this.phone);
+  final String phone;
+}
+
+class ScannedMerchant extends ScannedCode {
+  const ScannedMerchant({required this.merchantCode, required this.merchantName, required this.verified, this.amount, this.qrToken});
+  final String merchantCode;
+  final String merchantName;
+  final bool verified;
+
+  /// Set when the merchant asked for an exact amount; the customer cannot change it.
+  final String? amount;
+  final String? qrToken;
+}
+
+class ScannedPaymentRequest extends ScannedCode {
+  const ScannedPaymentRequest({
+    required this.checkoutToken,
+    required this.merchantCode,
+    required this.merchantName,
+    required this.verified,
+    required this.amount,
+    this.description,
+  });
+  final String checkoutToken;
+  final String merchantCode;
+  final String merchantName;
+  final bool verified;
+  final String amount;
+  final String? description;
 }
 
 class Quote {

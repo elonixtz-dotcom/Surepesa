@@ -10,6 +10,7 @@ import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
 import '../../state/card_models.dart';
 import '../../widgets/receipt_tile.dart';
+import '../../widgets/card_stage.dart';
 import '../../widgets/virtual_card_face.dart';
 import '../pay/pay_widgets.dart';
 import '../pay/pin_sheet.dart';
@@ -257,7 +258,11 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 200),
           switchInCurve: Curves.easeOutCubic,
-          child: VirtualCardFace(key: ValueKey(d != null), card: card, details: d),
+          child: CardStage(
+            key: ValueKey(d != null),
+            muted: card.isClosed || card.status == 'FAILED',
+            child: VirtualCardFace(card: card, details: d),
+          ),
         ),
         const SizedBox(height: 10),
         if (d != null)
