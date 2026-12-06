@@ -12,6 +12,7 @@ import { verifyPin } from '../services/pin.service';
 import { displayMoney, loadReceipt, maskPhone, minorUnitsOf, presentReceipt, railName, receiptInclude, registeredName } from '../services/receipt.service';
 import { getOrCreateUserWallet } from '../services/wallet.service';
 import { resolveScannedCode } from '../services/qr-resolve.service';
+import { lookupRecipient, mobileAccountHolder } from '../services/recipient.service';
 import { payIntentWithWallet } from '../modules/gateway/gateway.service';
 
 /**
@@ -29,6 +30,7 @@ paymentsRouter.use(requireAuth);
 
 const phone = z.string().regex(/^\+255[67]\d{8}$/, 'Use the format +2557XXXXXXXX');
 const decimalAmount = z.string().trim().min(1).max(20);
+const MOBILE_MONEY_PROVIDERS = ['MPESA_TZ', 'AIRTEL_TZ', 'YAS_TZ', 'HALOPESA'] as const;
 const pin = z.string().regex(/^\d{4,6}$/, 'Enter your 4 to 6 digit PIN');
 
 function idempotencyKey(req: Request): string {
@@ -75,6 +77,19 @@ async function receipt(txn: Transaction, userId: string) {
   return loadReceipt(txn.id, userId);
 }
 
+// ───────────────────────── Recipient lookup ─────────────────────────
+
+const recipientSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('P2P_TRANSFER'), recipientPhone: phone }),
+  z.object({ type: z.literal('MOBILE_PAYOUT'), recipientPhone: phone, network: z.enum(MOBILE_MONEY_PROVIDERS) }),
+  z.object({ type: z.literal('MERCHANT_PAYMENT'), merchantCode: z.string().trim().min(3).max(20) }),
+]);
+
+/** The name behind a number or merchant code, shown before the amount. No money moves; no PIN. */
+paymentsRouter.post('/payments/recipient', async (req, res) => {
+  res.json(await lookupRecipient(req.user!.id, recipientSchema.parse(req.body)));
+});
+
 // ───────────────────────── Quote ─────────────────────────
 
 const quoteSchema = z.discriminatedUnion('type', [
@@ -82,7 +97,7 @@ const quoteSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('MERCHANT_PAYMENT'), merchantCode: z.string().trim().min(3).max(20), amount: decimalAmount }),
   z.object({ type: z.literal('WITHDRAWAL'), paymentMethodId: z.string().uuid(), amount: decimalAmount }),
   z.object({ type: z.literal('DEPOSIT'), paymentMethodId: z.string().uuid(), amount: decimalAmount }),
-  z.object({ type: z.literal('MOBILE_PAYOUT'), recipientPhone: phone, amount: decimalAmount }),
+  z.object({ type: z.literal('MOBILE_PAYOUT'), recipientPhone: phone, amount: decimalAmount, network: z.enum(MOBILE_MONEY_PROVIDERS).optional() }),
 ]);
 
 /** What the confirmation screen shows. Moves no money and needs no PIN. */
@@ -109,7 +124,9 @@ paymentsRouter.post('/payments/quote', async (req, res) => {
       break;
     }
     case 'MOBILE_PAYOUT':
-      recipient = { name: 'Mobile money', account: maskPhone(input.recipientPhone) };
+      recipient = input.network
+        ? await mobileAccountHolder(input.network, input.recipientPhone)
+        : { name: 'Mobile money', account: maskPhone(input.recipientPhone) };
       break;
     default: {
       const method = await ownMethod(userId, input.paymentMethodId);
@@ -159,12 +176,13 @@ paymentsRouter.post('/payments/send', async (req, res) => {
 });
 
 paymentsRouter.post('/payments/send-mobile', async (req, res) => {
-  const input = z.object({ recipientPhone: phone, amount: decimalAmount, pin }).parse(req.body);
+  // network: the one the sender picked (Vodacom M-Pesa, Airtel Money...), kept on the receipt.
+  const input = z.object({ recipientPhone: phone, amount: decimalAmount, pin, network: z.enum(MOBILE_MONEY_PROVIDERS).optional() }).parse(req.body);
   const key = idempotencyKey(req);
   const amount = await toMinor(input.amount, 'TZS');
   if (amount < 10_000n || amount > 1_000_000_000n) throw new AppError('INVALID_AMOUNT', 'Mobile money transfers must be between TZS 100 and TZS 10,000,000', 400);
   await verifyPin(req.user!.id, input.pin);
-  const txn = await sendMobileMoney({ userId: req.user!.id, phone: input.recipientPhone, amount, idempotencyKey: key });
+  const txn = await sendMobileMoney({ userId: req.user!.id, phone: input.recipientPhone, amount, idempotencyKey: key, network: input.network });
   res.status(201).json(await receipt(txn, req.user!.id));
 });
 
@@ -308,7 +326,7 @@ paymentsRouter.get('/transactions/:reference', async (req, res) => {
 
 // ───────────────────────── Payment methods ─────────────────────────
 
-const MOBILE_MONEY_PROVIDERS = ['MPESA_TZ', 'AIRTEL_TZ', 'YAS_TZ', 'HALOPESA'] as const;
+
 
 paymentsRouter.get('/payment-methods', async (req, res) => {
   const methods = await prisma.paymentMethod.findMany({

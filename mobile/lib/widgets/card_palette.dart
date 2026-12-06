@@ -170,3 +170,79 @@ class _ChipPainter extends CustomPainter {
   @override
   bool shouldRepaint(_ChipPainter old) => false;
 }
+
+/// The colour choice tucked into one settings row: the current swatch and name, and the
+/// swatches only once the row is opened. A pick folds it away again.
+class CardColourSetting extends StatefulWidget {
+  const CardColourSetting({super.key, required this.selected, required this.onChanged});
+
+  final String selected;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  State<CardColourSetting> createState() => _CardColourSettingState();
+}
+
+class _CardColourSettingState extends State<CardColourSetting> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = CardPalette.of(widget.selected);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          button: true,
+          expanded: _open,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: widget.onChanged == null ? null : () => setState(() => _open = !_open),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: p.swatch,
+                    border: Border.all(color: Colors.white, width: 2),
+                    boxShadow: [BoxShadow(color: p.lights[0].withValues(alpha: 0.35), blurRadius: 10, offset: const Offset(0, 3))],
+                  ),
+                ),
+                const SizedBox(width: 14),
+                const Expanded(child: Text('Card colour', style: TextStyle(fontWeight: FontWeight.w700))),
+                Text(p.label, style: const TextStyle(color: Color(0xFF6B5B52), fontWeight: FontWeight.w600)),
+                const SizedBox(width: 4),
+                AnimatedRotation(
+                  turns: _open ? 0.25 : 0,
+                  duration: const Duration(milliseconds: 200),
+                  child: const Icon(Icons.chevron_right_rounded),
+                ),
+              ]),
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _open
+              ? Padding(
+                  padding: const EdgeInsets.only(left: 4, top: 4, bottom: 10),
+                  child: CardColourPicker(
+                    selected: widget.selected,
+                    onChanged: (c) {
+                      widget.onChanged?.call(c);
+                      setState(() => _open = false);
+                    },
+                  ),
+                )
+              : const SizedBox(width: double.infinity),
+        ),
+      ],
+    );
+  }
+}

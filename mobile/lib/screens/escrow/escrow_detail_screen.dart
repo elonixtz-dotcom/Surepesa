@@ -4,6 +4,7 @@ import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import '../../state/escrow_models.dart';
+import '../../state/funds.dart';
 import '../../widgets/common.dart';
 import '../pay/pay_widgets.dart';
 
@@ -45,11 +46,12 @@ class _EscrowDetailScreenState extends State<EscrowDetailScreen> {
   }
 
   Future<void> _run(Future<EscrowCaseView> Function() action, {String? done}) async {
+    final app = AppScope.read(context);
     setState(() => _busy = true);
     try {
       await action();
       await _load();
-      await AppScope.read(context).paymentMade();
+      await app.paymentMade();
       if (done != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(done)));
       }
@@ -61,6 +63,15 @@ class _EscrowDetailScreenState extends State<EscrowDetailScreen> {
   }
 
   Future<void> _fund() async {
+    final d = _deal;
+    if (d != null) {
+      // Funding moves the full amount out of the wallet now: refuse it before the PIN if it isn't there.
+      final short = shortfallMessage(AppScope.read(context).me?.walletIn(d.currencyCode), decimalOf(BigInt.parse(d.amountMinor)));
+      if (short != null) {
+        showError(context, short);
+        return;
+      }
+    }
     final pin = await _askPin();
     if (pin == null) return;
     await _run(() => AppScope.read(context).escrow.fund(widget.caseId, pin: pin), done: 'Funds secured in escrow');
@@ -126,6 +137,7 @@ class _EscrowDetailScreenState extends State<EscrowDetailScreen> {
       if (ok == true && mounted) showError(context, 'Describe the problem in at least 10 characters');
       return;
     }
+    if (!mounted) return;
     setState(() => _busy = true);
     try {
       await AppScope.read(context).escrow.openDispute(widget.caseId, reason: reason.text.trim(), requestedOutcome: outcome);

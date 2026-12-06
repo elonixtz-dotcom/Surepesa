@@ -6,6 +6,7 @@ import '../../core/theme.dart';
 import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
 import '../../state/bill_models.dart';
+import '../../state/funds.dart';
 import '../../widgets/common.dart';
 import '../pay/pay_widgets.dart';
 import '../pay/pin_sheet.dart';
@@ -85,6 +86,12 @@ class _BillPayScreenState extends State<BillPayScreen> {
       setState(() => _error = i.minAmount != null && i.maxAmount != null
           ? 'Enter an amount from ${i.minAmount!.formatted} to ${i.maxAmount!.formatted}'
           : 'Enter a valid amount');
+      return;
+    }
+    final short = shortfallMessage(AppScope.read(context).me?.walletIn('TZS'), amount);
+    if (short != null) {
+      HapticFeedback.mediumImpact();
+      setState(() => _error = short);
       return;
     }
     setState(() => _error = null);
@@ -168,7 +175,8 @@ class _BillPayScreenState extends State<BillPayScreen> {
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
                 labelText: 'Amount (TZS)',
-                helperText: i.minAmount != null && i.maxAmount != null ? 'From ${i.minAmount!.formatted} to ${i.maxAmount!.formatted}' : null,
+                helperText:
+                    i.minAmount != null && i.maxAmount != null ? 'From ${i.minAmount!.formatted} to ${i.maxAmount!.formatted}' : null,
               ),
             ),
           ],

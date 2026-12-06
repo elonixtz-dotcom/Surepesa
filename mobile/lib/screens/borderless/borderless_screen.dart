@@ -4,6 +4,7 @@ import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import '../../state/borderless_models.dart';
+import '../../state/funds.dart';
 import '../../widgets/common.dart';
 import '../pay/pay_widgets.dart';
 
@@ -79,6 +80,14 @@ class _BorderlessScreenState extends State<BorderlessScreen> {
   Future<void> _send() async {
     final quote = _quote;
     if (quote == null) return;
+    // The fee is charged on top of the amount sent: the wallet must hold both.
+    final need = BigInt.parse(quote.sourceAmountMinor) + BigInt.parse(quote.feeMinor);
+    final wallet = AppScope.read(context).me?.walletIn(quote.sourceCurrency);
+    final short = shortfallMessage(wallet, decimalOf(need), includingFee: true);
+    if (short != null) {
+      showError(context, short);
+      return;
+    }
     if (!RegExp(r'^\+255[67]\d{8}$').hasMatch(_recipient.text.trim())) {
       showError(context, 'Enter the recipient phone as +2557XXXXXXXX');
       return;
@@ -101,7 +110,7 @@ class _BorderlessScreenState extends State<BorderlessScreen> {
         ],
       ),
     );
-    if (pin == null || pin.isEmpty) return;
+    if (!mounted || pin == null || pin.isEmpty) return;
     setState(() => _busy = true);
     try {
       final api = AppScope.read(context).borderless;
@@ -140,7 +149,8 @@ class _BorderlessScreenState extends State<BorderlessScreen> {
               else if (_corridors!.isEmpty)
                 const InfoNotice(text: 'No cross-border corridors are available yet.')
               else ...[
-                const InfoNotice(text: 'Rates and fees are locked into your quote for 5 minutes. The recipient gets exactly the quoted amount.'),
+                const InfoNotice(
+                    text: 'Rates and fees are locked into your quote for 5 minutes. The recipient gets exactly the quoted amount.'),
                 const SizedBox(height: 16),
                 SpCard(
                   child: Column(

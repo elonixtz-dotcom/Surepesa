@@ -29,7 +29,7 @@ class ProfileScreen extends StatelessWidget {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: EdgeInsets.zero,
+        padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom), // clear the glass tab bar
         children: [
           SolaraHero(
             title: 'Profile',
@@ -43,12 +43,10 @@ class ProfileScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(me.displayName,
-                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: SpColors.onNight)),
+                        Text(me.displayName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: SpColors.onNight)),
                         const SizedBox(height: 2),
                         Text(maskPhone(me.phoneNumber) ?? '', style: const TextStyle(color: SpColors.onNightSoft)),
-                        if (me.email != null)
-                          Text(me.email!, style: const TextStyle(color: Color(0x80FFE6D6), fontSize: 12)),
+                        if (me.email != null) Text(me.email!, style: const TextStyle(color: Color(0x80FFE6D6), fontSize: 12)),
                         const SizedBox(height: 8),
                         StatusPill(label: kycLabel, tone: kycTone),
                       ],
@@ -63,69 +61,70 @@ class ProfileScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-          const SizedBox(height: 20),
-          const SectionHeader(title: 'Security', caps: true),
-          const SizedBox(height: 8),
-          SpCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                _Tile(
-                  icon: Icons.pin_outlined,
-                  title: 'Change PIN',
-                  subtitle: 'Used to confirm every payment',
-                  onTap: () => _push(context, const SetPinScreen(changing: true)),
+                const SizedBox(height: 20),
+                const SectionHeader(title: 'Security', caps: true),
+                const SizedBox(height: 8),
+                SpCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      _Tile(
+                        icon: Icons.pin_outlined,
+                        title: 'Change PIN',
+                        subtitle: 'Used to confirm every payment',
+                        onTap: () => _push(context, const SetPinScreen(changing: true)),
+                      ),
+                      if (!kIsWeb) ...[
+                        const Divider(height: 1, indent: 64),
+                        _BiometricTile(),
+                      ],
+                      const Divider(height: 1, indent: 64),
+                      _Tile(
+                        icon: Icons.verified_user_outlined,
+                        title: 'Identity verification',
+                        trailing: StatusPill(label: kycLabel, tone: kycTone),
+                        onTap: () => _push(context, const VerifyScreen()),
+                      ),
+                    ],
+                  ),
                 ),
-                if (!kIsWeb) ...[
-                  const Divider(height: 1, indent: 64),
-                  _BiometricTile(),
-                ],
-                const Divider(height: 1, indent: 64),
-                _Tile(
-                  icon: Icons.verified_user_outlined,
-                  title: 'Identity verification',
-                  trailing: StatusPill(label: kycLabel, tone: kycTone),
-                  onTap: () => _push(context, const VerifyScreen()),
+                const SizedBox(height: 20),
+                const SectionHeader(title: 'Money', caps: true),
+                const SizedBox(height: 8),
+                SpCard(
+                  padding: EdgeInsets.zero,
+                  child: _Tile(
+                    icon: Icons.account_balance_outlined,
+                    title: 'Linked mobile money',
+                    subtitle: 'Numbers you add money from and withdraw to',
+                    onTap: () => _push(context, const LinkedAccountsScreen()),
+                  ),
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 20),
-          const SectionHeader(title: 'Money', caps: true),
-          const SizedBox(height: 8),
-          SpCard(
-            padding: EdgeInsets.zero,
-            child: _Tile(
-              icon: Icons.account_balance_outlined,
-              title: 'Linked mobile money',
-              subtitle: 'Numbers you add money from and withdraw to',
-              onTap: () => _push(context, const LinkedAccountsScreen()),
-            ),
-          ),
-          const SizedBox(height: 20),
-          const SectionHeader(title: 'Help', caps: true),
-          const SizedBox(height: 8),
-          SpCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                _Tile(icon: Icons.support_agent_rounded, title: 'Contact support', onTap: () => _push(context, const SupportScreen())),
-                const Divider(height: 1, indent: 64),
-                _Tile(icon: Icons.description_outlined, title: 'Terms and privacy', onTap: () => _push(context, const TermsScreen())),
-              ],
-            ),
-          ),
-          const SizedBox(height: 20),
-          OutlinedButton.icon(
-            onPressed: () => app.signOut(),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: SpColors.negative,
-              side: const BorderSide(color: SpColors.border),
-              minimumSize: const Size.fromHeight(52),
-            ),
-            icon: const Icon(Icons.logout_rounded),
-            label: const Text('Sign out'),
-          ),
+                const SizedBox(height: 20),
+                const SectionHeader(title: 'Help', caps: true),
+                const SizedBox(height: 8),
+                SpCard(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      _Tile(
+                          icon: Icons.support_agent_rounded, title: 'Contact support', onTap: () => _push(context, const SupportScreen())),
+                      const Divider(height: 1, indent: 64),
+                      _Tile(icon: Icons.description_outlined, title: 'Terms and privacy', onTap: () => _push(context, const TermsScreen())),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+                OutlinedButton.icon(
+                  onPressed: () => app.signOut(),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: SpColors.negative,
+                    side: const BorderSide(color: SpColors.border),
+                    minimumSize: const Size.fromHeight(52),
+                  ),
+                  icon: const Icon(Icons.logout_rounded),
+                  label: const Text('Sign out'),
+                ),
               ],
             ),
           ),
@@ -135,8 +134,7 @@ class ProfileScreen extends StatelessWidget {
   }
 }
 
-void _push(BuildContext context, Widget screen) =>
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));
+void _push(BuildContext context, Widget screen) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));
 
 /// Fingerprint / face unlock toggle (native only). Turning it on asks the device
 /// to prove the biometric once; payments still confirm with the PIN.
@@ -176,8 +174,7 @@ class _BiometricTileState extends State<_BiometricTile> {
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
       leading: const IconChip(icon: Icons.fingerprint_rounded, color: SpColors.ink2, background: SpColors.line),
       title: const Text('Fingerprint unlock', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-      subtitle: const Text('Open SurePesa without typing your PIN',
-          style: TextStyle(fontSize: 12, color: SpColors.inkMuted)),
+      subtitle: const Text('Open SurePesa without typing your PIN', style: TextStyle(fontSize: 12, color: SpColors.inkMuted)),
       trailing: Switch(value: app.biometricUnlock, onChanged: _busy ? null : _toggle),
     );
   }

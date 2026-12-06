@@ -9,6 +9,7 @@ import '../../services/api_client.dart';
 import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
 import '../../state/card_models.dart';
+import '../../state/funds.dart';
 import '../../widgets/receipt_tile.dart';
 import '../../widgets/card_back.dart';
 import '../../widgets/card_palette.dart';
@@ -121,11 +122,25 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
     final amount = await _askAmount(toCard ? 'Add money to ${card.nickname}' : 'Move back to your wallet');
     if (amount == null || !mounted) return;
     final app = AppScope.read(context);
+    final wallet = app.me?.walletIn('TZS');
+    // Loading more than the wallet holds would only fail: stop before the PIN.
+    final short = toCard ? shortfallMessage(wallet, amount) : null;
+    if (short != null) {
+      HapticFeedback.mediumImpact();
+      _toast(short);
+      return;
+    }
     var summary = toCard ? 'Load TZS $amount onto ${card.nickname}' : 'Move TZS $amount to your wallet';
     if (toCard) {
       try {
         final (quoted, fee, total) = await app.cards.loadQuote(card.id, amount: amount);
         if (!mounted) return;
+        final withFee = shortfallMessage(wallet, total.value, includingFee: true);
+        if (withFee != null) {
+          HapticFeedback.mediumImpact();
+          _toast(withFee);
+          return;
+        }
         summary = 'Load ${quoted.formatted} onto ${card.nickname}\nFee ${fee.formatted} · Total ${total.formatted}';
       } catch (_) {
         // The quote is advisory; if it fails the load still discloses the plain amount.
@@ -237,7 +252,6 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
     return showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => Padding(
         padding: EdgeInsets.fromLTRB(24, 20, 24, 24 + MediaQuery.of(ctx).viewInsets.bottom),
@@ -353,11 +367,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
             onTap: _busy ? null : _toggleFreeze,
           ),
           const SizedBox(height: 6),
-          Text('Card colour · ${CardPalette.of(card.colour).label}',
-              style: const TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink)),
-          const SizedBox(height: 10),
-          CardColourPicker(selected: card.colour, onChanged: _setColour),
-          const SizedBox(height: 12),
+          CardColourSetting(selected: card.colour, onChanged: _setColour),
           _SettingTile(
             icon: Icons.speed_rounded,
             title: 'Limit per purchase',

@@ -1,15 +1,16 @@
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
+import 'glass.dart';
 
-/// Flat ground behind every screen (the Ledger look has no gradient washes).
+/// The glass backdrop, for screens that are not page routes of their own.
 class GradientBackground extends StatelessWidget {
   const GradientBackground({super.key, required this.child});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => ColoredBox(color: SpColors.ground, child: child);
+  Widget build(BuildContext context) => GlassBackdrop(child: child);
 }
 
 /// The SurePesa wordmark: a gradient monogram and the name.
@@ -56,11 +57,12 @@ class SpCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: SpColors.surface,
-      borderRadius: BorderRadius.circular(SpRadii.card),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(onTap: onTap, child: Padding(padding: padding, child: child)),
+    // Frosted glass over the page backdrop.
+    return GlassPanel(
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(onTap: onTap, child: Padding(padding: padding, child: child)),
+      ),
     );
   }
 }

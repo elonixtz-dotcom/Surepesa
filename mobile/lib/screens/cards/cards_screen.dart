@@ -171,7 +171,7 @@ class _CardsScreenState extends State<CardsScreen> {
               color: SpColors.teal,
               onRefresh: _load,
               child: ListView(
-                padding: EdgeInsets.zero,
+                padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom), // clear the glass tab bar
                 children: [
                   SolaraHero(
                     title: 'Cards',

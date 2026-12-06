@@ -85,23 +85,22 @@ class _GoalPlannerScreenState extends State<GoalPlannerScreen> {
     return DateTime(month.year, month.month, now.day > last ? last : now.day);
   }
 
-  String _dateString(DateTime date) =>
-      '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+  String _dateString(DateTime date) => '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
   String _money(BigInt amount) => formatMinorUnits(amount.toString(), 'TZS');
 
   String get _modelLabel => switch (_model) {
-    'CUSTOM' => 'Customized monthly commitments',
-    'GROUP_LUMP_SUM' => 'Collective lump sum',
-    _ => 'Equal monthly commitments',
-  };
+        'CUSTOM' => 'Customized monthly commitments',
+        'GROUP_LUMP_SUM' => 'Collective lump sum',
+        _ => 'Equal monthly commitments',
+      };
 
   String get _rules => switch (_policy) {
-    'INDIVIDUAL_ALLOCATION' => 'Members may release only their own confirmed allocation to their own wallet.',
-    'JOINT_APPROVAL' => 'Every designated approver other than the requester must approve a release.',
-    'DIRECT_PAYMENT' => 'Funds go directly to a verified merchant after the required majority approval.',
-    _ => 'A strict majority of active members must agree, counting the requester as one vote.',
-  };
+        'INDIVIDUAL_ALLOCATION' => 'Members may release only their own confirmed allocation to their own wallet.',
+        'JOINT_APPROVAL' => 'Every designated approver other than the requester must approve a release.',
+        'DIRECT_PAYMENT' => 'Funds go directly to a verified merchant after the required majority approval.',
+        _ => 'A strict majority of active members must agree, counting the requester as one vote.',
+      };
 
   @override
   void dispose() {
@@ -173,9 +172,7 @@ class _GoalPlannerScreenState extends State<GoalPlannerScreen> {
         expectedPerMemberMinor: model == 'EQUAL' ? monthly!.toString() : null,
         contributionModel: model,
         planPeriods: periods,
-        commitments: allocations.entries
-            .map((entry) => {'userId': entry.key, 'amount': entry.value.toString()})
-            .toList(),
+        commitments: allocations.entries.map((entry) => {'userId': entry.key, 'amount': entry.value.toString()}).toList(),
         releasePolicy: policy,
         approverUserIds: policy == 'JOINT_APPROVAL' ? approvers : [],
       );
@@ -197,7 +194,8 @@ class _GoalPlannerScreenState extends State<GoalPlannerScreen> {
       bottom: BusyButton(label: 'Review goal and rules', busy: _busy, onPressed: _create),
       children: [
         const InfoNotice(
-          text: 'Choose a contribution plan. Commitments are not automatic debits. Every payment requires authorization. All funds are simulated.',
+          text:
+              'Choose a contribution plan. Commitments are not automatic debits. Every payment requires authorization. All funds are simulated.',
         ),
         const SizedBox(height: 16),
         Form(
@@ -222,7 +220,7 @@ class _GoalPlannerScreenState extends State<GoalPlannerScreen> {
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                value: _model,
+                initialValue: _model,
                 isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Contribution model'),
                 items: const [
@@ -253,9 +251,7 @@ class _GoalPlannerScreenState extends State<GoalPlannerScreen> {
                     keyboardType: TextInputType.number,
                     decoration: InputDecoration(labelText: "${member.name ?? 'Circle member'} · monthly TZS"),
                     onChanged: (_) => setState(() {}),
-                    validator: (value) => _customMinor(value ?? '') == null
-                        ? 'Enter a nonnegative whole shilling amount'
-                        : null,
+                    validator: (value) => _customMinor(value ?? '') == null ? 'Enter a nonnegative whole shilling amount' : null,
                   ),
               if (_model == 'GROUP_LUMP_SUM')
                 const Text('Members contribute voluntarily toward the collective target by the target date. No fixed individual amount.'),
@@ -281,7 +277,7 @@ class _GoalPlannerScreenState extends State<GoalPlannerScreen> {
                 ),
               const SizedBox(height: 20),
               DropdownButtonFormField<String>(
-                value: _policy,
+                initialValue: _policy,
                 isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Withdrawal rules'),
                 items: const [

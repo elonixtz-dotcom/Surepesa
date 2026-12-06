@@ -90,13 +90,12 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: SpColors.ground,
+      backgroundColor: Colors.transparent,
       body: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Container(
-              color: SpColors.ground,
               padding: EdgeInsets.fromLTRB(24, MediaQuery.paddingOf(context).top + 32, 24, 32),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -109,9 +108,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    _signUp
-                        ? 'Send money, pay merchants and pay your bills.'
-                        : 'Sign in to send money, pay merchants and pay your bills.',
+                    _signUp ? 'Send money, pay merchants and pay your bills.' : 'Sign in to send money, pay merchants and pay your bills.',
                     style: const TextStyle(color: SpColors.ink2, fontSize: 15, height: 1.5),
                   ),
                 ],
