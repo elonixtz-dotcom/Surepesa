@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../src/lib/prisma';
-import { deposit, payMerchant, refundPayment, reverseTransaction, SYSTEM } from '../src/services/payment.service';
+import { deposit, payMerchant, refundPayment, reverseTransaction, sendMobileMoney, SYSTEM } from '../src/services/payment.service';
 import { businessDayRange, businessDayLabel } from '../src/lib/business-day';
 import { setPin } from '../src/services/pin.service';
 import { getOrCreateUserWallet } from '../src/services/wallet.service';
@@ -93,6 +93,18 @@ const businessBalance = async (businessId: string) =>
 describe.skipIf(!hasDb)('MVP V2 journeys (database)', () => {
   afterAll(async () => {
     await prisma.$disconnect();
+  });
+
+  describe('send to a mobile network', () => {
+    it('keeps the network the sender picked on the transfer', async () => {
+      const sender = await fundedUser(50_000);
+      const to = phone();
+      const txn = await sendMobileMoney({ userId: sender.id, phone: to, amount: TZS(10_000), idempotencyKey: randomUUID(), network: 'AIRTEL_TZ' });
+      expect(txn.status).toBe('SUCCESS');
+      const stored = await prisma.transaction.findUniqueOrThrow({ where: { id: txn.id } });
+      expect(stored.description).toBe(`Airtel Money to ${to}`);
+      expect(stored.metadata).toMatchObject({ recipientPhone: to, network: 'AIRTEL_TZ' });
+    });
   });
 
   describe('bills with automatic inquiry', () => {

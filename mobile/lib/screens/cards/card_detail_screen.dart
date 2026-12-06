@@ -352,11 +352,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
             onTap: _busy ? null : _toggleFreeze,
           ),
           const SizedBox(height: 6),
-          Text('Card colour · ${CardPalette.of(card.colour).label}',
-              style: const TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink)),
-          const SizedBox(height: 10),
-          CardColourPicker(selected: card.colour, onChanged: _setColour),
-          const SizedBox(height: 12),
+          CardColourSetting(selected: card.colour, onChanged: _setColour),
           _SettingTile(
             icon: Icons.speed_rounded,
             title: 'Limit per purchase',

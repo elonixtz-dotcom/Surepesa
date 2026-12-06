@@ -16,6 +16,7 @@ import 'circles/circles_screen.dart';
 import 'notifications_screen.dart';
 import 'pushbill/pushbill_list_screen.dart';
 import 'pay/pay_form_screen.dart';
+import 'pay/send_money_screen.dart';
 import 'pay/scan_qr_screen.dart';
 import 'verify_screen.dart';
 
@@ -154,10 +155,12 @@ class _QuickActions extends StatelessWidget {
               chipSize: 50,
               labelSize: 12,
               maxLines: 1,
-              onTap: () => flow == PayFlow.merchant
-                  // Pay opens the camera: scanning is the quickest way to pay a shop.
-                  ? Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ScanQrScreen()))
-                  : openPayFlow(context, flow),
+              onTap: () => switch (flow) {
+                // Send opens every way to send; Pay opens the camera, the quickest way to pay a shop.
+                PayFlow.mobileSend => openSendMoney(context),
+                PayFlow.merchant => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ScanQrScreen())),
+                _ => openPayFlow(context, flow),
+              },
             ),
           ),
       ],

@@ -102,11 +102,8 @@ class _CreateCardScreenState extends State<CreateCardScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              Text('Card colour · ${CardPalette.of(_colour).label}',
-                  style: const TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink)),
-              const SizedBox(height: 10),
-              CardColourPicker(selected: _colour, onChanged: (c) => setState(() => _colour = c)),
-              const SizedBox(height: 20),
+              CardColourSetting(selected: _colour, onChanged: (c) => setState(() => _colour = c)),
+              const SizedBox(height: 12),
               TextFormField(
                 controller: _name,
                 maxLength: 30,

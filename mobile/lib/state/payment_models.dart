@@ -5,8 +5,7 @@ library;
 class Money {
   const Money({required this.value, required this.formatted});
 
-  factory Money.fromJson(Map<String, dynamic> j) =>
-      Money(value: j['value'] as String, formatted: j['formatted'] as String);
+  factory Money.fromJson(Map<String, dynamic> j) => Money(value: j['value'] as String, formatted: j['formatted'] as String);
 
   final String value;
   final String formatted;
@@ -16,8 +15,7 @@ class Money {
 class Party {
   const Party({this.name, this.account});
 
-  factory Party.fromJson(Map<String, dynamic> j) =>
-      Party(name: j['name'] as String?, account: j['account'] as String?);
+  factory Party.fromJson(Map<String, dynamic> j) => Party(name: j['name'] as String?, account: j['account'] as String?);
 
   final String? name;
 
@@ -53,9 +51,13 @@ class PaymentRequest {
     this.paymentMethodId,
     this.qrToken,
     this.checkoutToken,
+    this.network,
   });
 
   final PayFlow flow;
+
+  /// For mobile money: the network the sender picked (MPESA_TZ, AIRTEL_TZ, YAS_TZ, HALOPESA).
+  final String? network;
 
   /// From a scanned one-off merchant code: ties the payment to that code (paid once, exact amount).
   final String? qrToken;
@@ -75,6 +77,7 @@ class PaymentRequest {
         if (merchantCode != null) 'merchantCode': merchantCode,
         if (paymentMethodId != null) 'paymentMethodId': paymentMethodId,
         if (qrToken != null) 'qrToken': qrToken,
+        if (network != null) 'network': network,
       };
 }
 
@@ -175,8 +178,7 @@ class Quote {
 class RailRef {
   const RailRef({required this.name, this.reference});
 
-  factory RailRef.fromJson(Map<String, dynamic> j) =>
-      RailRef(name: j['name'] as String, reference: j['reference'] as String?);
+  factory RailRef.fromJson(Map<String, dynamic> j) => RailRef(name: j['name'] as String, reference: j['reference'] as String?);
 
   /// "M-Pesa", "Airtel Money"...
   final String name;

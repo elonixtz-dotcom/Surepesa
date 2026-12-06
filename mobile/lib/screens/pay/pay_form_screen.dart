@@ -4,23 +4,33 @@ import 'package:flutter/services.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../state/app_state.dart';
+import '../../state/networks.dart';
 import '../../state/payment_models.dart';
 import '../../widgets/common.dart';
-import '../linked_accounts_screen.dart';
-import 'confirm_screen.dart';
-import 'pay_widgets.dart';
 import '../../widgets/keypad.dart';
+import '../../widgets/step_flow.dart';
+import '../linked_accounts_screen.dart';
+import 'pay_widgets.dart';
+import 'confirm_screen.dart';
 import 'scan_qr_screen.dart';
 
 void openPayFlow(BuildContext context, PayFlow flow) {
   Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PayFormScreen(flow: flow)));
 }
 
-/// Step 1 of every payment: who (phone, merchant code or linked account) and how much.
-/// Continue asks the server for a quote and opens the confirmation screen.
+/// A payment, one question at a time, the way USSD feels: who, then how much, then review.
+/// Between steps a short visible check runs (the number, then the quote), so the customer
+/// sees the money is being handled with care. Back goes to the previous step.
 class PayFormScreen extends StatefulWidget {
-  const PayFormScreen(
-      {super.key, required this.flow, this.initialTarget, this.qrToken, this.initialRecipientPhone, this.initialRecipientName});
+  const PayFormScreen({
+    super.key,
+    required this.flow,
+    this.initialTarget,
+    this.qrToken,
+    this.initialRecipientPhone,
+    this.initialRecipientName,
+    this.network,
+  });
 
   final PayFlow flow;
 
@@ -32,16 +42,24 @@ class PayFormScreen extends StatefulWidget {
   final String? initialRecipientPhone;
   final String? initialRecipientName;
 
+  /// For mobile money: the network picked on the Send money screen. When null, it is read
+  /// from the number's prefix.
+  final MobileNetwork? network;
+
   @override
   State<PayFormScreen> createState() => _PayFormScreenState();
 }
 
 class _PayFormScreenState extends State<PayFormScreen> {
-  final _form = GlobalKey<FormState>();
-  final _target = TextEditingController();
-  final _amount = TextEditingController();
-  bool _busy = false;
+  static const _labels = ['Recipient', 'Amount', 'Review'];
+
+  final _merchant = TextEditingController();
+  String _phone = ''; // national digits, as typed
+  String _amount = '';
+  int _step = 0;
+  bool _forward = true;
   String? _error;
+  bool _phoneLocked = false;
 
   List<PaymentMethod>? _methods;
   String? _methodId;
@@ -53,18 +71,28 @@ class _PayFormScreenState extends State<PayFormScreen> {
   void initState() {
     super.initState();
     final target = widget.initialTarget;
-    if (target != null) _target.text = flow.usesPhone ? target.replaceFirst(RegExp(r'^\+255'), '') : target;
+    if (target != null) {
+      if (flow.usesPhone) {
+        _phone = target.replaceFirst(RegExp(r'^\+255'), '');
+      } else {
+        _merchant.text = target;
+      }
+    }
     if (flow == PayFlow.send && widget.initialRecipientPhone != null) {
       final phone = toE164(widget.initialRecipientPhone!);
-      if (isTzMobile(phone)) _target.text = phone.substring(4);
+      if (isTzMobile(phone)) {
+        _phone = phone.substring(4);
+        _phoneLocked = true;
+      }
     }
+    // A scanned code or a Circle member already answers "who": start at the amount.
+    if (target != null || _phoneLocked) _step = 1;
     if (flow.usesLinkedAccount) _loadMethods();
   }
 
   @override
   void dispose() {
-    _target.dispose();
-    _amount.dispose();
+    _merchant.dispose();
     super.dispose();
   }
 
@@ -91,165 +119,293 @@ class _PayFormScreenState extends State<PayFormScreen> {
     if (mounted) await _loadMethods();
   }
 
-  PaymentRequest _request() {
-    final amount = _amount.text.trim();
-    return switch (flow) {
-      PayFlow.send || PayFlow.mobileSend => PaymentRequest(flow: flow, amount: amount, recipientPhone: toE164(_target.text)),
-      PayFlow.merchant => PaymentRequest(
-          flow: flow,
-          amount: amount,
-          merchantCode: _target.text.trim().toUpperCase(),
-          // A scanned code only counts while the customer keeps the merchant it named.
-          qrToken: _target.text.trim().toUpperCase() == widget.initialTarget?.toUpperCase() ? widget.qrToken : null,
-        ),
-      PayFlow.withdraw || PayFlow.deposit => PaymentRequest(flow: flow, amount: amount, paymentMethodId: _methodId),
-    };
+  String get _e164 => toE164(_phone);
+
+  /// The network for this payment: the one picked, or the one the number belongs to.
+  MobileNetwork? get _network => widget.network ?? (flow == PayFlow.mobileSend ? networkForPhone(_e164) : null);
+
+  PaymentRequest _request() => switch (flow) {
+        PayFlow.send => PaymentRequest(flow: flow, amount: _amount, recipientPhone: _e164),
+        PayFlow.mobileSend => PaymentRequest(flow: flow, amount: _amount, recipientPhone: _e164, network: _network?.id),
+        PayFlow.merchant => PaymentRequest(
+            flow: flow,
+            amount: _amount,
+            merchantCode: _merchant.text.trim().toUpperCase(),
+            // A scanned code only counts while the customer keeps the merchant it named.
+            qrToken: _merchant.text.trim().toUpperCase() == widget.initialTarget?.toUpperCase() ? widget.qrToken : null,
+          ),
+        PayFlow.withdraw || PayFlow.deposit => PaymentRequest(flow: flow, amount: _amount, paymentMethodId: _methodId),
+      };
+
+  void _go(int step) => setState(() {
+        _forward = step > _step;
+        _step = step;
+        _error = null;
+      });
+
+  /// What is wrong with the recipient, or null when it can go ahead.
+  String? _recipientProblem() {
+    switch (flow) {
+      case PayFlow.send:
+        return isTzMobile(_e164) ? null : 'Enter a valid Tanzanian mobile number';
+      case PayFlow.mobileSend:
+        if (!isTzMobile(_e164)) return 'Enter a valid Tanzanian mobile number';
+        final owner = networkForPhone(_e164);
+        if (owner == null) return 'We could not tell which network this number is on';
+        final picked = widget.network;
+        if (picked != null && picked.id != owner.id) {
+          return 'This is a ${owner.name} number. Go back and pick ${owner.wallet}, or check the number.';
+        }
+        return null;
+      case PayFlow.merchant:
+        return _merchant.text.trim().length < 3 ? 'Enter the merchant code' : null;
+      case PayFlow.withdraw:
+      case PayFlow.deposit:
+        return _methodId == null ? 'Link a mobile money account first' : null;
+    }
   }
 
-  Future<void> _continue() async {
-    setState(() => _error = null);
-    if (!_form.currentState!.validate()) return;
-    if (flow.usesLinkedAccount && _methodId == null) {
-      setState(() => _error = 'Link a mobile money account first');
+  Future<void> _submitRecipient() async {
+    final problem = _recipientProblem();
+    if (problem != null) {
+      HapticFeedback.mediumImpact();
+      setState(() => _error = problem);
+      return;
+    }
+    final (title, subtitle) = switch (flow) {
+      PayFlow.send => ('Checking number', 'Looking up the SurePesa account…'),
+      PayFlow.mobileSend => ('Checking number', 'Confirming the ${_network?.wallet ?? 'mobile money'} number…'),
+      PayFlow.merchant => ('Finding merchant', 'Checking the merchant code…'),
+      _ => ('Checking account', 'Confirming your linked account…'),
+    };
+    try {
+      await runStepProcess<void>(context, title: title, subtitle: subtitle, icon: Icons.person_search_rounded, task: () async {});
+      if (mounted) _go(1);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    }
+  }
+
+  Future<void> _submitAmount() async {
+    final value = num.tryParse(_amount);
+    if (value == null || value <= 0) {
+      HapticFeedback.mediumImpact();
+      setState(() => _error = 'Enter an amount greater than zero');
       return;
     }
     final request = _request();
-    setState(() => _busy = true);
     try {
-      final quote = await AppScope.read(context).payments.quote(request);
-      if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => ConfirmScreen(request: request, quote: quote)),
+      final quote = await runStepProcess(
+        context,
+        title: 'Preparing your payment',
+        subtitle: 'Verifying payment details and fees…',
+        icon: Icons.bolt_rounded,
+        task: () => AppScope.read(context).payments.quote(request),
       );
+      if (!mounted) return;
+      setState(() => _step = 2);
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ConfirmScreen(request: request, quote: quote)));
+      if (mounted) setState(() => _step = 1);
     } catch (e) {
-      // RECIPIENT_NOT_FOUND, MERCHANT_NOT_FOUND, SELF_TRANSFER, ACCOUNT_INVALID...: the server's words.
-      if (mounted) setState(() => _error = e.toString());
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      // RECIPIENT_NOT_FOUND, MERCHANT_NOT_FOUND, SELF_TRANSFER...: the server's words, on the step they belong to.
+      if (!mounted) return;
+      final text = e.toString();
+      final aboutRecipient = RegExp('RECIPIENT|MERCHANT|SELF|ACCOUNT|recipient|merchant|account', caseSensitive: false).hasMatch(text) &&
+          !RegExp('balance|limit|amount', caseSensitive: false).hasMatch(text);
+      if (aboutRecipient && !_phoneLocked && widget.initialTarget == null) _go(0);
+      setState(() => _error = text);
     }
   }
 
+  void _digit(String d) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _error = null;
+      if (_step == 0) {
+        if (_phone.length < 10) _phone += d;
+      } else if (_amount.length < 12 && !(_amount.isEmpty && d == '0')) {
+        _amount += d;
+      }
+    });
+  }
+
+  void _backspace() => setState(() {
+        _error = null;
+        if (_step == 0) {
+          if (_phone.isNotEmpty) _phone = _phone.substring(0, _phone.length - 1);
+        } else if (_amount.isNotEmpty) {
+          _amount = _amount.substring(0, _amount.length - 1);
+        }
+      });
+
+  void _clear() => setState(() => _step == 0 ? _phone = '' : _amount = '');
+
+  bool get _keypadStep => _step == 1 || (_step == 0 && flow.usesPhone && !_phoneLocked);
+
   @override
   Widget build(BuildContext context) {
-    final wallet = AppScope.of(context).me?.walletIn('TZS');
-    return PayScaffold(
-      title: flow.title,
-      bottom: BusyButton(label: flow == PayFlow.deposit ? 'Continue' : 'Review payment', busy: _busy, onPressed: _continue),
+    final canGoBack = _step == 1 && widget.initialTarget == null && !_phoneLocked;
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Form(
-          key: _form,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (wallet != null && flow != PayFlow.deposit)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: Text(
-                    'Available balance  ${formatMoney(wallet.balance, wallet.currency)}',
-                    style: const TextStyle(color: SpColors.ink2, fontWeight: FontWeight.w600, fontSize: 13),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+          child: StepProgress(current: _step, total: _labels.length, label: _labels[_step]),
+        ),
+        Expanded(
+          child: StepSwitcher(
+            step: _step,
+            forward: _forward,
+            child: KeyedSubtree(
+              key: ValueKey(_step),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+                children: [
+                  if (_step == 0) ..._recipientStep() else ..._amountStep(),
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 200),
+                    child: _error == null ? const SizedBox(width: double.infinity) : InlineError(_error),
                   ),
-                ),
-              ..._targetFields(),
-              const SizedBox(height: 14),
-              _label('Amount (TZS)'),
-              TextFormField(
-                controller: _amount,
-                // SurePesa's own keypad opens instead of the phone keyboard.
-                readOnly: true,
-                showCursor: false,
-                enableInteractiveSelection: false,
-                onTap: () async {
-                  final value = await showAmountKeypad(
-                    context,
-                    initial: _amount.text,
-                    title: flow.title,
-                    quick: const ['5000', '10000', '50000'],
-                  );
-                  if (value != null && mounted) setState(() => _amount.text = value);
-                },
-                style: moneyStyle(size: 28),
-                decoration: const InputDecoration(hintText: '0', prefixText: 'TZS  '),
-                validator: (v) {
-                  final value = num.tryParse(v?.trim() ?? '');
-                  return value == null || value <= 0 ? 'Enter an amount greater than zero' : null;
-                },
+                ],
               ),
-              const SizedBox(height: 10),
-              Wrap(spacing: 8, children: [
-                for (final q in const ['5000', '10000', '50000'])
-                  ActionChip(
-                    label: Text(splitAmount(q).whole),
-                    onPressed: () => setState(() => _amount.text = q),
-                  ),
-              ]),
-              InlineError(_error),
-            ],
+            ),
+          ),
+        ),
+        if (_keypadStep)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: SpKeypad(
+              onDigit: _digit,
+              onBackspace: _backspace,
+              onClear: _clear,
+              extraKey: _step == 1 ? '000' : null,
+              onExtra: _step == 1 ? () => ['0', '0', '0'].forEach(_digit) : null,
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+          child: FilledButton(
+            onPressed: _step == 0 ? _submitRecipient : _submitAmount,
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(54)),
+            child: Text(_step == 0 ? 'Continue' : 'Review payment'),
           ),
         ),
       ],
     );
+    return PopScope(
+      canPop: !canGoBack,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && canGoBack) _go(0);
+      },
+      child: Scaffold(
+        appBar: AppBar(title: Text(widget.network != null ? 'Send to ${widget.network!.wallet}' : flow.title)),
+        extendBodyBehindAppBar: true,
+        body: GradientBackground(
+          child: SafeArea(
+            child: _keypadStep
+                ? KeypadKeys(onDigit: _digit, onBackspace: _backspace, onEnter: _step == 0 ? _submitRecipient : _submitAmount, child: body)
+                : body,
+          ),
+        ),
+      ),
+    );
   }
 
-  List<Widget> _targetFields() {
+  Widget _question(String text) => Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Text(text, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: SpColors.ink, letterSpacing: -0.5)),
+      );
+
+  List<Widget> _recipientStep() {
     switch (flow) {
       case PayFlow.send:
       case PayFlow.mobileSend:
+        final net = _network;
         return [
-          if (flow == PayFlow.send && widget.initialRecipientName != null)
-            InfoNotice(
-                text: 'Selected Circle member: ${widget.initialRecipientName}. Check the registered recipient name on the payment review.'),
-          _label(flow == PayFlow.mobileSend ? 'Recipient mobile money number' : 'Recipient SurePesa phone number'),
-          TextFormField(
-            controller: _target,
-            autofocus: widget.initialTarget == null && widget.initialRecipientPhone == null,
-            readOnly: flow == PayFlow.send && widget.initialRecipientPhone != null && isTzMobile(toE164(widget.initialRecipientPhone!)),
-            keyboardType: TextInputType.phone,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(12)],
-            decoration: InputDecoration(
-              hintText: '712 345 678',
-              suffixIcon: flow == PayFlow.send && widget.initialRecipientPhone == null ? _scanButton() : null,
-              prefixIcon: const Padding(
-                padding: EdgeInsets.only(left: 16, right: 8),
-                child: Center(
-                    widthFactor: 1, child: Text('+255', style: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2, fontSize: 16))),
+          _question(flow == PayFlow.send ? 'Who are you sending to?' : 'Which number gets the money?'),
+          if (widget.initialRecipientName != null)
+            InfoNotice(text: 'Selected Circle member: ${widget.initialRecipientName}. Check the registered name on the review.'),
+          SpCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+            child: Row(children: [
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+                child: net != null
+                    ? NetworkBadge(key: ValueKey(net.id), network: net, size: 40)
+                    : const SizedBox(
+                        key: ValueKey('none'), width: 40, height: 40, child: Icon(Icons.phone_iphone_rounded, color: SpColors.inkMuted)),
               ),
+              const SizedBox(width: 12),
+              const Text('+255', style: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2, fontSize: 18)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _phone.isEmpty ? '712 345 678' : _groupPhone(_phone),
+                    maxLines: 1,
+                    style: moneyStyle(size: 24, color: _phone.isEmpty ? SpColors.inkMuted.withValues(alpha: 0.5) : SpColors.ink),
+                  ),
+                ),
+              ),
+              if (flow == PayFlow.send)
+                IconButton(
+                  tooltip: 'Scan a QR code',
+                  icon: const Icon(Icons.qr_code_scanner_rounded, color: SpColors.teal),
+                  onPressed: () => Navigator.of(context).pushReplacement(MaterialPageRoute<void>(builder: (_) => const ScanQrScreen())),
+                ),
+            ]),
+          ),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.only(left: 4),
+            child: Text(
+              flow == PayFlow.send
+                  ? 'The SurePesa number of the person you are paying'
+                  : net != null
+                      ? 'Sending to ${net.wallet} on ${net.name}'
+                      : 'Any Vodacom, Yas, Airtel or Halotel number',
+              style: const TextStyle(fontSize: 12.5, color: SpColors.inkMuted),
             ),
-            validator: (v) => isTzMobile(toE164(v ?? '')) ? null : 'Enter a valid Tanzanian mobile number',
           ),
         ];
       case PayFlow.merchant:
         return [
-          _label('Merchant code'),
-          TextFormField(
-            controller: _target,
-            autofocus: widget.initialTarget == null,
+          _question('Which merchant are you paying?'),
+          TextField(
+            controller: _merchant,
+            autofocus: true,
             textCapitalization: TextCapitalization.characters,
             inputFormatters: [LengthLimitingTextInputFormatter(20)],
+            onSubmitted: (_) => _submitRecipient(),
             decoration: InputDecoration(
               hintText: 'e.g. SP123456',
               prefixIcon: const Icon(Icons.storefront_rounded),
-              suffixIcon: _scanButton(),
+              suffixIcon: IconButton(
+                tooltip: 'Scan a QR code',
+                icon: const Icon(Icons.qr_code_scanner_rounded, color: SpColors.teal),
+                onPressed: () => Navigator.of(context).pushReplacement(MaterialPageRoute<void>(builder: (_) => const ScanQrScreen())),
+              ),
             ),
-            validator: (v) => (v?.trim().length ?? 0) < 3 ? 'Enter the merchant code' : null,
           ),
         ];
       case PayFlow.withdraw:
       case PayFlow.deposit:
         return [
-          _label(flow == PayFlow.withdraw ? 'Withdraw to' : 'Add money from'),
+          _question(flow == PayFlow.withdraw ? 'Where should the money go?' : 'Where is the money coming from?'),
           if (_loadingMethods && _methods == null)
             const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator()))
           else if (_methods?.isEmpty ?? true)
             SpCard(
               onTap: _linkAccount,
-              child: const Row(
-                children: [
-                  Icon(Icons.add_link_rounded, color: SpColors.teal),
-                  SizedBox(width: 12),
-                  Expanded(child: Text('Link a mobile money account', style: TextStyle(fontWeight: FontWeight.w700))),
-                  Icon(Icons.chevron_right_rounded, color: SpColors.inkMuted),
-                ],
-              ),
+              child: const Row(children: [
+                Icon(Icons.add_link_rounded, color: SpColors.teal),
+                SizedBox(width: 12),
+                Expanded(child: Text('Link a mobile money account', style: TextStyle(fontWeight: FontWeight.w700))),
+                Icon(Icons.chevron_right_rounded, color: SpColors.inkMuted),
+              ]),
             )
           else ...[
             for (final m in _methods!)
@@ -258,45 +414,66 @@ class _PayFormScreenState extends State<PayFormScreen> {
                 child: SpCard(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                   onTap: () => setState(() => _methodId = m.id),
-                  child: Row(
-                    children: [
-                      Icon(
-                        m.id == _methodId ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
-                        color: SpColors.teal,
+                  child: Row(children: [
+                    Icon(m.id == _methodId ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, color: SpColors.teal),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(m.providerName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        subtitle: Text([m.accountName, m.maskedNumber].whereType<String>().join(' · ')),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(m.providerName, style: const TextStyle(fontWeight: FontWeight.w700)),
-                          subtitle: Text([m.accountName, m.maskedNumber].whereType<String>().join(' · ')),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ]),
                 ),
               ),
-            TextButton.icon(
-              onPressed: _linkAccount,
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Link another account'),
-            ),
+            TextButton.icon(onPressed: _linkAccount, icon: const Icon(Icons.add_rounded), label: const Text('Link another account')),
           ],
         ];
     }
   }
 
-  /// Opens the camera in place of this form; the scan fills in whichever step fits the code.
-  Widget _scanButton() => IconButton(
-        tooltip: 'Scan a QR code',
-        icon: const Icon(Icons.qr_code_scanner_rounded, color: SpColors.teal),
-        onPressed: () => Navigator.of(context).pushReplacement(
-          MaterialPageRoute<void>(builder: (_) => const ScanQrScreen()),
+  List<Widget> _amountStep() {
+    final wallet = AppScope.of(context).me?.walletIn('TZS');
+    final who = switch (flow) {
+      PayFlow.send || PayFlow.mobileSend => '+255 ${_groupPhone(_phone)}',
+      PayFlow.merchant => _merchant.text.trim().toUpperCase(),
+      _ => null,
+    };
+    return [
+      _question('How much?'),
+      if (who != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Row(children: [
+            if (_network != null) ...[NetworkBadge(network: _network!, size: 26), const SizedBox(width: 8)],
+            Flexible(
+                child: Text('To $who',
+                    overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2))),
+          ]),
         ),
-      );
+      Center(child: StepAmount(digits: _amount)),
+      const SizedBox(height: 6),
+      if (wallet != null && flow != PayFlow.deposit)
+        Center(
+          child: Text('Available ${formatMoney(wallet.balance, wallet.currency)}',
+              style: const TextStyle(color: SpColors.inkMuted, fontWeight: FontWeight.w600, fontSize: 12.5)),
+        ),
+      const SizedBox(height: 12),
+      Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
+        for (final q in const ['5000', '10000', '25000', '50000'])
+          ActionChip(label: Text(splitAmount(q).whole), onPressed: () => setState(() => (_amount = q, _error = null))),
+      ]),
+    ];
+  }
 
-  Widget _label(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 8, left: 4),
-        child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: SpColors.ink2)),
-      );
+  static String _groupPhone(String d) {
+    final s = d.startsWith('0') ? d.substring(1) : d;
+    final b = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      if (i == 3 || i == 6) b.write(' ');
+      b.write(s[i]);
+    }
+    return b.toString();
+  }
 }

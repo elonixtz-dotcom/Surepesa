@@ -6,6 +6,7 @@ import {
   TransactionType,
   User,
 } from '@prisma/client';
+import { railName } from './receipt.service';
 import { prisma, TX_OPTIONS } from '../lib/prisma';
 import { AppError, PaymentRejectedError, SUSPENDED_MESSAGE } from '../lib/errors';
 import { newTransactionReference } from '../lib/reference';
@@ -567,7 +568,7 @@ export async function purchaseAirtime(input: { userId: string; phone: string; am
 }
 
 /** Send from a SurePesa wallet to any supported Tanzanian mobile-money number via PayIn. */
-export async function sendMobileMoney(input: { userId: string; phone: string; amount: bigint; idempotencyKey: string }): Promise<Transaction> {
+export async function sendMobileMoney(input: { userId: string; phone: string; amount: bigint; idempotencyKey: string; network?: string }): Promise<Transaction> {
   assertPositive(input.amount);
   const user = await loadUser(input.userId);
   assertCanSend(user);
@@ -589,7 +590,8 @@ export async function sendMobileMoney(input: { userId: string; phone: string; am
     type: 'WITHDRAWAL', initiatorUserId: user.id, idempotencyKey: input.idempotencyKey,
     sourceWalletId: wallet.id, destinationWalletId: float.id, amount: input.amount, currencyCode: currency,
     fee: await quoteFee('WITHDRAWAL', input.amount), providerName: provider.name,
-    description: `Mobile money to ${input.phone}`, metadata: { recipientPhone: input.phone },
+    description: input.network ? `${railName(input.network)} to ${input.phone}` : `Mobile money to ${input.phone}`,
+    metadata: { recipientPhone: input.phone, ...(input.network ? { network: input.network } : {}) },
   }, actor);
   return run(opened, async (txn) => {
     const debited = await settle(txn, async (tx) => transferLines(wallet.id, float.id, txn.amount, txn.fee, (await getSystemWallet(tx, systemWalletCode.fees(currency))).id), actor, 'PROCESSING');

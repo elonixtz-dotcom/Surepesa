@@ -159,12 +159,13 @@ paymentsRouter.post('/payments/send', async (req, res) => {
 });
 
 paymentsRouter.post('/payments/send-mobile', async (req, res) => {
-  const input = z.object({ recipientPhone: phone, amount: decimalAmount, pin }).parse(req.body);
+  // network: the one the sender picked (Vodacom M-Pesa, Airtel Money...), kept on the receipt.
+  const input = z.object({ recipientPhone: phone, amount: decimalAmount, pin, network: z.enum(MOBILE_MONEY_PROVIDERS).optional() }).parse(req.body);
   const key = idempotencyKey(req);
   const amount = await toMinor(input.amount, 'TZS');
   if (amount < 10_000n || amount > 1_000_000_000n) throw new AppError('INVALID_AMOUNT', 'Mobile money transfers must be between TZS 100 and TZS 10,000,000', 400);
   await verifyPin(req.user!.id, input.pin);
-  const txn = await sendMobileMoney({ userId: req.user!.id, phone: input.recipientPhone, amount, idempotencyKey: key });
+  const txn = await sendMobileMoney({ userId: req.user!.id, phone: input.recipientPhone, amount, idempotencyKey: key, network: input.network });
   res.status(201).json(await receipt(txn, req.user!.id));
 });
 
