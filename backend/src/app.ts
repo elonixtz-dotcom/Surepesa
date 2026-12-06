@@ -26,6 +26,7 @@ import { billsRouter } from './modules/bills/bills.routes';
 import { businessRouter } from './modules/gateway/business.routes';
 import { gatewayApiRouter } from './modules/gateway/gateway-api.routes';
 import { checkoutRouter } from './modules/gateway/checkout.routes';
+import { hostedCheckoutRouter } from './modules/gateway/checkout.page';
 import { ussdRouter } from './modules/ussd/ussd.routes';
 
 export function createApp() {
@@ -66,6 +67,7 @@ export function createApp() {
   app.use('/v1/business', businessRouter);
   app.use('/v1/gateway', gatewayApiRouter); // merchant server-to-server API (API keys)
   app.use('/v1/checkout', checkoutRouter); // public hosted checkout for external payers
+  app.use('/checkout', hostedCheckoutRouter); // the hosted checkout pages that CHECKOUT_BASE_URL links to
   app.use('/v1/ussd', ussdRouter);
   app.use('/v1', paymentsRouter);
   app.use('/admin/v1', adminRouter);
