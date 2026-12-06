@@ -20,6 +20,8 @@ export interface BillInquiryResult {
 export interface BillerAdapter {
   readonly name: string;
   inquire(billerCode: string, reference: string): Promise<BillInquiryResult>;
+  /** Resolve through the provider's authoritative reference directory, never guess from overlapping patterns. */
+  resolveControlNumber?(reference: string): Promise<{ billerCode: string } | null>;
 }
 
 const TZS = (major: number) => BigInt(major) * 100n;
@@ -44,6 +46,15 @@ function bucket(seed: string, n: number): number {
 export class SimulatedBiller implements BillerAdapter {
   readonly name = 'SIMULATED_BILLER';
   private changing = 0;
+
+  async resolveControlNumber(reference: string): Promise<{ billerCode: string } | null> {
+    // Sandbox-only directory convention: 991 = demo school, 990 = demo government.
+    // These prefixes are NOT real institution routing rules.
+    if (!/^99[0-9]{10}$/.test(reference)) return null;
+    if (reference.startsWith('991')) return { billerCode: 'SCHOOL_DEMO' };
+    if (reference.startsWith('990')) return { billerCode: 'GEPG' };
+    return null;
+  }
 
   async inquire(billerCode: string, reference: string): Promise<BillInquiryResult> {
     if (reference.endsWith('000')) {

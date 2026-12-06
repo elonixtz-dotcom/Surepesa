@@ -37,7 +37,7 @@ class ApiClient {
           {Map<String, String>? headers, Set<int> acceptStatuses = const {}}) =>
       _send('POST', path, body, headers, acceptStatuses);
 
-  Future<void> delete(String path) => _send('DELETE', path);
+  Future<Map<String, dynamic>> delete(String path, {Map<String, dynamic>? body}) => _send('DELETE', path, body);
 
   Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body) => _send('PUT', path, body);
 

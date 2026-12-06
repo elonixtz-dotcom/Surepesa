@@ -48,6 +48,16 @@ export function billFingerprint(f: {
     .digest('hex');
 }
 
+/** Resolve a control number through the configured provider directory. Never select by regex alone. */
+export async function inquireControlNumber(userId: string, rawReference: string): Promise<BillInquiry> {
+  const reference = rawReference.replace(/\s+/g, '');
+  if (!/^[0-9]{4,40}$/.test(reference)) throw new AppError('INVALID_BILL_REFERENCE', 'Enter a valid control number', 400);
+  if (!adapter.resolveControlNumber) throw new AppError('BILL_DIRECTORY_UNAVAILABLE', 'Automatic institution lookup is unavailable', 503);
+  const resolved = await adapter.resolveControlNumber(reference);
+  if (!resolved) throw new AppError('CONTROL_NUMBER_NOT_RESOLVED', 'No institution could be verified for this control number', 404);
+  return inquireBill(userId, resolved.billerCode, reference);
+}
+
 /** Asks the biller about a reference and records the verified result. */
 export async function inquireBill(userId: string, billerCode: string, rawReference: string): Promise<BillInquiry> {
   const biller = await loadBiller(billerCode);

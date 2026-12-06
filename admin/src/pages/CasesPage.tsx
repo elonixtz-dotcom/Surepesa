@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../lib/auth';
 import { api, CaseSummary, Page } from '../lib/api';
 import { Empty, ErrorBox, Loading, PageHead, Pager, useApi } from '../components/ui';
 import { CaseTable } from './SupportDeskPage';
@@ -32,6 +34,7 @@ export function CasesPage() {
           </div>
         }
       />
+      <SettlementEscalationQueue />
       <div className="card">
         {error != null && <div className="card-pad"><ErrorBox error={error} /></div>}
         {loading && !data ? <Loading /> : data && data.items.length === 0 ? <Empty>No cases in this view.</Empty> : data && (
@@ -42,5 +45,69 @@ export function CasesPage() {
         )}
       </div>
     </>
+  );
+}
+
+interface SettlementEscalation {
+  id: string;
+  agreementId: string;
+  requestedById: string;
+  reason: string;
+  createdAt: string;
+  agreement: { status: string; goal: { title: string; circleId: string } };
+  supportCase: { caseId: string; reference: string } | null;
+}
+
+function SettlementEscalationQueue() {
+  const { can } = useAuth();
+  const navigate = useNavigate();
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failure, setFailure] = useState<unknown>(null);
+  const { data, loading, error } = useApi(
+    () => api<Page<SettlementEscalation>>('/circle-settlement-escalations?page=' + page), [page, revision],
+  );
+  async function openCase(entry: SettlementEscalation) {
+    if (busy || !can('cases:manage')) return;
+    setBusy(entry.id);
+    setFailure(null);
+    try {
+      const result = await api<CaseSummary>('/circle-settlement-escalations/' + encodeURIComponent(entry.id) + '/case', { method: 'POST' });
+      navigate('/cases/' + result.id);
+    } catch (e) {
+      setFailure(e);
+      setRevision(v => v + 1);
+    } finally {
+      setBusy(null);
+    }
+  }
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-head">
+        <h2>Circle settlement reconciliation requests</h2>
+        <button className="btn sm" disabled={loading || busy !== null} onClick={() => setRevision(v => v + 1)}>Refresh</button>
+      </div>
+      <div className="card-pad">
+        <p>Member reports awaiting review or linked to a support case. Opening a case does not authorize a payment or change reserved funds.</p>
+        {error != null && <ErrorBox error={error} />}
+        {failure != null && <ErrorBox error={failure} />}
+      </div>
+      {loading ? <Loading /> : !error && data && (data.items.length === 0 ? <Empty>No reconciliation requests.</Empty> : <>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Request reference</th><th>Goal / settlement</th><th>Member report</th><th>Submitted</th><th>Support case</th></tr></thead>
+          <tbody>{data.items.map(entry => <tr key={entry.id}>
+            <td className="mono">{entry.id}<div className="muted">{entry.requestedById}</div></td>
+            <td>{entry.agreement.goal.title}<div>{entry.agreement.status}</div><div className="mono muted">{entry.agreementId}</div></td>
+            <td style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', minWidth: 180 }}>{entry.reason}</td>
+            <td>{new Date(entry.createdAt).toLocaleString()}</td>
+            <td>{entry.supportCase ? <Link to={'/cases/' + entry.supportCase.caseId}>{entry.supportCase.reference}</Link>
+              : can('cases:manage') ? <button className="btn sm primary" disabled={busy !== null} onClick={() => void openCase(entry)}>{busy === entry.id ? 'Opening…' : 'Open support case'}</button>
+              : 'Awaiting authorized officer'}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+      </>)}
+    </div>
   );
 }

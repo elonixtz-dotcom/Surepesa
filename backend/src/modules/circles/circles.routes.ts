@@ -12,6 +12,9 @@ import {
   getReport,
   inviteToCircle,
   leaveCircle,
+  requestCircleExit,
+  getCircleExitSettlement,
+  resolveCircleExit,
   listCircles,
   listContributions,
   listMyInvitations,
@@ -135,7 +138,8 @@ circlesRouter.post('/invitations/:token/decline', async (req, res) => {
 circlesRouter.get('/:id', async (req, res) => {
   const circle = await getCircle(req.user!.id, String(req.params.id));
   res.json({
-    ...presentCircle(circle),
+    ...presentCircle(circle, { members: circle.members.length, contributions: 0 }),
+    myRole: circle.members.find((m) => m.userId === req.user!.id)?.role ?? 'MEMBER',
     members: circle.members.map(presentMember),
     goals: circle.goals.map((g) => ({
       id: g.id,
@@ -143,6 +147,8 @@ circlesRouter.get('/:id', async (req, res) => {
       targetAmountMinor: g.targetAmount.toString(),
       dueDate: g.dueDate,
       status: g.status,
+      funding: g.funding,
+      releasePolicy: g.releasePolicy,
       expectedPerMemberMinor: g.expectedPerMember?.toString() ?? null,
       frequency: g.frequency,
     })),
@@ -185,6 +191,21 @@ circlesRouter.post('/:id/members/:userId/role', async (req, res) => {
 circlesRouter.post('/:id/members/:userId/remove', async (req, res) => {
   await removeMember(req.user!.id, String(req.params.id), String(req.params.userId));
   res.json({ status: 'REMOVED' });
+});
+
+circlesRouter.get('/:id/exit-settlement', async (req, res) => {
+  res.json(await getCircleExitSettlement(req.user!.id, String(req.params.id)));
+});
+
+circlesRouter.post('/:id/exit-requests', async (req, res) => {
+  const input = z.object({ reason: z.string().trim().min(1).max(240) }).parse(req.body);
+  res.status(201).json(await requestCircleExit(req.user!.id, String(req.params.id), input.reason));
+});
+
+circlesRouter.post('/:id/exit-requests/:requestId/resolve', async (req, res) => {
+  const input = z.object({ action: z.enum(['COMPLETE', 'CANCEL']) }).parse(req.body);
+  const requestId = z.string().uuid().parse(req.params.requestId);
+  res.json(await resolveCircleExit(req.user!.id, String(req.params.id), requestId, input.action));
 });
 
 circlesRouter.post('/:id/leave', async (req, res) => {
@@ -279,9 +300,11 @@ circlesRouter.get('/:id/progress', async (req, res) => {
   res.json({
     ...progress,
     targetAmount: progress.targetAmount?.toString() ?? null,
+    fundedBalanceMinor: progress.fundedBalance?.toString() ?? null,
+    fundedBalance: undefined,
     confirmedTotal: progress.confirmedTotal.toString(),
     unverifiedTotal: progress.unverifiedTotal.toString(),
-    goals: progress.goals.map((g) => ({ ...g, targetAmount: g.targetAmount.toString(), confirmed: g.confirmed.toString(), unverified: g.unverified.toString() })),
+    goals: progress.goals.map((g) => ({ ...g, walletBalance: undefined, walletBalanceMinor: g.walletBalance?.toString() ?? null, targetAmount: g.targetAmount.toString(), confirmed: g.confirmed.toString(), unverified: g.unverified.toString() })),
     members: progress.members.map((m) => ({ ...m, confirmed: m.confirmed.toString(), unverified: m.unverified.toString() })),
   });
 });

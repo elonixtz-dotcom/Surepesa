@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -13,6 +15,7 @@ import '../services/circles_api.dart';
 import '../services/escrow_api.dart';
 import '../services/kyc_api.dart';
 import '../services/notifications_api.dart';
+import '../services/push_notifications_service.dart';
 import '../services/payments_api.dart';
 import '../services/pushbill_api.dart';
 import 'models.dart';
@@ -33,6 +36,7 @@ class AppState extends ChangeNotifier {
     escrow = EscrowApi(api);
     borderless = BorderlessApi(api);
     notifications = NotificationsApi(api);
+    pushNotifications = PushNotificationsService(notifications, onPushBillTap: queuePushBillNavigation, onForegroundMessage: queueForegroundNotification);
     kyc = KycApi(api);
     bills = BillsApi(api);
   }
@@ -46,6 +50,33 @@ class AppState extends ChangeNotifier {
   late final EscrowApi escrow;
   late final BorderlessApi borderless;
   late final NotificationsApi notifications;
+  late final PushNotificationsService pushNotifications;
+  bool _pushStartPending = false;
+  String? _pendingPushBillSessionId;
+  ({String title, String body, String? sessionId})? _pendingForegroundNotification;
+
+  void queueForegroundNotification(String title, String body, String? sessionId) {
+    if (stage == AppStage.signedOut || stage == AppStage.onboarding || stage == AppStage.setPin) return;
+    _pendingForegroundNotification = (title: title, body: body, sessionId: sessionId);
+    notifyListeners();
+  }
+
+  ({String title, String body, String? sessionId})? takeForegroundNotification() {
+    final value = _pendingForegroundNotification;
+    _pendingForegroundNotification = null;
+    return value;
+  }
+
+  void queuePushBillNavigation(String id) {
+    _pendingPushBillSessionId = id;
+    notifyListeners();
+  }
+
+  String? takePendingPushBillNavigation() {
+    final id = _pendingPushBillSessionId;
+    _pendingPushBillSessionId = null;
+    return id;
+  }
   late final KycApi kyc;
   late final BillsApi bills;
 
@@ -162,30 +193,40 @@ class AppState extends ChangeNotifier {
   void resumed() {
     final since = _backgroundedAt;
     _backgroundedAt = null;
-    if (since == null || stage != AppStage.ready) return;
-    if (DateTime.now().difference(since) >= relockAfter) {
+    if (stage != AppStage.ready) return;
+    // Refresh the FCM token/registration after connectivity or OS token changes.
+    unawaited(pushNotifications.refreshRegistration());
+    if (since != null && DateTime.now().difference(since) >= relockAfter) {
       _locked = true;
       _setStage(AppStage.locked);
     }
   }
 
   Future<void> signOut() async {
+    await pushNotifications.stop();
     await auth.signOut();
     _locked = false;
     biometricUnlock = false;
     await _biometricStorage.delete(key: _biometricKey);
     me = null;
+    _pendingPushBillSessionId = null;
+    _pendingForegroundNotification = null;
     _setStage(AppStage.signedOut);
   }
 
   void _applyMe(Me value) {
     me = value;
-    _setStage(switch (value) {
+    final nextStage = switch (value) {
       Me(needsOnboarding: true) => AppStage.onboarding,
       Me(hasPin: false) => AppStage.setPin,
       _ when _locked => AppStage.locked,
       _ => AppStage.ready,
-    });
+    };
+    _setStage(nextStage);
+    if (!AppConfig.demo && nextStage == AppStage.ready && !_pushStartPending) {
+      _pushStartPending = true;
+      pushNotifications.start().whenComplete(() => _pushStartPending = false);
+    }
   }
 
   void _setStage(AppStage value) {
