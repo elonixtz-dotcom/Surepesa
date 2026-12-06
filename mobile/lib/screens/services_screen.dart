@@ -135,10 +135,10 @@ class _ServicesScreenState extends State<ServicesScreen> {
       child: ListView(
         padding: EdgeInsets.zero,
         children: [
-          SolaraHero(
+          const SolaraHero(
             title: 'Services',
             child: Padding(
-              padding: const EdgeInsets.only(top: 8),
+              padding: EdgeInsets.only(top: 8),
               child: Text('Everyday money tools, together in one place.', style: TextStyle(color: SpColors.onNightSoft, fontSize: 13)),
             ),
           ),

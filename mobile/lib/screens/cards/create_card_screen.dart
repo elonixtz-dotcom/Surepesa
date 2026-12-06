@@ -93,7 +93,7 @@ class _CreateCardScreenState extends State<CreateCardScreen> {
                         last4: null,
                         expiry: null,
                         currency: 'TZS',
-                        balance: Money(value: '0.00', formatted: 'TZS 0.00'),
+                        balance: const Money(value: '0.00', formatted: 'TZS 0.00'),
                         perTransactionLimit: null,
                         failureReason: null,
                       ),

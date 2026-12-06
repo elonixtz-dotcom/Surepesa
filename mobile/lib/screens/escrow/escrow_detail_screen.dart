@@ -45,11 +45,12 @@ class _EscrowDetailScreenState extends State<EscrowDetailScreen> {
   }
 
   Future<void> _run(Future<EscrowCaseView> Function() action, {String? done}) async {
+    final app = AppScope.read(context);
     setState(() => _busy = true);
     try {
       await action();
       await _load();
-      await AppScope.read(context).paymentMade();
+      await app.paymentMade();
       if (done != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(done)));
       }
@@ -126,6 +127,7 @@ class _EscrowDetailScreenState extends State<EscrowDetailScreen> {
       if (ok == true && mounted) showError(context, 'Describe the problem in at least 10 characters');
       return;
     }
+    if (!mounted) return;
     setState(() => _busy = true);
     try {
       await AppScope.read(context).escrow.openDispute(widget.caseId, reason: reason.text.trim(), requestedOutcome: outcome);

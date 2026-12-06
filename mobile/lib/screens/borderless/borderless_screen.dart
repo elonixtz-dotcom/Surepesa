@@ -101,7 +101,7 @@ class _BorderlessScreenState extends State<BorderlessScreen> {
         ],
       ),
     );
-    if (pin == null || pin.isEmpty) return;
+    if (!mounted || pin == null || pin.isEmpty) return;
     setState(() => _busy = true);
     try {
       final api = AppScope.read(context).borderless;
@@ -140,7 +140,8 @@ class _BorderlessScreenState extends State<BorderlessScreen> {
               else if (_corridors!.isEmpty)
                 const InfoNotice(text: 'No cross-border corridors are available yet.')
               else ...[
-                const InfoNotice(text: 'Rates and fees are locked into your quote for 5 minutes. The recipient gets exactly the quoted amount.'),
+                const InfoNotice(
+                    text: 'Rates and fees are locked into your quote for 5 minutes. The recipient gets exactly the quoted amount.'),
                 const SizedBox(height: 16),
                 SpCard(
                   child: Column(
