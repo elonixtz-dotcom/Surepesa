@@ -230,6 +230,42 @@ casesRouter.post('/circle-settlement-escalations/:id/case', requirePermission('c
   res.json(presentCase(result));
 });
 
+/** Read-only funded Circle exceptions. No member lists, goal titles or private dispute narratives. */
+casesRouter.get('/circle-financial-exceptions', requirePermission('cases:view'), async (req, res) => {
+  const { skip, take, page, pageSize } = pageParams(req.query);
+  const where: Prisma.CircleGoalWhereInput = {
+    funding: 'FUNDED',
+    OR: [
+      { disputes: { some: { status: 'OPEN' } } },
+      { withdrawals: { some: { status: { in: ['PENDING_APPROVAL', 'APPROVED'] } } } },
+      { settlements: { some: { status: { in: ['PROPOSED', 'AGREED'] } } } },
+    ],
+  };
+  const result = await prisma.$transaction(async tx => {
+    const total = await tx.circleGoal.count({ where });
+    const goals = await tx.circleGoal.findMany({
+      where, skip, take, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true, circleId: true, status: true,
+        wallet: { select: { balance: true, currencyCode: true } },
+        withdrawals: { where: { status: { in: ['PENDING_APPROVAL', 'APPROVED'] } }, select: { amount: true } },
+        disputes: { where: { status: 'OPEN' }, select: { id: true } },
+        settlements: { where: { status: { in: ['PROPOSED', 'AGREED'] } }, select: { status: true } },
+      },
+    });
+    return { page, pageSize, total, items: goals.map(g => ({
+      id: g.id, circleId: g.circleId, status: g.status,
+      currencyCode: g.wallet?.currencyCode ?? null,
+      balanceMinor: g.wallet?.balance.toString() ?? null,
+      withdrawalReservedMinor: g.withdrawals.reduce((sum, w) => sum + w.amount, 0n).toString(),
+      pendingWithdrawals: g.withdrawals.length,
+      openDisputes: g.disputes.length,
+      activeSettlement: g.settlements[0]?.status ?? null,
+    })) };
+  }, { ...TX_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  res.json(result);
+});
+
 /** Read-only PushBill financial investigation queue. */
 casesRouter.get('/pushbill-reconciliation', requirePermission('cases:view'), async (req, res) => {
   const { skip, take, page, pageSize } = pageParams(req.query);
