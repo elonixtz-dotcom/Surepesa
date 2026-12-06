@@ -28,6 +28,7 @@ class CardsApi {
     required String pin,
     required String idempotencyKey,
     int? validityMonths,
+    String? colour,
     String? perTransactionLimit,
     String? initialLoad,
   }) async {
@@ -37,6 +38,7 @@ class CardsApi {
         'nickname': nickname,
         'pin': pin,
         if (validityMonths != null) 'validityMonths': validityMonths,
+        if (colour != null) 'colour': colour,
         if (perTransactionLimit != null && perTransactionLimit.isNotEmpty) 'perTransactionLimit': perTransactionLimit,
         if (initialLoad != null && initialLoad.isNotEmpty) 'initialLoad': initialLoad,
       },
@@ -60,15 +62,20 @@ class CardsApi {
         await _api.post('/v1/cards/$id/load', {'amount': amount, 'pin': pin}, headers: {'Idempotency-Key': idempotencyKey}),
       );
 
-  Future<Receipt> unload(String id, {required String amount, required String pin, required String idempotencyKey}) async => Receipt.fromJson(
+  Future<Receipt> unload(String id, {required String amount, required String pin, required String idempotencyKey}) async =>
+      Receipt.fromJson(
         await _api.post('/v1/cards/$id/unload', {'amount': amount, 'pin': pin}, headers: {'Idempotency-Key': idempotencyKey}),
       );
 
   Future<VirtualCard> freeze(String id) async => VirtualCard.fromJson(await _api.post('/v1/cards/$id/freeze', {}));
 
-  Future<VirtualCard> unfreeze(String id, String pin) async => VirtualCard.fromJson(await _api.post('/v1/cards/$id/unfreeze', {'pin': pin}));
+  Future<VirtualCard> unfreeze(String id, String pin) async =>
+      VirtualCard.fromJson(await _api.post('/v1/cards/$id/unfreeze', {'pin': pin}));
 
   /// Per-purchase limit in TZS; null removes it.
+  /// Picks the card's design. Cosmetic only, so no PIN.
+  Future<void> setColour(String id, String colour) => _api.put('/v1/cards/$id/colour', {'colour': colour});
+
   Future<VirtualCard> setLimit(String id, String? perTransaction) async =>
       VirtualCard.fromJson(await _api.put('/v1/cards/$id/limit', {'perTransaction': perTransaction}));
 

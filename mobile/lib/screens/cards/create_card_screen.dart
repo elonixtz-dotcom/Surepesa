@@ -5,6 +5,10 @@ import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
+import '../../state/card_models.dart';
+import '../../state/payment_models.dart';
+import '../../widgets/card_palette.dart';
+import '../../widgets/virtual_card_face.dart';
 import '../pay/pay_widgets.dart';
 import '../pay/pin_sheet.dart';
 import 'card_detail_screen.dart';
@@ -23,6 +27,7 @@ class _CreateCardScreenState extends State<CreateCardScreen> {
   final _load = TextEditingController();
   final _limit = TextEditingController();
   int _months = 24;
+  String _colour = 'ESPRESSO';
   // One key per attempt, reused if the customer retries after a dropped connection.
   late final String _key = newIdempotencyKey();
 
@@ -47,6 +52,7 @@ class _CreateCardScreenState extends State<CreateCardScreen> {
         pin: pin,
         idempotencyKey: _key,
         validityMonths: _months,
+        colour: _colour,
         perTransactionLimit: _limit.text,
         initialLoad: _load.text,
       ),
@@ -68,8 +74,39 @@ class _CreateCardScreenState extends State<CreateCardScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const NoticeBox(text: 'A Visa card for online payments. It spends only what you load onto it, so your main balance stays safe.'),
+              const NoticeBox(
+                  text: 'A Visa card for online payments. It spends only what you load onto it, so your main balance stays safe.'),
               const SizedBox(height: 18),
+              // A live preview: the name and colour show on the card as they are chosen.
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 320),
+                  child: ListenableBuilder(
+                    listenable: _name,
+                    builder: (context, _) => VirtualCardFace(
+                      card: VirtualCard(
+                        id: 'preview',
+                        nickname: _name.text.trim().isEmpty ? 'My card' : _name.text.trim(),
+                        status: 'ACTIVE',
+                        brand: 'VISA',
+                        colour: _colour,
+                        last4: null,
+                        expiry: null,
+                        currency: 'TZS',
+                        balance: Money(value: '0.00', formatted: 'TZS 0.00'),
+                        perTransactionLimit: null,
+                        failureReason: null,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text('Card colour · ${CardPalette.of(_colour).label}',
+                  style: const TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink)),
+              const SizedBox(height: 10),
+              CardColourPicker(selected: _colour, onChanged: (c) => setState(() => _colour = c)),
+              const SizedBox(height: 20),
               TextFormField(
                 controller: _name,
                 maxLength: 30,
@@ -78,8 +115,7 @@ class _CreateCardScreenState extends State<CreateCardScreen> {
                 validator: (v) => (v ?? '').trim().isEmpty ? 'Give the card a name' : null,
               ),
               Wrap(spacing: 8, children: [
-                for (final s in _suggestions)
-                  ActionChip(label: Text(s), onPressed: () => setState(() => _name.text = s)),
+                for (final s in _suggestions) ActionChip(label: Text(s), onPressed: () => setState(() => _name.text = s)),
               ]),
               const SizedBox(height: 20),
               const Text('Valid for', style: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink)),

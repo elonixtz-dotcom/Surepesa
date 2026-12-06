@@ -15,6 +15,7 @@ import {
   MAX_OPEN_CARDS,
   REVEALS_PER_HOUR,
   revealCard,
+  setCardColour,
   setCardLimit,
   unloadCard,
 } from '../src/services/card.service';
@@ -156,6 +157,17 @@ describe.skipIf(!hasDb)('virtual cards (database)', () => {
       decision: 'DECLINED',
       reason: 'UNKNOWN_AUTHORIZATION',
     });
+  });
+
+  it('keeps the colour the holder picks, and refuses it on a closed card', async () => {
+    const u = await customer(0);
+    const card = await createCard({ userId: u.id, nickname: 'Travel', colour: 'OCEAN' });
+    expect(card.colour).toBe('OCEAN');
+    expect((await setCardColour(u.id, card.id, 'SUNSET')).colour).toBe('SUNSET');
+    const other = await customer(0);
+    await expect(setCardColour(other.id, card.id, 'ROSE')).rejects.toThrow();
+    await closeCard(u.id, card.id);
+    await expect(setCardColour(u.id, card.id, 'ROSE')).rejects.toMatchObject({ code: 'CARD_STATE' });
   });
 
   it('limits how often card details can be revealed', async () => {

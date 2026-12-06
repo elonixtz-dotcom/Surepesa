@@ -10,13 +10,16 @@ import '../core/theme.dart';
 ///
 /// Motion is calm (a 6 s float, 5 s ripples) and stops entirely under reduced motion.
 class CardStage extends StatefulWidget {
-  const CardStage({super.key, required this.child, this.muted = false});
+  const CardStage({super.key, required this.child, this.muted = false, this.glow = SpColors.teal});
 
   /// The card itself (VirtualCardFace).
   final Widget child;
 
   /// Closed or failed cards: no glow, no float.
   final bool muted;
+
+  /// The card's own colour, for the shadow it casts.
+  final Color glow;
 
   @override
   State<CardStage> createState() => _CardStageState();
@@ -108,7 +111,8 @@ class _CardStageState extends State<CardStage> with TickerProviderStateMixin {
                   return Stack(
                     clipBehavior: Clip.none,
                     children: [
-                      Positioned.fill(child: CustomPaint(painter: _Scene(horizon: horizon, ripple: _ripple.value, muted: widget.muted, still: _still))),
+                      Positioned.fill(
+                          child: CustomPaint(painter: _Scene(horizon: horizon, ripple: _ripple.value, muted: widget.muted, still: _still))),
                       // The halo ring, centred on the card.
                       Positioned(
                         left: 0,
@@ -168,7 +172,7 @@ class _CardStageState extends State<CardStage> with TickerProviderStateMixin {
                               borderRadius: BorderRadius.circular(20),
                               boxShadow: [
                                 BoxShadow(
-                                  color: (widget.muted ? Colors.black : SpColors.teal).withValues(alpha: widget.muted ? 0.3 : 0.38),
+                                  color: (widget.muted ? Colors.black : widget.glow).withValues(alpha: widget.muted ? 0.3 : 0.38),
                                   blurRadius: 36,
                                   offset: Offset(_tilt.dx * -10, 22 + _tilt.dy * -6),
                                 ),
@@ -234,9 +238,7 @@ class _Scene extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: muted
-              ? const [Color(0xFF1A1714), Color(0xFF2B2622)]
-              : const [SpColors.nightDeep, Color(0xFF3A160A), Color(0xFFB8400F)],
+          colors: muted ? const [Color(0xFF1A1714), Color(0xFF2B2622)] : const [SpColors.nightDeep, Color(0xFF3A160A), Color(0xFFB8400F)],
           stops: muted ? null : const [0, 0.62, 1],
         ).createShader(Rect.fromLTWH(0, 0, size.width, horizon)),
     );
@@ -262,7 +264,11 @@ class _Scene extends CustomPainter {
           const Color(0xFFFF8A3D).withValues(alpha: 0.55),
           SpColors.teal.withValues(alpha: 0.18),
           Colors.transparent,
-        ], stops: const [0, 0.4, 1]).createShader(Rect.fromCircle(center: Offset(size.width / 2, horizon), radius: size.width * 0.42)),
+        ], stops: const [
+          0,
+          0.4,
+          1
+        ]).createShader(Rect.fromCircle(center: Offset(size.width / 2, horizon), radius: size.width * 0.42)),
     );
     // A bright line where sky meets water.
     canvas.drawRect(

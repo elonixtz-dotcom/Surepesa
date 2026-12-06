@@ -7,6 +7,7 @@ import { toMinorUnits } from '../lib/money';
 import { requireAuth } from '../middleware/auth';
 import { simulatedCardIssuer } from '../providers';
 import {
+  CARD_COLOURS,
   closeCard,
   createCard,
   freezeCard,
@@ -16,6 +17,7 @@ import {
   presentCard,
   refreshCard,
   revealCard,
+  setCardColour,
   setCardLimit,
   unloadCard,
 } from '../services/card.service';
@@ -74,6 +76,7 @@ cardsRouter.get('/', async (req, res) => {
 
 const createSchema = z.object({
   nickname: z.string().trim().min(1).max(30),
+  colour: z.enum(CARD_COLOURS).optional(),
   pin,
   validityMonths: z.union([z.literal(6), z.literal(12), z.literal(24)]).optional(),
   perTransactionLimit: decimalAmount.nullable().optional(),
@@ -88,6 +91,7 @@ cardsRouter.post('/', async (req, res) => {
   const card = await createCard({
     userId: req.user!.id,
     nickname: input.nickname,
+    colour: input.colour,
     validityMonths: input.validityMonths,
     perTransactionLimit: input.perTransactionLimit ? await toMinor(input.perTransactionLimit) : null,
   });
@@ -158,6 +162,12 @@ cardsRouter.put('/:id/limit', async (req, res) => {
   const { perTransaction } = z.object({ perTransaction: decimalAmount.nullable() }).parse(req.body);
   const card = await setCardLimit(req.user!.id, String(req.params.id), perTransaction === null ? null : await toMinor(perTransaction));
   res.json(await view(card));
+});
+
+/** Pick the card's design. Cosmetic only, so no PIN. */
+cardsRouter.put('/:id/colour', async (req, res) => {
+  const { colour } = z.object({ colour: z.enum(CARD_COLOURS) }).parse(req.body);
+  res.json(await view(await setCardColour(req.user!.id, String(req.params.id), colour)));
 });
 
 cardsRouter.post('/:id/reveal', async (req, res) => {

@@ -10,6 +10,8 @@ import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
 import '../../state/card_models.dart';
 import '../../widgets/receipt_tile.dart';
+import '../../widgets/card_back.dart';
+import '../../widgets/card_palette.dart';
 import '../../widgets/card_stage.dart';
 import '../../widgets/virtual_card_face.dart';
 import '../pay/pay_widgets.dart';
@@ -37,6 +39,9 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
   Timer? _hideTimer;
   int _secondsLeft = 0;
 
+  /// Tap the card to turn it over (the back has the CVV and the registered number's barcode).
+  final _flipped = ValueNotifier(false);
+
   @override
   void initState() {
     super.initState();
@@ -48,6 +53,7 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
+    _flipped.dispose();
     super.dispose();
   }
 
@@ -173,13 +179,29 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
     _load();
   }
 
+  /// Recolours the card at once, then saves it; puts the old colour back if saving fails.
+  Future<void> _setColour(String colour) async {
+    final page = _page!;
+    final before = page.card.colour;
+    if (colour == before) return;
+    setState(() => _page = CardPage(page.card.withColour(colour), page.transactions));
+    try {
+      await AppScope.read(context).cards.setColour(page.card.id, colour);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _page = CardPage(_page!.card.withColour(before), _page!.transactions));
+      _toast(e.message);
+    }
+  }
+
   Future<void> _close() async {
     final card = _page!.card;
     final sure = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Close this card?'),
-        content: Text('${card.nickname} stops working for good. ${card.balance.formatted} goes back to your SurePesa wallet. Subscriptions using this card will fail.'),
+        content: Text(
+            '${card.nickname} stops working for good. ${card.balance.formatted} goes back to your SurePesa wallet. Subscriptions using this card will fail.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep card')),
           FilledButton(
@@ -247,7 +269,10 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
     final page = _page;
     if (page == null) {
       return PayScaffold(title: 'Card', children: [
-        if (_error != null) NoticeBox(text: _error!, warning: true) else const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator())),
+        if (_error != null)
+          NoticeBox(text: _error!, warning: true)
+        else
+          const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator())),
       ]);
     }
     final card = page.card;
@@ -258,16 +283,36 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 200),
           switchInCurve: Curves.easeOutCubic,
-          child: CardStage(
+          child: Semantics(
             key: ValueKey(d != null),
-            muted: card.isClosed || card.status == 'FAILED',
-            child: VirtualCardFace(card: card, details: d),
+            button: true,
+            label: 'Turn the card over',
+            child: GestureDetector(
+              onTap: () => _flipped.value = !_flipped.value,
+              child: CardStage(
+                muted: card.isClosed || card.status == 'FAILED',
+                glow: CardPalette.of(card.colour).lights[0],
+                child: FlipCard(
+                  flipped: _flipped,
+                  front: VirtualCardFace(card: card, details: d),
+                  back: CardBack(
+                    card: card,
+                    details: d,
+                    holderName: d?.holderName ?? AppScope.of(context).me?.displayName ?? '',
+                    phone: AppScope.of(context).me?.phoneNumber,
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
+        const SizedBox(height: 6),
+        const Text('Tap the card to turn it over', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: SpColors.inkMuted)),
         const SizedBox(height: 10),
         if (d != null)
           Row(children: [
-            TextButton.icon(onPressed: () => _copy('Card number', d.pan), icon: const Icon(Icons.copy_rounded, size: 18), label: const Text('Number')),
+            TextButton.icon(
+                onPressed: () => _copy('Card number', d.pan), icon: const Icon(Icons.copy_rounded, size: 18), label: const Text('Number')),
             TextButton.icon(onPressed: () => _copy('CVV', d.cvv), icon: const Icon(Icons.copy_rounded, size: 18), label: const Text('CVV')),
             const Spacer(),
             Text('Hides in ${_secondsLeft}s', style: const TextStyle(color: SpColors.inkMuted, fontSize: 12)),
@@ -281,14 +326,24 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
           const Spacer(),
           Text(card.balance.formatted, style: moneyStyle(size: 22)),
         ]),
-        if (card.status == 'REQUESTED') const Padding(padding: EdgeInsets.only(top: 12), child: NoticeBox(text: 'Your card is being issued. This usually takes under a minute.')),
-        if (card.isClosed) const Padding(padding: EdgeInsets.only(top: 12), child: NoticeBox(text: 'This card is closed. Its balance was returned to your wallet.')),
+        if (card.status == 'REQUESTED')
+          const Padding(
+              padding: EdgeInsets.only(top: 12), child: NoticeBox(text: 'Your card is being issued. This usually takes under a minute.')),
+        if (card.isClosed)
+          const Padding(
+              padding: EdgeInsets.only(top: 12), child: NoticeBox(text: 'This card is closed. Its balance was returned to your wallet.')),
         if (card.isOpen) ...[
           const SizedBox(height: 16),
           Row(children: [
-            Expanded(child: FilledButton.icon(onPressed: card.isClosed ? null : () => _move(toCard: true), icon: const Icon(Icons.add_rounded), label: const Text('Add money'))),
+            Expanded(
+                child: FilledButton.icon(
+                    onPressed: card.isClosed ? null : () => _move(toCard: true),
+                    icon: const Icon(Icons.add_rounded),
+                    label: const Text('Add money'))),
             const SizedBox(width: 10),
-            Expanded(child: OutlinedButton.icon(onPressed: () => _move(toCard: false), icon: const Icon(Icons.south_west_rounded), label: const Text('To wallet'))),
+            Expanded(
+                child: OutlinedButton.icon(
+                    onPressed: () => _move(toCard: false), icon: const Icon(Icons.south_west_rounded), label: const Text('To wallet'))),
           ]),
           const SizedBox(height: 16),
           _SettingTile(
@@ -297,6 +352,12 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
             subtitle: card.isFrozen ? 'Purchases are being declined' : 'Pause all purchases instantly',
             onTap: _busy ? null : _toggleFreeze,
           ),
+          const SizedBox(height: 6),
+          Text('Card colour · ${CardPalette.of(card.colour).label}',
+              style: const TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink)),
+          const SizedBox(height: 10),
+          CardColourPicker(selected: card.colour, onChanged: _setColour),
+          const SizedBox(height: 12),
           _SettingTile(
             icon: Icons.speed_rounded,
             title: 'Limit per purchase',
@@ -304,14 +365,25 @@ class _CardDetailScreenState extends State<CardDetailScreen> with WidgetsBinding
             onTap: _editLimit,
           ),
           if (kDebugMode)
-            _SettingTile(icon: Icons.science_outlined, title: 'Test purchase', subtitle: 'Development only: simulated Netflix charge', onTap: _testPurchase),
-          _SettingTile(icon: Icons.delete_outline_rounded, title: 'Close card', subtitle: 'Balance returns to your wallet', danger: true, onTap: _close),
+            _SettingTile(
+                icon: Icons.science_outlined,
+                title: 'Test purchase',
+                subtitle: 'Development only: simulated Netflix charge',
+                onTap: _testPurchase),
+          _SettingTile(
+              icon: Icons.delete_outline_rounded,
+              title: 'Close card',
+              subtitle: 'Balance returns to your wallet',
+              danger: true,
+              onTap: _close),
         ],
         const SizedBox(height: 18),
         Text('Activity', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
         const SizedBox(height: 6),
         if (page.transactions.isEmpty)
-          const Padding(padding: EdgeInsets.symmetric(vertical: 16), child: Text('No activity yet. Load the card to start using it.', style: TextStyle(color: SpColors.inkMuted)))
+          const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Text('No activity yet. Load the card to start using it.', style: TextStyle(color: SpColors.inkMuted)))
         else
           for (final r in page.transactions) ReceiptTile(receipt: r),
       ],

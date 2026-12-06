@@ -71,9 +71,14 @@ export async function loadOwnCard(userId: string, cardId: string): Promise<Virtu
 
 // ───────────────────────── Lifecycle ─────────────────────────
 
+/** The card designs a holder can pick. Purely how the card looks in the app. */
+export const CARD_COLOURS = ['ESPRESSO', 'OCEAN', 'SUNSET', 'FOREST', 'ROSE', 'GRAPHITE'] as const;
+export type CardColour = (typeof CARD_COLOURS)[number];
+
 export interface CreateCardInput {
   userId: string;
   nickname: string;
+  colour?: CardColour;
   validityMonths?: 6 | 12 | 24;
   perTransactionLimit?: bigint | null;
 }
@@ -94,6 +99,7 @@ export async function createCard(input: CreateCardInput): Promise<VirtualCard> {
       userId: user.id,
       issuerName: issuer.name,
       nickname: input.nickname,
+      colour: input.colour ?? 'ESPRESSO',
       validityMonths: input.validityMonths ?? 24,
       perTransactionLimit: input.perTransactionLimit ?? null,
       wallet: { create: { kind: 'CARD', currencyCode: 'TZS' } },
@@ -165,6 +171,13 @@ export async function setCardLimit(userId: string, cardId: string, perTransactio
   if (perTransaction !== null) assertPositive(perTransaction);
   await getCardIssuer(card.issuerName).setLimit(card.issuerCardId!, perTransaction);
   return prisma.virtualCard.update({ where: { id: card.id }, data: { perTransactionLimit: perTransaction } });
+}
+
+/** Changes how the card looks in the app. Nothing at the issuer changes, so no PIN is needed. */
+export async function setCardColour(userId: string, cardId: string, colour: CardColour): Promise<VirtualCard> {
+  const card = await loadOwnCard(userId, cardId);
+  if (card.status === 'CLOSED' || card.status === 'FAILED') throw new AppError('CARD_STATE', 'This card cannot be changed', 409);
+  return prisma.virtualCard.update({ where: { id: card.id }, data: { colour } });
 }
 
 /**
@@ -410,6 +423,7 @@ export async function presentCard(card: VirtualCard, db: Db = prisma) {
     nickname: card.nickname,
     status: card.status,
     brand: card.brand,
+    colour: card.colour,
     last4: card.last4,
     expiry: card.expiryMonth && card.expiryYear ? `${String(card.expiryMonth).padStart(2, '0')}/${String(card.expiryYear).slice(-2)}` : null,
     currency: card.currencyCode,
