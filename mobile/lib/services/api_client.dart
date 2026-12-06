@@ -31,8 +31,13 @@ class ApiClient {
     return _send('GET', withQuery);
   }
 
-  Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body, {Map<String, String>? headers}) =>
-      _send('POST', path, body, headers);
+  /// [acceptStatuses]: error statuses whose body is a normal result (e.g. 422 for a payment
+  /// the rail declined, which still returns the failed transaction).
+  Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body,
+          {Map<String, String>? headers, Set<int> acceptStatuses = const {}}) =>
+      _send('POST', path, body, headers, acceptStatuses);
+
+  Future<void> delete(String path) => _send('DELETE', path);
 
   Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body) => _send('PUT', path, body);
 
@@ -69,6 +74,7 @@ class ApiClient {
     String path, [
     Map<String, dynamic>? body,
     Map<String, String>? headers,
+    Set<int> acceptStatuses = const {},
   ]) async {
     final token = await _auth.accessToken();
     final request = http.Request(method, Uri.parse('${AppConfig.apiBaseUrl}$path'))
@@ -90,7 +96,7 @@ class ApiClient {
     }
 
     final data = res.body.isEmpty ? <String, dynamic>{} : jsonDecode(res.body) as Map<String, dynamic>;
-    if (res.statusCode >= 400) {
+    if (res.statusCode >= 400 && !(acceptStatuses.contains(res.statusCode) && data['error'] == null)) {
       final error = data['error'] as Map<String, dynamic>?;
       final code = error?['code'] as String? ?? 'HTTP_${res.statusCode}';
       var message = error?['message'] as String? ?? 'Request failed';

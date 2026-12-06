@@ -67,7 +67,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               SizedBox(height: 12),
               Center(child: Text('Nothing here yet', style: TextStyle(fontWeight: FontWeight.w700))),
               SizedBox(height: 4),
-              Center(child: Text('Payments, cards and circle activity will show up here.')),
+              Center(child: Text('Payments, bills and circle activity will show up here.')),
             ]);
           }
           final dateFmt = DateFormat('d MMM, HH:mm');

@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../core/config.dart';
 import 'package:flutter/services.dart';
 
 import '../core/theme.dart';
@@ -25,7 +27,7 @@ class SupportScreen extends StatelessWidget {
           const InfoNotice(
             icon: Icons.schedule_rounded,
             tone: PillTone.info,
-            text: 'We answer every day, 7:00 to 22:00 EAT. Disputes on escrow deals are reviewed within 3 working days.',
+            text: 'We answer every day, 7:00 to 22:00 EAT.',
           ),
           const SizedBox(height: 16),
           SpCard(
@@ -94,18 +96,18 @@ class _Contact extends StatelessWidget {
 class TermsScreen extends StatelessWidget {
   const TermsScreen({super.key});
 
-  static const _sections = [
+  static final _sections = [
     (
       'Your money',
-      'Money you add to SurePesa is held in your SurePesa wallet in Tanzanian shillings. '
-          'Escrow deals keep funds in a separate holding wallet until both sides confirm, or a dispute is resolved.',
+      'Money you add to SurePesa is held in your SurePesa wallet in Tanzanian shillings.'
+          '${AppConfig.escrowEnabled ? ' Escrow deals keep funds in a separate holding wallet until both sides confirm, or a dispute is resolved.' : ''}',
     ),
     (
       'Payments',
       'Every payment is confirmed with your PIN. Once a payment is completed it is final and appears in your activity '
           'with a reference you can quote to support. Fees are always shown before you confirm.',
     ),
-    (
+    if (AppConfig.cardsEnabled) (
       'Virtual cards',
       'Virtual cards spend from your wallet balance. Online merchants charge the card in its currency; '
           'a card can be frozen or closed at any time, which declines new charges immediately.',
