@@ -7,6 +7,8 @@ import '../../services/payments_api.dart';
 import '../../state/app_state.dart';
 import '../../state/pushbill_models.dart';
 import '../../widgets/common.dart';
+import '../../widgets/feature_journey.dart';
+import 'package:flutter/services.dart';
 import '../pay/pay_widgets.dart';
 import '../pay/pin_sheet.dart';
 
@@ -77,6 +79,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
         _error = null;
       });
       if (becamePaid && session.isPayer) await app.paymentMade();
+      if (becamePaid && mounted) HapticFeedback.lightImpact();
     } catch (e) {
       if (mounted) setState(() => _error = e);
     } finally {
@@ -229,7 +232,9 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final s = _session;
-    return PayScaffold(
+    final live = s?.mode == 'LIVE';
+    final accent = live ? const Color(0xFF2761A8) : pushBillBlue;
+    return Theme(data: journeyTheme(context, accent, const Color(0xFF101B32)), child: PayScaffold(
       title: 'PushBill',
       children: [
         if (_error != null) ...[
@@ -237,8 +242,18 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
           TextButton(onPressed: _busy ? null : _load, child: const Text('Refresh status')),
         ]
         else if (s == null)
-          const Center(child: Padding(padding: EdgeInsets.all(40), child: CircularProgressIndicator()))
+          JourneyProgress(label: 'Checking request status…', accent: accent)
         else ...[
+          if (_busy || const {'PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'REVIEW_REQUIRED'}.contains(s.state) || (live && _awaitingResponse(s) && s.expiresAt.isAfter(DateTime.now()))) ...[
+            JourneyProgress(label: _busy ? 'Processing your action…' : _statusOf(s).$1, accent: accent, icon: live ? Icons.wifi_tethering_rounded : Icons.sync_rounded),
+            const SizedBox(height: 12),
+          ] else if (s.state == 'PAID') ...[
+            JourneyHero(title: 'Payment complete.', subtitle: 'Your receipt is ready in transaction history.', icon: Icons.check_circle_outline_rounded, accent: const Color(0xFF13765D), dark: const Color(0xFF103C34), eyebrow: 'SUREPESA / CONFIRMED'),
+            const SizedBox(height: 12),
+          ] else if (!live && _awaitingResponse(s)) ...[
+            JourneyHero(title: 'Request pending.', subtitle: 'The payer can review before the request expires.', icon: Icons.schedule_rounded, accent: accent, dark: const Color(0xFF101B32), eyebrow: 'SUREPESA / STANDARD'),
+            const SizedBox(height: 12),
+          ],
           SpCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -300,6 +315,6 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
           ..._actions(s),
         ],
       ],
-    );
+    ));
   }
 }

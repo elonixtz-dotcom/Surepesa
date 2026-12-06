@@ -5,6 +5,7 @@ import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import '../../state/circle_models.dart';
 import '../../widgets/common.dart';
+import '../../widgets/feature_journey.dart';
 import '../pushbill/create_pushbill_screen.dart';
 import '../../state/payment_models.dart';
 import '../pay/pay_form_screen.dart';
@@ -193,7 +194,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
   Widget build(BuildContext context) {
     final detail = _detail;
     final progress = _progress;
-    return Scaffold(
+    return Theme(data: journeyTheme(context, circleEmerald, const Color(0xFF103C34)), child: Scaffold(
       appBar: AppBar(
         title: Text(detail?.summary.name ?? 'Circle'),
         actions: [
@@ -201,7 +202,7 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
             IconButton(icon: const Icon(Icons.logout_rounded), tooltip: 'Exit & settlement', onPressed: _leave),
         ],
       ),
-      body: GradientBackground(
+      body: ColoredBox(color: const Color(0xFFF1F8F5),
         child: SafeArea(
           child: RefreshIndicator(
             onRefresh: _load,
@@ -211,10 +212,9 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                 if (_error != null)
                   InfoNotice(tone: PillTone.negative, text: _error.toString())
                 else if (detail == null || progress == null)
-                  const Center(child: Padding(padding: EdgeInsets.all(40), child: CircularProgressIndicator()))
+                  const JourneyProgress(label: 'Opening your Circle…', accent: circleEmerald, icon: Icons.hub_outlined)
                 else ...[
-                  if (detail.summary.purpose?.isNotEmpty == true)
-                    Text(detail.summary.purpose!, style: const TextStyle(color: SpColors.ink2)),
+                  JourneyHero(title: detail.summary.name, subtitle: detail.summary.purpose?.isNotEmpty == true ? detail.summary.purpose! : 'Connect with your people. Build goals together.', icon: Icons.hub_outlined, accent: circleEmerald, dark: const Color(0xFF103C34), eyebrow: 'SUREPESA / YOUR CIRCLE'),
                   const SizedBox(height: 12),
                   const SectionHeader(title: 'Members'),
                   const SizedBox(height: 10),
@@ -382,6 +382,6 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
           ),
         ),
       ),
-    );
+    ));
   }
 }
