@@ -168,7 +168,7 @@ class _ServicesScreenState extends State<ServicesScreen> {
                 ),
                 const SizedBox(height: 22),
                 for (final result in groups) ...[
-                  SectionHeader(title: result.group.title),
+                  _GroupTitle(result.group.title),
                   const SizedBox(height: 10),
                   _ServiceGrid(items: result.items, onTap: _open),
                   const SizedBox(height: 24),
@@ -230,28 +230,50 @@ class _ServiceGrid extends StatelessWidget {
   final List<_Service> items;
   final ValueChanged<_Service> onTap;
 
+  /// Four across, icon over label, inside one card per group.
   @override
-  Widget build(BuildContext context) => GridView.builder(
-        itemCount: items.length,
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 3,
-          mainAxisSpacing: 10,
-          crossAxisSpacing: 10,
-          childAspectRatio: 0.82,
+  Widget build(BuildContext context) => SpCard(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        child: GridView.builder(
+          itemCount: items.length,
+          shrinkWrap: true,
+          padding: EdgeInsets.zero,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 4, mainAxisExtent: 104),
+          itemBuilder: (context, index) {
+            final service = items[index];
+            return MotionTile(
+              key: ValueKey(service.action + service.title),
+              index: index,
+              icon: service.icon,
+              label: service.title,
+              motion: _motionFor(service.action),
+              card: false,
+              chipSize: 50,
+              labelSize: 11,
+              onTap: () => onTap(service),
+            );
+          },
         ),
-        itemBuilder: (context, index) {
-          final service = items[index];
-          return MotionTile(
-            key: ValueKey(service.action + service.title),
-            index: index,
-            icon: service.icon,
-            label: service.title,
-            motion: _motionFor(service.action),
-            onTap: () => onTap(service),
-          );
-        },
+      );
+}
+
+/// A group heading with a short accent bar before it.
+class _GroupTitle extends StatelessWidget {
+  const _GroupTitle(this.title);
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          Container(
+            width: 4,
+            height: 18,
+            decoration: BoxDecoration(gradient: SpColors.brandGradient, borderRadius: BorderRadius.circular(2)),
+          ),
+          const SizedBox(width: 10),
+          Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: -0.2)),
+        ],
       );
 }
 

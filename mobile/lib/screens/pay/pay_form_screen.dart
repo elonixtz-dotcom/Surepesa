@@ -9,6 +9,7 @@ import '../../widgets/common.dart';
 import '../linked_accounts_screen.dart';
 import 'confirm_screen.dart';
 import 'pay_widgets.dart';
+import '../../widgets/keypad.dart';
 import 'scan_qr_screen.dart';
 
 void openPayFlow(BuildContext context, PayFlow flow) {
@@ -18,7 +19,8 @@ void openPayFlow(BuildContext context, PayFlow flow) {
 /// Step 1 of every payment: who (phone, merchant code or linked account) and how much.
 /// Continue asks the server for a quote and opens the confirmation screen.
 class PayFormScreen extends StatefulWidget {
-  const PayFormScreen({super.key, required this.flow, this.initialTarget, this.qrToken, this.initialRecipientPhone, this.initialRecipientName});
+  const PayFormScreen(
+      {super.key, required this.flow, this.initialTarget, this.qrToken, this.initialRecipientPhone, this.initialRecipientName});
 
   final PayFlow flow;
 
@@ -74,9 +76,7 @@ class _PayFormScreenState extends State<PayFormScreen> {
       setState(() {
         _methods = methods.where((m) => m.status != 'DISABLED').toList();
         if (_methods!.every((m) => m.id != _methodId)) {
-          _methodId = _methods!.isEmpty
-              ? null
-              : _methods!.firstWhere((m) => m.isDefault, orElse: () => _methods!.first).id;
+          _methodId = _methods!.isEmpty ? null : _methods!.firstWhere((m) => m.isDefault, orElse: () => _methods!.first).id;
         }
       });
     } catch (e) {
@@ -154,13 +154,19 @@ class _PayFormScreenState extends State<PayFormScreen> {
               _label('Amount (TZS)'),
               TextFormField(
                 controller: _amount,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                inputFormatters: [
-                  // Whole shillings or up to 2 decimals; amounts go to the API as typed.
-                  TextInputFormatter.withFunction(
-                    (old, next) => RegExp(r'^\d{0,15}(\.\d{0,2})?$').hasMatch(next.text) ? next : old,
-                  ),
-                ],
+                // SurePesa's own keypad opens instead of the phone keyboard.
+                readOnly: true,
+                showCursor: false,
+                enableInteractiveSelection: false,
+                onTap: () async {
+                  final value = await showAmountKeypad(
+                    context,
+                    initial: _amount.text,
+                    title: flow.title,
+                    quick: const ['5000', '10000', '50000'],
+                  );
+                  if (value != null && mounted) setState(() => _amount.text = value);
+                },
                 style: moneyStyle(size: 28),
                 decoration: const InputDecoration(hintText: '0', prefixText: 'TZS  '),
                 validator: (v) {
@@ -190,7 +196,8 @@ class _PayFormScreenState extends State<PayFormScreen> {
       case PayFlow.mobileSend:
         return [
           if (flow == PayFlow.send && widget.initialRecipientName != null)
-            InfoNotice(text: 'Selected Circle member: ${widget.initialRecipientName}. Check the registered recipient name on the payment review.'),
+            InfoNotice(
+                text: 'Selected Circle member: ${widget.initialRecipientName}. Check the registered recipient name on the payment review.'),
           _label(flow == PayFlow.mobileSend ? 'Recipient mobile money number' : 'Recipient SurePesa phone number'),
           TextFormField(
             controller: _target,
@@ -203,7 +210,8 @@ class _PayFormScreenState extends State<PayFormScreen> {
               suffixIcon: flow == PayFlow.send && widget.initialRecipientPhone == null ? _scanButton() : null,
               prefixIcon: const Padding(
                 padding: EdgeInsets.only(left: 16, right: 8),
-                child: Center(widthFactor: 1, child: Text('+255', style: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2, fontSize: 16))),
+                child: Center(
+                    widthFactor: 1, child: Text('+255', style: TextStyle(fontWeight: FontWeight.w700, color: SpColors.ink2, fontSize: 16))),
               ),
             ),
             validator: (v) => isTzMobile(toE164(v ?? '')) ? null : 'Enter a valid Tanzanian mobile number',

@@ -53,7 +53,34 @@ class HomeScreen extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      InitialsAvatar(name: me.displayName, size: 42, onDark: true),
+                      // Profile lives behind the avatar, so the tab bar keeps room for Scan.
+                      Semantics(
+                        button: true,
+                        label: 'Profile and settings',
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () => ShellNav.go(context, ShellTab.profile),
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              InitialsAvatar(name: me.displayName, size: 42, onDark: true),
+                              Positioned(
+                                right: -3,
+                                bottom: -3,
+                                child: Container(
+                                  padding: const EdgeInsets.all(3),
+                                  decoration: BoxDecoration(
+                                    color: SpColors.night,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(color: SpColors.glassBorder),
+                                  ),
+                                  child: const Icon(Icons.settings_rounded, size: 11, color: SpColors.tealLight),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
