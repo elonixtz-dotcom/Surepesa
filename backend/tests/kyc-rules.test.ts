@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ageOn,
   compareNames,
+  decideAutomatically,
   faceMatchDecision,
   limitBreach,
   livenessDecision,
@@ -112,5 +113,36 @@ describe('simulated NIDA and biometrics', () => {
     const grey = (await bio.faceMatch(photo, 'nida-photo:abc:44')).score;
     expect(grey).toBeGreaterThanOrEqual(70);
     expect(grey).toBeLessThan(85);
+  });
+});
+
+describe('automatic KYC decision', () => {
+  const ev = (kind: string, status: 'PASSED' | 'FAILED' | 'REVIEW' | 'ERROR', score: number | null = 95, reasonCode: string | null = null) =>
+    ({ checkId: kind, kind, provider: 'TEST', status, score, reasonCode });
+  const clean = [ev('NIDA_LOOKUP', 'PASSED', 100), ev('LIVENESS', 'PASSED', 90), ev('FACE_MATCH', 'PASSED', 92)];
+  const on = { enabled: true, livenessPass: 80, faceMatchPass: 85 };
+  const codes = (d: ReturnType<typeof decideAutomatically>) => d.reasons.map((r) => r.code);
+
+  it('approves only when every rule is clearly met', () => {
+    const d = decideAutomatically('SELFIE', clean, on);
+    expect(d).toMatchObject({ outcome: 'APPROVE', tier: 'TIER_2', reasons: [] });
+  });
+
+  it('never rejects: failures and doubts go to a person with reasons', () => {
+    expect(decideAutomatically('NIDA', [ev('NIDA_LOOKUP', 'FAILED', 0, 'NAME_MISMATCH')], on)).toMatchObject({ outcome: 'REVIEW', tier: null });
+    expect(codes(decideAutomatically('SELFIE', [clean[0]!, ev('LIVENESS', 'FAILED', 20, 'SPOOF_SUSPECTED'), clean[2]!], on))).toEqual(['SPOOF_SUSPECTED']);
+    expect(codes(decideAutomatically('SELFIE', [clean[0]!, clean[1]!, ev('FACE_MATCH', 'REVIEW', 75)], on))).toEqual(['FACE_MATCH_BELOW_THRESHOLD']);
+    expect(codes(decideAutomatically('SELFIE', [ev('NIDA_LOOKUP', 'ERROR', null), clean[1]!, ev('FACE_MATCH', 'ERROR', null, 'NO_REFERENCE')], on)))
+      .toEqual(['PROVIDER_UNAVAILABLE', 'NO_REFERENCE']);
+    expect(codes(decideAutomatically('SELFIE', [...clean, ev('DUPLICATE_IDENTITY', 'REVIEW', null)], on))).toEqual(['NIN_ON_ANOTHER_ACCOUNT']);
+    expect(codes(decideAutomatically('SELFIE', [clean[0]!], on))).toEqual(['LIVENESS_NOT_CHECKED', 'FACE_MATCH_NOT_CHECKED']);
+  });
+
+  it('honours the switch and raised pass marks, but never lowers them', () => {
+    expect(codes(decideAutomatically('SELFIE', clean, { ...on, enabled: false }))).toEqual(['AUTO_APPROVE_DISABLED']);
+    expect(codes(decideAutomatically('SELFIE', clean, { ...on, faceMatchPass: 95 }))).toEqual(['FACE_MATCH_BELOW_THRESHOLD']);
+    expect(decideAutomatically('SELFIE', clean, { ...on, livenessPass: 10, faceMatchPass: 10 }).thresholds).toEqual({ livenessPass: 80, faceMatchPass: 85 });
+    expect(livenessDecision(85, 90)).toBe('REVIEW');
+    expect(livenessDecision(85, 10)).toBe('PASSED');
   });
 });

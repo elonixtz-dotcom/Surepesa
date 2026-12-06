@@ -3,7 +3,7 @@ import type { JWTPayload } from 'jose';
 import { User } from '@prisma/client';
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
-import { AppError } from '../lib/errors';
+import { AppError, SUSPENDED_MESSAGE } from '../lib/errors';
 import { loadJose } from '../lib/jose';
 
 /**
@@ -62,7 +62,9 @@ export const requireAuth: RequestHandler = async (req, _res, next) => {
     update: {},
     create: { authUserId: claims.sub, email: claims.email },
   });
-  if (user.status === 'SUSPENDED' || user.status === 'CLOSED') {
+  // Suspended: nothing in the app can move money; the app shows SUSPENDED_MESSAGE on this code.
+  if (user.status === 'SUSPENDED') return next(new AppError('ACCOUNT_SUSPENDED', SUSPENDED_MESSAGE, 403));
+  if (user.status === 'CLOSED') {
     return next(new AppError('ACCOUNT_NOT_ACTIVE', 'This account is not active', 403));
   }
 

@@ -17,7 +17,7 @@ import '../services/payments_api.dart';
 import '../services/pushbill_api.dart';
 import 'models.dart';
 
-enum AppStage { starting, signedOut, onboarding, setPin, locked, ready }
+enum AppStage { starting, signedOut, onboarding, setPin, locked, ready, suspended }
 
 /// App-wide session state: who is signed in and their SurePesa account.
 class AppState extends ChangeNotifier {
@@ -35,7 +35,14 @@ class AppState extends ChangeNotifier {
     notifications = NotificationsApi(api);
     kyc = KycApi(api);
     bills = BillsApi(api);
+    api.onSuspended = (message) {
+      suspendedMessage = message;
+      _setStage(AppStage.suspended);
+    };
   }
+
+  /// The server's explanation while the account is suspended (stage [AppStage.suspended]).
+  String? suspendedMessage;
 
   final AuthService auth;
   late final ApiClient api;
@@ -93,7 +100,8 @@ class AppState extends ChangeNotifier {
         return;
       } on AuthException {
         // Saved session is no longer valid: fall through to sign-in.
-      } on ApiException {
+      } on ApiException catch (e) {
+        if (e.code == 'ACCOUNT_SUSPENDED') return; // onSuspended already showed the notice
         // Offline or server error: show sign-in so the user can retry.
       }
     }
@@ -175,11 +183,13 @@ class AppState extends ChangeNotifier {
     biometricUnlock = false;
     await _biometricStorage.delete(key: _biometricKey);
     me = null;
+    suspendedMessage = null;
     _setStage(AppStage.signedOut);
   }
 
   void _applyMe(Me value) {
     me = value;
+    suspendedMessage = null;
     _setStage(switch (value) {
       Me(needsOnboarding: true) => AppStage.onboarding,
       Me(hasPin: false) => AppStage.setPin,

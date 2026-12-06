@@ -9,13 +9,15 @@ interface NavItem {
   label: string;
   icon: string;
   permission: Permission;
-  countKey?: 'approvals' | 'kyc' | 'myCases' | 'rails';
+  countKey?: 'approvals' | 'kyc' | 'myCases' | 'rails' | 'reactivations';
 }
 
 const CONTROL: NavItem[] = [
   { to: '/overview', label: 'Overview', icon: '◧', permission: 'overview:view' },
   { to: '/reports', label: 'Reports', icon: '▥', permission: 'reports:view' },
   { to: '/kyc', label: 'KYC review', icon: '◎', permission: 'kyc:review', countKey: 'kyc' },
+  { to: '/kyc/reports', label: 'KYC reports', icon: '▤', permission: 'kyc:review' },
+  { to: '/reactivations', label: 'Reactivations', icon: '↺', permission: 'customers:status', countKey: 'reactivations' },
   { to: '/system', label: 'System health', icon: '♡', permission: 'system:view' },
   { to: '/audit', label: 'Audit log', icon: '☰', permission: 'audit:view' },
 ];
@@ -47,6 +49,7 @@ export function Layout() {
         can('approvals:decide') &&
           api<Page<unknown>>('/approvals?status=PENDING&pageSize=5').then((r) => (next.approvals = r.total)),
         can('kyc:review') && api<Page<unknown>>('/kyc?status=PENDING&pageSize=5').then((r) => (next.kyc = r.total)),
+        can('customers:status') && api<Page<unknown>>('/reactivations?status=PENDING&pageSize=5').then((r) => (next.reactivations = r.total)),
         // Only escalated ones: those need a person; the rest are still being re-checked automatically.
         can('rails:manage') &&
           api<{ escalated: number }>('/rails/open?escalated=true&pageSize=5').then((r) => (next.rails = r.escalated)),
@@ -64,7 +67,7 @@ export function Layout() {
       <>
         <div className="nav-section">{title}</div>
         {visible.map((i) => (
-          <NavLink key={i.to} to={i.to} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
+          <NavLink key={i.to} to={i.to} end={i.to === '/kyc'} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
             <span aria-hidden="true" style={{ width: 18, textAlign: 'center' }}>{i.icon}</span>
             {i.label}
             {i.countKey && counts[i.countKey] ? <span className="count">{counts[i.countKey]}</span> : null}

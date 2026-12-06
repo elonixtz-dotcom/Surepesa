@@ -89,12 +89,12 @@ describe.skipIf(!hasDb)('automated KYC (database)', () => {
     await expect(startNidaVerification(user.id, { ...person, nin: id })).rejects.toMatchObject({ code: 'KYC_ALREADY_APPROVED' });
   });
 
-  it('rejects a name mismatch without revealing the registry record', { timeout: 120_000 }, async () => {
+  it('refers a name mismatch to an officer without revealing the registry record', { timeout: 120_000 }, async () => {
     const user = await newUser();
     const result = await startNidaVerification(user.id, { ...person, nin: nin('11') });
-    expect(result.outcome).toBe('REJECTED');
+    expect(result.outcome).toBe('IN_REVIEW'); // never rejected automatically
     expect(JSON.stringify(result)).not.toContain('Rehema');
-    expect((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).kycStatus).toBe('REJECTED');
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).kycStatus).toBe('PENDING');
 
     await expect(startNidaVerification(user.id, { ...person, dateOfBirth: '1991-01-15', nin: nin('12') }))
       .rejects.toMatchObject({ code: 'NIN_DOB_MISMATCH' });

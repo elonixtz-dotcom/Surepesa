@@ -46,6 +46,12 @@ const schema = z.object({
   SWALASMS_BASE_URL: z.string().url().optional(), SWALASMS_API_KEY: z.string().optional(), SWALASMS_SENDER_ID: z.string().optional(),
   FIREBASE_PROJECT_ID: z.string().optional(), FIREBASE_CLIENT_EMAIL: z.string().optional(), FIREBASE_PRIVATE_KEY: z.string().optional(),
   KYC_ENV: z.enum(['mock', 'sandbox', 'production']).default('mock'), KYC_PROVIDER: z.string().default('MOCK'),
+  // Automatic KYC approval: 'true' approves a case only when NIDA, liveness and face match all
+  // clearly pass; anything else goes to a compliance officer. 'false' sends every case to a person.
+  KYC_AUTO_APPROVE: z.enum(['true', 'false']).default('true'),
+  // Pass marks (0-100) for automatic approval. They can only be raised above the built-in floors.
+  KYC_LIVENESS_PASS: z.coerce.number().int().min(80).max(100).default(80),
+  KYC_FACE_MATCH_PASS: z.coerce.number().int().min(85).max(100).default(85),
   SETTLEMENT_ENV: z.enum(['mock', 'production']).default('mock'),
   // MVP V2.0 puts FX/international, virtual cards (and, pending a decision, escrow) out of
   // scope. Their code stays, but the routes are only mounted when explicitly switched on.

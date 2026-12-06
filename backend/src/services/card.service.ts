@@ -345,6 +345,8 @@ async function decide(card: VirtualCard, ev: CardEvent): Promise<CardDecision> {
   if (ev.kind === 'AUTHORIZATION') {
     if (card.status === 'FROZEN') return declined('CARD_FROZEN');
     if (card.status !== 'ACTIVE') return declined('CARD_NOT_ACTIVE');
+    const holder = await prisma.user.findUnique({ where: { id: card.userId }, select: { status: true } });
+    if (holder?.status !== 'ACTIVE') return declined(holder?.status === 'SUSPENDED' ? 'ACCOUNT_SUSPENDED' : 'ACCOUNT_NOT_ACTIVE');
     if (card.expiryYear && card.expiryMonth && new Date(card.expiryYear, card.expiryMonth, 1) <= new Date()) return declined('CARD_EXPIRED');
     if (card.perTransactionLimit !== null && ev.amount > card.perTransactionLimit) return declined('OVER_CARD_LIMIT');
 

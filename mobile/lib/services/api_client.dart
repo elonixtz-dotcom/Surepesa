@@ -25,6 +25,15 @@ class ApiClient {
   final AuthService _auth;
   final http.Client _http;
 
+  /// Called when the API says the account is suspended (code ACCOUNT_SUSPENDED), so the app
+  /// can replace everything with the suspension notice.
+  void Function(String message)? onSuspended;
+
+  ApiException _error(int status, String code, String message) {
+    if (code == 'ACCOUNT_SUSPENDED') onSuspended?.call(message);
+    return ApiException(status, code, message);
+  }
+
   Future<Map<String, dynamic>> get(String path, {Map<String, String>? query}) {
     final uri = Uri.parse(path);
     final withQuery = query == null || query.isEmpty ? path : uri.replace(queryParameters: query).toString();
@@ -61,7 +70,7 @@ class ApiClient {
     final data = res.body.isEmpty ? <String, dynamic>{} : jsonDecode(res.body) as Map<String, dynamic>;
     if (res.statusCode >= 400) {
       final error = data['error'] as Map<String, dynamic>?;
-      throw ApiException(res.statusCode, error?['code'] as String? ?? 'HTTP_${res.statusCode}',
+      throw _error(res.statusCode, error?['code'] as String? ?? 'HTTP_${res.statusCode}',
           error?['message'] as String? ?? 'Request failed');
     }
     return data;
@@ -102,7 +111,7 @@ class ApiClient {
       var message = error?['message'] as String? ?? 'Request failed';
       // Validation errors say "Invalid request"; the field message is the useful part.
       if (code == 'VALIDATION_ERROR') message = _firstFieldError(error?['details']) ?? message;
-      throw ApiException(res.statusCode, code, message);
+      throw _error(res.statusCode, code, message);
     }
     return data;
   }

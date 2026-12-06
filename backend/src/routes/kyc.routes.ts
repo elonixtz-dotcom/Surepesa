@@ -50,10 +50,10 @@ const nidaSchema = z.object({
   nin: z.string().trim().min(20).max(26),
 });
 
-/** Step 1: NIDA lookup. On success the submission waits for a selfie. */
+/** Step 1: NIDA lookup. On success the submission waits for a selfie; a mismatch goes to an officer (IN_REVIEW). */
 kycRouter.post('/nida', async (req, res) => {
   const result = await startNidaVerification(req.user!.id, nidaSchema.parse(req.body));
-  res.status(result.outcome === 'REJECTED' ? 200 : 201).json(result);
+  res.status(201).json(result);
 });
 
 /** Step 2a: a 5-minute capture session; the selfie upload must quote its nonce. */
