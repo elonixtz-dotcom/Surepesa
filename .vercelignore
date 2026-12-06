@@ -7,8 +7,9 @@
 !**/.env.example
 **/*.local.md
 
-# Not needed by any Vercel project
-mobile/
+# Not needed by any Vercel project. Keep mobile/ itself: surepesa-app builds it from the
+# repo root (bash mobile/vercel-build.sh); only its local build output is excluded.
+mobile/build/
 evidence/
 docs/
 payment-providers-teardown.md
