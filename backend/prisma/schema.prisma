@@ -866,6 +866,7 @@ model VirtualCard {
   status              VirtualCardStatus @default(REQUESTED)
   nickname            String // "Online shopping", "Netflix"
   brand               String            @default("VISA")
+  colour              String            @default("ESPRESSO") // card design the holder picked: see CARD_COLOURS
   last4               String?
   expiryMonth         Int?              @map("expiry_month")
   expiryYear          Int?              @map("expiry_year")
