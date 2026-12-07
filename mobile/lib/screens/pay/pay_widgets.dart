@@ -92,8 +92,7 @@ class PinField extends StatelessWidget {
   }
 }
 
-String? validatePinFormat(String? v) =>
-    RegExp(r'^\d{4,6}$').hasMatch(v ?? '') ? null : 'Your PIN must be 4 to 6 digits';
+String? validatePinFormat(String? v) => RegExp(r'^\d{4,6}$').hasMatch(v ?? '') ? null : 'Your PIN must be 4 to 6 digits';
 
 /// Label on the left, value on the right; used on confirmation and receipt screens.
 class DetailRow extends StatelessWidget {
@@ -131,8 +130,7 @@ class DetailRow extends StatelessWidget {
                           ? moneyStyle(size: 17)
                           : const TextStyle(fontWeight: FontWeight.w600, fontSize: 14, fontFeatures: [FontFeature.tabularFigures()]),
                 ),
-                if (sub != null)
-                  Text(sub!, textAlign: TextAlign.end, style: const TextStyle(color: SpColors.inkMuted, fontSize: 12)),
+                if (sub != null) Text(sub!, textAlign: TextAlign.end, style: const TextStyle(color: SpColors.inkMuted, fontSize: 12)),
               ],
             ),
           ),
@@ -189,4 +187,91 @@ void copyToClipboard(BuildContext context, String value) {
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text('Copied $value'), behavior: SnackBarBehavior.floating));
+}
+
+/// One choice on a hub screen (Send money, PushBill): a glass row with an icon chip, and
+/// optionally something opened below it. Rows fade and rise in, one after another.
+class OptionTile extends StatelessWidget {
+  const OptionTile({
+    super.key,
+    required this.index,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.badge,
+    this.trailing,
+    this.below,
+  });
+
+  final int index;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final String? badge;
+  final Widget? trailing;
+  final Widget? below;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: Duration(milliseconds: 380 + index * 70),
+      curve: Curves.easeOutCubic,
+      builder: (context, t, child) => Opacity(opacity: t, child: Transform.translate(offset: Offset(0, 16 * (1 - t)), child: child)),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: SpCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              InkWell(
+                onTap: onTap,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
+                  child: Row(children: [
+                    Container(
+                      width: 46,
+                      height: 46,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        gradient: const LinearGradient(colors: [SpColors.teal, SpColors.tealDark]),
+                      ),
+                      child: Icon(icon, color: Colors.white, size: 22),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [
+                          Flexible(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15))),
+                          if (badge != null) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: SpColors.teal.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child:
+                                  Text(badge!, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: SpColors.tealDark)),
+                            ),
+                          ],
+                        ]),
+                        const SizedBox(height: 2),
+                        Text(subtitle, style: const TextStyle(fontSize: 12.5, color: SpColors.inkMuted)),
+                      ]),
+                    ),
+                    trailing ?? const Icon(Icons.chevron_right_rounded, color: SpColors.inkMuted),
+                  ]),
+                ),
+              ),
+              if (below != null) below!,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

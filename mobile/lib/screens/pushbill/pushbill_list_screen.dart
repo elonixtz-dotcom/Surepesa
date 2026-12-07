@@ -6,7 +6,7 @@ import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import '../../state/pushbill_models.dart';
 import '../../widgets/common.dart';
-import '../../widgets/feature_journey.dart';
+import '../pay/pay_widgets.dart';
 import 'create_pushbill_screen.dart';
 import 'pushbill_detail_screen.dart';
 
@@ -118,24 +118,6 @@ class _PushBillListScreenState extends State<PushBillListScreen> with WidgetsBin
     }
   }
 
-  Widget _entry(String mode, String description, IconData icon) => Expanded(
-        child: SpCard(
-          onTap: () => _create(mode),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              IconChip(icon: icon, background: const Color(0xFFE7EEFF), color: pushBillBlue),
-              const SizedBox(height: 12),
-              Text(mode == 'LIVE' ? 'Live PushBill' : 'Standard PushBill', style: const TextStyle(fontWeight: FontWeight.w800)),
-              const SizedBox(height: 6),
-              Text(description, style: const TextStyle(color: SpColors.ink2, fontSize: 12.5)),
-              const SizedBox(height: 8),
-              const Row(children: [Text('Create'), SizedBox(width: 4), Icon(Icons.arrow_forward_rounded, size: 16)]),
-            ],
-          ),
-        ),
-      );
-
   Future<void> _open(PushBillSession s) async {
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => PushBillDetailScreen(sessionId: s.id),
@@ -157,126 +139,136 @@ class _PushBillListScreenState extends State<PushBillListScreen> with WidgetsBin
         if (_tab != 'history' && a.mode != b.mode) return a.mode == 'LIVE' ? -1 : 1;
         return b.createdAt.compareTo(a.createdAt);
       });
-    return Theme(
-        data: journeyTheme(context, pushBillBlue, const Color(0xFF101B32)),
-        child: Scaffold(
-          appBar: AppBar(title: const Text('PushBill')),
-          body: ColoredBox(
-            color: const Color(0xFFF4F7FC),
-            child: SafeArea(
-              child: RefreshIndicator(
-                onRefresh: () => _load(),
-                child: ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-                  children: [
-                    const JourneyHero(
-                        title: 'Pay differently.',
-                        subtitle: 'Ask someone you trust to pay a merchant or biller directly. Never share your PIN.',
-                        icon: Icons.bolt_rounded,
-                        accent: pushBillBlue,
-                        dark: Color(0xFF101B32),
-                        eyebrow: 'SUREPESA / PUSHBILL'),
-                    const SizedBox(height: 16),
-                    if (_error == null && _lastRefresh != null && DateTime.now().difference(_lastRefresh!) < const Duration(seconds: 10))
-                      for (final s in urgent) ...[
-                        SpCard(
-                          onTap: () => _open(s),
-                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Row(children: [
-                              const Icon(Icons.bolt_rounded),
-                              const SizedBox(width: 8),
-                              const Expanded(child: Text('Incoming Live PushBill', style: TextStyle(fontWeight: FontWeight.w800))),
-                              StatusPill(label: _timeLeft(s), tone: PillTone.warning),
-                            ]),
-                            const SizedBox(height: 8),
-                            Text(s.destinationLabel ?? 'Payment destination'),
-                            Text(s.amountFormatted, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-                            const SizedBox(height: 8),
-                            const Text('Respond before expiry. Review the details before authorizing.'),
-                            TextButton(onPressed: () => _open(s), child: const Text('Open request')),
-                          ]),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                    Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      _entry('LIVE', 'For payments needed now.', Icons.bolt_rounded),
-                      const SizedBox(width: 10),
-                      _entry('STANDARD', 'Let the payer respond later.', Icons.schedule_rounded),
-                    ]),
-                    const SizedBox(height: 24),
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'incoming', label: Text('Incoming')),
-                        ButtonSegment(value: 'sent', label: Text('Sent')),
-                        ButtonSegment(value: 'history', label: Text('History')),
-                      ],
-                      selected: {_tab},
-                      onSelectionChanged: (s) => setState(() => _tab = s.first),
+    return Scaffold(
+      appBar: AppBar(title: const Text('PushBill')),
+      extendBodyBehindAppBar: true,
+      body: GradientBackground(
+        child: SafeArea(
+          child: RefreshIndicator(
+            color: SpColors.teal,
+            onRefresh: () => _load(),
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+              children: [
+                const Text('Ask someone to pay for you',
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: SpColors.ink, letterSpacing: -0.4)),
+                const SizedBox(height: 4),
+                const Text('Someone you trust pays a merchant or biller directly. Never share your PIN.',
+                    style: TextStyle(color: SpColors.inkMuted, fontSize: 13)),
+                const SizedBox(height: 18),
+                if (_error == null && _lastRefresh != null && DateTime.now().difference(_lastRefresh!) < const Duration(seconds: 10))
+                  for (final s in urgent) ...[
+                    SpCard(
+                      onTap: () => _open(s),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [
+                          const Icon(Icons.bolt_rounded, color: SpColors.tealDark),
+                          const SizedBox(width: 8),
+                          const Expanded(child: Text('Incoming Live PushBill', style: TextStyle(fontWeight: FontWeight.w800))),
+                          StatusPill(label: _timeLeft(s), tone: PillTone.warning),
+                        ]),
+                        const SizedBox(height: 8),
+                        Text(s.destinationLabel ?? 'Payment destination'),
+                        Text(s.amountFormatted, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 8),
+                        const Text('Respond before expiry. Review the details before authorizing.'),
+                        TextButton(onPressed: () => _open(s), child: const Text('Open request')),
+                      ]),
                     ),
-                    const SizedBox(height: 16),
-                    if (_error != null) ...[
-                      InfoNotice(tone: PillTone.negative, text: _error.toString()),
-                      TextButton(onPressed: _loading ? null : () => _load(), child: const Text('Retry')),
-                    ],
-                    if (_items == null && _loading)
-                      const JourneyProgress(label: 'Loading your requests…', accent: pushBillBlue)
-                    else if (visible.isEmpty && _error == null)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 32),
-                        child: Center(
-                            child: Text(
-                          _next != null
-                              ? 'No matching requests loaded. Load more to check older requests.'
-                              : switch (_tab) {
-                                  'incoming' => 'No incoming requests',
-                                  'sent' => 'No active sent requests',
-                                  _ => 'No completed or closed requests',
-                                },
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: SpColors.ink2),
-                        )),
-                      )
-                    else
-                      for (final s in visible) ...[
-                        SpCard(
-                          onTap: () => _open(s),
-                          child: Row(
-                            children: [
-                              IconChip(
-                                icon: s.isPayer ? Icons.call_received_rounded : Icons.call_made_rounded,
-                                background: s.isPayer ? SpColors.infoSoft : SpColors.mint,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                  child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(s.destinationLabel ?? 'Payment destination', style: const TextStyle(fontWeight: FontWeight.w700)),
-                                  Text(s.amountFormatted, style: const TextStyle(fontWeight: FontWeight.w600)),
-                                  Text('${s.mode == 'LIVE' ? 'Live' : 'Standard'} · ${s.isPayer ? 'Received' : 'Sent'}',
-                                      style: const TextStyle(color: SpColors.ink2, fontSize: 12.5)),
-                                  if (!s.isTerminal)
-                                    Text('Expires: ${s.expiresAt.toLocal().toString().split('.').first}',
-                                        style: const TextStyle(color: SpColors.ink2, fontSize: 12)),
-                                  const SizedBox(height: 6),
-                                  StatusPill(label: _statusOf(s).$1, tone: _statusOf(s).$2),
-                                ],
-                              )),
-                              const Icon(Icons.chevron_right_rounded),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                      ],
-                    if (_next != null)
-                      OutlinedButton(
-                          onPressed: _loading ? null : () => _load(more: true), child: Text(_loading ? 'Loading…' : 'Load more requests')),
+                    const SizedBox(height: 12),
                   ],
+                OptionTile(
+                  index: 0,
+                  icon: Icons.bolt_rounded,
+                  title: 'Live PushBill',
+                  subtitle: 'For payments needed now. The payer gets a call',
+                  badge: 'Now',
+                  onTap: () => _create('LIVE'),
                 ),
-              ),
+                OptionTile(
+                  index: 1,
+                  icon: Icons.schedule_rounded,
+                  title: 'Standard PushBill',
+                  subtitle: 'The payer responds later, before it expires',
+                  onTap: () => _create('STANDARD'),
+                ),
+                const SizedBox(height: 12),
+                Row(children: [
+                  for (final (value, label) in const [('incoming', 'Incoming'), ('sent', 'Sent'), ('history', 'History')])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(label),
+                        selected: _tab == value,
+                        showCheckmark: false,
+                        onSelected: (_) => setState(() => _tab = value),
+                      ),
+                    ),
+                ]),
+                const SizedBox(height: 16),
+                if (_error != null) ...[
+                  InfoNotice(tone: PillTone.negative, text: _error.toString()),
+                  TextButton(onPressed: _loading ? null : () => _load(), child: const Text('Retry')),
+                ],
+                if (_items == null && _loading)
+                  const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator()))
+                else if (visible.isEmpty && _error == null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 32),
+                    child: Center(
+                        child: Text(
+                      _next != null
+                          ? 'No matching requests loaded. Load more to check older requests.'
+                          : switch (_tab) {
+                              'incoming' => 'No incoming requests',
+                              'sent' => 'No active sent requests',
+                              _ => 'No completed or closed requests',
+                            },
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: SpColors.ink2),
+                    )),
+                  )
+                else
+                  for (final s in visible) ...[
+                    SpCard(
+                      onTap: () => _open(s),
+                      child: Row(
+                        children: [
+                          IconChip(
+                            icon: s.isPayer ? Icons.call_received_rounded : Icons.call_made_rounded,
+                            background: s.isPayer ? SpColors.infoSoft : SpColors.mint,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                              child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(s.destinationLabel ?? 'Payment destination', style: const TextStyle(fontWeight: FontWeight.w700)),
+                              Text(s.amountFormatted, style: const TextStyle(fontWeight: FontWeight.w600)),
+                              Text('${s.mode == 'LIVE' ? 'Live' : 'Standard'} · ${s.isPayer ? 'Received' : 'Sent'}',
+                                  style: const TextStyle(color: SpColors.ink2, fontSize: 12.5)),
+                              if (!s.isTerminal)
+                                Text('Expires: ${s.expiresAt.toLocal().toString().split('.').first}',
+                                    style: const TextStyle(color: SpColors.ink2, fontSize: 12)),
+                              const SizedBox(height: 6),
+                              StatusPill(label: _statusOf(s).$1, tone: _statusOf(s).$2),
+                            ],
+                          )),
+                          const Icon(Icons.chevron_right_rounded),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                if (_next != null)
+                  OutlinedButton(
+                      onPressed: _loading ? null : () => _load(more: true), child: Text(_loading ? 'Loading…' : 'Load more requests')),
+              ],
             ),
           ),
-        ));
+        ),
+      ),
+    );
   }
 }
