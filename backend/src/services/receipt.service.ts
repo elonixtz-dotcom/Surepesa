@@ -1,6 +1,7 @@
 import { Prisma, Transaction } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { formatMoney, fromMinorUnits } from '../lib/money';
+import { isBillTransaction, paymentSourceForRecord, paymentSourceTransactionInclude } from './payment-source.service';
 
 /**
  * Customer-facing view of a transaction: the in-app receipt. Carries both our reference and
@@ -48,11 +49,10 @@ const RAIL_NAMES: Record<string, string> = {
 export const railName = (provider: string | null | undefined) => (provider ? (RAIL_NAMES[provider] ?? provider) : 'the payment network');
 
 export const receiptInclude = {
+  ...paymentSourceTransactionInclude,
   sourceWallet: { include: { user: { include: { profile: true } }, business: true, card: true } },
   destinationWallet: { include: { user: { include: { profile: true } }, business: true, card: true } },
   paymentMethod: true,
-  reverses: { select: { reference: true } },
-  refunds: { select: { reference: true } },
   refundedBy: { where: { status: 'SUCCESS' }, select: { amount: true, reference: true } },
 } satisfies Prisma.TransactionInclude;
 
@@ -117,7 +117,7 @@ export async function presentReceipt(t: ReceiptTransaction, viewerUserId: string
   }
 
   // A merchant payment into a biller's collection account is a bill payment to the customer.
-  const billPayment = t.type === 'MERCHANT_PAYMENT' && t.destinationWallet?.business?.category === 'BILLER';
+  const billPayment = isBillTransaction(t);
 
   // Fees are paid by the sender; the receiver sees only the amount.
   const fee = direction === 'OUT' ? t.fee : 0n;
@@ -137,6 +137,7 @@ export async function presentReceipt(t: ReceiptTransaction, viewerUserId: string
     billPayment,
     description: t.description,
     rail: t.providerName ? { name: rail, reference: t.providerReference } : null,
+    paymentSource: paymentSourceForRecord(t),
     relatedTo: t.reverses?.reference ?? t.refunds?.reference ?? null,
     refunded: refunded > 0n ? await displayMoney(refunded, t.currencyCode) : null,
     createdAt: t.createdAt,

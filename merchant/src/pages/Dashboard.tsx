@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ApiError, DEMO, loadOverview, saveBusinessPhone } from '../lib/api';
+import { ApiError, DEMO, loadOverview, loadMerchantPaymentSources, saveBusinessPhone } from '../lib/api';
 import { useLiveResource } from '../lib/useLiveResource';
+import { firstPaymentSuggestionSkipped, requiredSetupSteps, skipFirstPaymentSuggestion } from '../lib/setup-preferences';
 import { LiveStatus } from '../components/LiveStatus';
+import { PaymentProviderMark, PaymentSourceBadge } from '../components/PaymentProviderMark';
 import type { FormEvent } from 'react';
 import { greeting, initials, relativeTime, short, splitMoney, titleCase } from '../lib/format';
 import type { MerchantOverview, Money, OnboardingStep, Receipt } from '../lib/types';
@@ -9,7 +11,13 @@ import { RequestPaymentDialog } from '../components/RequestPaymentDialog';
 import { Brand } from '../components/Brand';
 import { CountUp, Horizon, useSpotlight } from '../components/Motion';
 
-export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSignOut: () => void; businessId?: string; onOpenVerification?: () => void }) {
+export function Dashboard({ onSignOut, businessId, onOpenVerification, onOpenReports, onOpenMethods }: {
+  onSignOut: () => void;
+  businessId?: string;
+  onOpenVerification?: () => void;
+  onOpenReports?: () => void;
+  onOpenMethods?: () => void;
+}) {
   const [requesting, setRequesting] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
   const closePayment = useCallback(() => setRequesting(false), []);
@@ -38,7 +46,10 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
 
   const { business, onboarding, stats } = data;
   const firstName = titleCase(data.owner.name).split(' ')[0];
-  const setupDone = onboarding.done === onboarding.total;
+  const requiredSteps = requiredSetupSteps(onboarding.steps);
+  const requiredDone = requiredSteps.filter(step => step.done).length;
+  const setupDone = requiredDone === requiredSteps.length;
+  const firstPaymentDone = onboarding.steps.find(step => step.key === 'first_payment')?.done ?? false;
 
   return (
     <>
@@ -61,7 +72,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
           </div>
           <div className="spacer" />
           <div className="hero-actions">
-            <TillChip code={business.merchantCode} />
+            <MerchantIdChip code={business.merchantCode} />
             <button className="btn primary" onClick={() => setRequesting(true)}>
               Request payment
             </button>
@@ -71,13 +82,14 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
         <div className="dashboard-live-row"><LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/><button className="text-action" onClick={load} disabled={refreshing}>Refresh now</button></div>
         {error && <p className="notice-inline" role="status">{error.message}. Showing the last confirmed dashboard update.</p>}
 
-        {!setupDone && <Setup steps={onboarding.steps} done={onboarding.done} total={onboarding.total} onOpenVerification={onOpenVerification} onOpenDetails={() => setEditingDetails(true)} onFirstPayment={() => setRequesting(true)} />}
+        {!setupDone && <Setup steps={requiredSteps} done={requiredDone} total={requiredSteps.length} onOpenVerification={onOpenVerification} onOpenDetails={() => setEditingDetails(true)} />}
         {editingDetails && <BusinessPhoneForm key={business.id} businessId={business.id} onClose={() => setEditingDetails(false)} onSaved={() => { setEditingDetails(false); load(); }} />}
+        {!firstPaymentDone && <FirstPaymentSuggestion key={business.id} businessId={business.id} onRequest={()=>setRequesting(true)}/>}
 
         <section className="grid stats" aria-label="Last 30 days">
-          <Stat i={1} lead label="Available balance" money={business.balance} foot={data.openPaymentRequests ? `${data.openPaymentRequests} open payment request${data.openPaymentRequests > 1 ? 's' : ''}` : 'Ready to withdraw'} />
+          <Stat i={1} lead label="Available balance" money={business.balance} foot={data.openPaymentRequests ? `${data.openPaymentRequests} open payment request${data.openPaymentRequests > 1 ? 's' : ''}` : 'Business wallet · test environment'} />
           <Stat i={2} label="Received, last 30 days" money={stats.volume30d} foot={<Trend now={stats.volume30d} prev={stats.volumePrev30d} />} />
-          <Stat i={3} label="Payments, last 30 days" value={stats.payments30d.toLocaleString('en-US')} foot={stats.customers ? `from ${stats.customers.toLocaleString('en-US')} customer${stats.customers > 1 ? 's' : ''}` : 'No customers yet'} />
+          <Stat i={3} label="Payments, last 30 days" value={stats.payments30d.toLocaleString('en-US')} foot={stats.payments30d > 0 ? 'Confirmed receipts in this period' : 'No payments yet'} />
           <Stat
             i={4}
             label="Success rate"
@@ -85,6 +97,8 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
             foot={stats.successRate30d === null ? 'Shows after your first payment' : 'Of payment attempts, 30 days'}
           />
         </section>
+
+        {businessId && onOpenReports && <PaymentSourcesSummary businessId={businessId} onOpenReports={onOpenReports}/>}
 
         <section className="grid split">
           <div className="card enter" style={{ ['--i' as string]: 5 }}>
@@ -103,12 +117,13 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
             ) : (
               <div className="empty">
                 <h3>No payments yet</h3>
-                <p>Customers can pay to till <b>{business.merchantCode}</b> from any mobile money app, or scan a payment request.</p>
+                <p>Create a payment request or use a connected POS terminal to try a test payment. Your merchant payment ID is <b>{business.merchantCode}</b>.</p>
                 <button className="btn primary" onClick={() => setRequesting(true)}>Create your first request</button>
               </div>
             )}
           </div>
         </section>
+        {onOpenMethods && <div className="dashboard-service-links"><button className="text-action" onClick={onOpenMethods}>Payment methods & payout account →</button><span>Payout account: not connected</span></div>}
       </div>
 
       <RequestPaymentDialog open={requesting} merchantCode={business.merchantCode} onClose={closePayment} />
@@ -135,42 +150,47 @@ function Topbar({ data, onSignOut }: { data?: MerchantOverview; onSignOut?: () =
   );
 }
 
-function TillChip({ code }: { code: string }) {
+function MerchantIdChip({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState('');
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1400);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   return (
-    <div className="chip">
-      Till <code>{code}</code>
+    <div className="merchant-payment-id"><div className="chip">
+      <span>Merchant payment ID</span> <code>{code}</code>
       <button
         className="btn ghost sm"
-        aria-label={`Copy till number ${code}`}
+        aria-label={`Copy merchant payment ID ${code}`}
         onClick={async () => {
-          await navigator.clipboard.writeText(code).catch(() => undefined);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1400);
+          setCopied(false);
+          setCopyError('');
+          try {
+            await navigator.clipboard.writeText(code);
+            setCopied(true);
+          } catch {
+            setCopyError('Copy unavailable. Select the ID and copy it manually.');
+          }
         }}
       >
         {copied ? 'Copied' : 'Copy'}
       </button>
-    </div>
+    </div><small role={copyError ? 'status' : undefined}>{copyError || 'Used in SUREPESA payment requests and QR codes.'}</small></div>
   );
 }
 
-const STEP_ACTION: Record<OnboardingStep['key'], string> = {
-  details: 'Add details',
-  verification: 'Upload',
-  payout: 'Link account',
-  first_payment: 'Request payment',
-};
-
-function Setup({ steps, done, total, onOpenVerification, onOpenDetails, onFirstPayment }: { steps: OnboardingStep[]; done: number; total: number; onOpenVerification?: () => void; onOpenDetails: () => void; onFirstPayment: () => void }) {
+function Setup({ steps, done, total, onOpenVerification, onOpenDetails }: { steps: OnboardingStep[]; done: number; total: number; onOpenVerification?: () => void; onOpenDetails: () => void }) {
   const next = steps.find((s) => !s.done && s.state !== 'PENDING');
+  const waitingForReview = steps.every(step => step.done || (step.key === 'verification' && step.state === 'PENDING'));
   return (
     <section className="card setup enter" style={{ ['--i' as string]: 1 }} aria-labelledby="setup-title">
       <div>
-        <h2 id="setup-title">Finish setting up</h2>
-        <p>Complete the business details and submit documents for verification. Available payment services depend on activation.</p>
+        <h2 id="setup-title">{waitingForReview ? 'Business verification in review' : 'Finish setting up'}</h2>
+        <p>{waitingForReview ? 'Your documents have been submitted. View the review status while you explore your workspace.' : 'Complete your business details and verification. Your first payment is optional and does not hold up setup.'}</p>
         <div className="segments" style={{ ['--n' as string]: total }} aria-hidden>
-          {steps.map((s, i) => <i key={s.key} className={i < done ? 'on' : ''} />)}
+          {steps.map(s => <i key={s.key} className={s.done ? 'on' : ''} />)}
         </div>
         <div className="setup-count">{done} of {total} done</div>
       </div>
@@ -191,8 +211,7 @@ function Setup({ steps, done, total, onOpenVerification, onOpenDetails, onFirstP
               ) : s.state === 'REJECTED' ? (
                 <span className="pill bad">Needs changes</span>
               ) : (
-                !s.done && (s === next || s.key === 'first_payment') && (s.key === 'payout' ? <span className="muted">Linking not available yet</span> :
-                  <button className="btn sm primary" type="button" onClick={s.key === 'details' ? onOpenDetails : s.key === 'first_payment' ? onFirstPayment : onOpenVerification}>{STEP_ACTION[s.key]}</button>)
+                !s.done && s.key === 'details' && <button className="btn sm primary" type="button" onClick={onOpenDetails}>Add details</button>
               )}
             </li>
           );
@@ -200,6 +219,28 @@ function Setup({ steps, done, total, onOpenVerification, onOpenDetails, onFirstP
       </ol>
     </section>
   );
+}
+
+function FirstPaymentSuggestion({ businessId, onRequest }: { businessId: string; onRequest: () => void }) {
+  const [skipped, setSkipped] = useState(() => firstPaymentSuggestionSkipped(businessId));
+  if (skipped) return null;
+  return <section className="card first-payment-suggestion" aria-labelledby="first-payment-title">
+    <div><span className="eyebrow">OPTIONAL</span><h3 id="first-payment-title">Try your first payment</h3><p>Create a test request when you are ready. You can continue using the dashboard without making a payment.</p></div>
+    <div className="first-payment-actions"><button className="btn sm primary" onClick={onRequest}>Request payment</button><button className="btn sm ghost" onClick={()=>{skipFirstPaymentSuggestion(businessId);setSkipped(true);}}>Skip for now</button></div>
+  </section>;
+}
+
+function PaymentSourcesSummary({ businessId, onOpenReports }: { businessId: string; onOpenReports: () => void }) {
+  const loadSources = useCallback(() => loadMerchantPaymentSources(businessId), [businessId]);
+  const { data, error, busy, refresh } = useLiveResource(`dashboard-payment-sources:${businessId}`, loadSources, 15000);
+  const shown = data?.sources.slice(0, 3) ?? [];
+  const moneyLabel = (amount: string) => `TZS ${Number(amount).toLocaleString('en-US')}`;
+  return <section className="card dashboard-source-summary" aria-labelledby="dashboard-sources-title">
+    <div className="card-head"><div><h2 id="dashboard-sources-title">Payment sources</h2><p>{data ? `${data.period.from} – ${data.period.to} · Gross received` : 'Last 30 days · Gross received'}</p></div><button className="text-action" onClick={onOpenReports}>View report →</button></div>
+    {busy ? <p className="muted">Loading source summary…</p> : data ? shown.length ? <div className="dashboard-source-rows">{shown.map(row=><div className="dashboard-source-row" key={row.key}><PaymentSourceBadge source={row.source}/><span>{row.settledCount.toLocaleString('en-US')} confirmed</span><strong>{moneyLabel(row.gross)}</strong></div>)}</div> : <div className="dashboard-source-empty"><div className="source-preview-brands" aria-label="Provider artwork preview"><PaymentProviderMark provider="mpesa"/><PaymentProviderMark provider="visa"/><PaymentProviderMark provider="crdb"/></div><p>No confirmed payments in this period. Reports shows provider cards and the breakdown as payments arrive.</p><span className="pill warn">Test environment</span></div> : <p className="muted">Payment sources could not be loaded. <button className="text-action" onClick={refresh}>Try again</button></p>}
+    {error && data && <p className="source-summary-error" role="status">Source updates are interrupted. Showing the last confirmed report. <button className="text-action" onClick={refresh}>Retry</button></p>}
+    {data && shown.length > 0 && <p className="source-summary-foot">{data.summary.settledCount.toLocaleString('en-US')} confirmed payments across {data.sources.length} recorded source{data.sources.length === 1 ? '' : 's'}. Refunds and net receipts are in Reports.</p>}
+  </section>;
 }
 
 /** Contact details can be completed without touching the already-reviewed KYB identifiers. */
@@ -304,6 +345,7 @@ function PaymentRow({ p, i }: { p: Receipt; i: number }) {
       <div style={{ minWidth: 0 }}>
         <div className="payment-name">{name}</div>
         <div className="payment-meta">{relativeTime(p.createdAt)} · {p.reference}</div>
+        {p.paymentSource && <PaymentSourceBadge className="recent-payment-source" source={p.paymentSource}/>}
       </div>
       <div className="payment-amount">
         <div className="num">{short(p.amount)}</div>
@@ -313,6 +355,8 @@ function PaymentRow({ p, i }: { p: Receipt; i: number }) {
           <span className="pill warn">{short(p.refunded)} refunded</span>
         ) : p.status === 'REVERSED' ? (
           <span className="pill">Reversed</span>
+        ) : p.status !== 'SUCCESS' ? (
+          <span className="pill warn">{p.status === 'CANCELLED' ? 'Cancelled' : 'Pending'}</span>
         ) : null}
       </div>
     </li>

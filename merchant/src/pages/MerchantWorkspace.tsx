@@ -3,6 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Brand } from '../components/Brand';
 import { LiveStatus } from '../components/LiveStatus';
+import { PaymentProviderMark, PaymentSourceBadge, providerCatalog, resolvePaymentProvider } from '../components/PaymentProviderMark';
 import { useLiveResource } from '../lib/useLiveResource';
 import { Dashboard } from './Dashboard';
 import { BusinessVerification } from './BusinessVerification';
@@ -10,7 +11,7 @@ import {
   ApiError,
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice, createPosCharge, createPosPairing, revokePosPairing, MerchantPosPairing,
   createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv, loadPaymentIntent, loadMerchantActivity, loadMerchantReconciliation,
-  loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
+  loadMerchantApiKeys, loadMerchantSettlements, loadMerchantPaymentSources, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, loadSession, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
   MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember, MerchantPosCharge, MerchantReconciliation,
@@ -29,16 +30,13 @@ const nav: { id: Page; label: string; icon: string; group: string; enterprise?: 
   { id: 'team', label: 'Team & access', icon: '♙', group: 'BUSINESS OPERATIONS', enterprise: true },
   { id: 'reports', label: 'Reports', icon: '▥', group: 'INSIGHTS' },
   { id: 'reconciliation', label: 'Reconciliation', icon: '≋', group: 'INSIGHTS' },
-  { id: 'methods', label: 'Payment methods', icon: '◈', group: 'SETTINGS', enterprise: true },
+  { id: 'methods', label: 'Payment methods', icon: '◈', group: 'SETTINGS' },
   { id: 'developers', label: 'Developers', icon: '</>', group: 'SETTINGS', enterprise: true },
   { id: 'settings', label: 'Business settings', icon: '⚙', group: 'SETTINGS' },
 ];
 const money = (v: string | null | undefined) => v == null ? 'Variable amount' : `TZS ${Number(v).toLocaleString('en-US')}`;
 const date = (v: string) => new Date(v).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
-const paymentMethod = (intent: MerchantIntent) => {
-  const label = ({ MOBILE_MONEY: 'Mobile money', QR: 'QR', CARD: 'Card', BANK: 'Bank', PUSH_BILL: 'PushBill' } as Record<string, string>)[intent.rail ?? ''];
-  return label ? [intent.provider, label].filter(Boolean).join(' · ') : null;
-};
+const channelLabel = (channel: string) => ({ POS: 'POS', API: 'API', DASHBOARD: 'Dashboard', PAYMENT_LINK: 'Payment link', DIRECT: 'Direct' } as Record<string, string>)[channel] ?? channel;
 const statusClass = (v: string) => ['SUCCEEDED','ACTIVE'].includes(v) ? 'pill good' : ['FAILED','RETIRED','SUSPENDED','EXPIRED','CANCELLED'].includes(v) ? 'pill bad' : 'pill warn';
 
 export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
@@ -133,7 +131,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
     if (n.id === 'team' || n.id === 'outlets' || n.id === 'pos') return canManage;
     if (n.id === 'reports' || n.id === 'reconciliation') return canFinance;
     if (n.id === 'developers') return canIntegrate;
-    if (n.id === 'settings') return canManage;
+    if (n.id === 'settings' || n.id === 'methods') return canManage;
     if (n.id === 'payments' || n.id === 'qr' || n.id === 'links' || n.id === 'activity') return access.permissions.acceptPayments;
     return true;
   });
@@ -194,7 +192,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
         <div className="workspace-content page-swap" key={`${businessId}:${page}`}>
           {access?.business.isActive === false && <div className="notice-inline" role="status">New business payment acceptance is paused by SUREPESA. <button className="btn sm" onClick={()=>setAccessRetry(v=>v+1)}>Refresh status</button></div>}
           {page === 'home' && (access?.role === 'OWNER'
-            ? <Dashboard onSignOut={onSignOut} businessId={businessId} onOpenVerification={()=>setPage('settings')}/>
+            ? <Dashboard onSignOut={onSignOut} businessId={businessId} onOpenVerification={()=>setPage('settings')} onOpenReports={canFinance ? ()=>setPage('reports') : undefined} onOpenMethods={canManage ? ()=>setPage('methods') : undefined}/>
             : access && <StaffHome businessId={businessId} access={access} onOpenDeveloperTools={() => { setMode('enterprise'); setPage('developers'); }}/>) }
           {page === 'payments' && <PaymentsPage businessId={businessId}/>}
           {page === 'activity' && <ActivityPage businessId={businessId} access={access!}/>}
@@ -204,11 +202,11 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
           {page === 'outlets' && <OutletsPage businessId={businessId}/>}
           {page === 'pos' && <PosPage businessId={businessId} business={access!.business} onOpenVerification={()=>setPage('settings')}/>}
           {page === 'team' && <TeamPage businessId={businessId}/>}
-          {page === 'reports' && <ReportsPage businessId={businessId}/>}
+          {page === 'reports' && canFinance && <ReportsPage businessId={businessId}/>}
           {page === 'developers' && <DevelopersPage businessId={businessId}/>}
           {page === 'invoices' && <Unavailable title="Invoices" detail="Invoice creation and payment reconciliation need a dedicated invoice API. We have not represented this as operational yet."/>}
-          {page === 'methods' && <Unavailable title="Payment methods & integrations" detail="Provider channel activation is managed through licensed integrations. Merchant self-service connection will be added when the provider management API is ready."/>}
-          {page === 'settings' && canManage && <BusinessVerification key={businessId} businessId={businessId}/>}
+          {page === 'methods' && canManage && <PaymentMethodsPage onOpenQr={()=>setPage('qr')}/>}
+          {page === 'settings' && canManage && <div className="business-settings-stack"><BusinessVerification key={businessId} businessId={businessId}/><PayoutPreview onOpen={()=>setPage('methods')}/></div>}
         </div>
       )}
     </main>
@@ -354,12 +352,13 @@ function ActivityPage({ businessId, access }: { businessId: string; access: Merc
     </div>
     <section className="workspace-card">
       <div className="table-title"><div><b>Payment activity</b><small className="table-sub">{summary ? `${data?.items.length ?? 0} shown · ${summary.total} total` : ''}</small></div><LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/></div>
-      {busy ? <p className="muted">Loading activity…</p> : data?.items.length ? <div className="table-scroll"><table><thead><tr><th>Time</th><th>Reference</th><th>Outlet / device</th><th>Channel</th><th>Amount</th><th>Status</th><th>Receipt</th></tr></thead><tbody>
+      {busy ? <p className="muted">Loading activity…</p> : data?.items.length ? <div className="table-scroll"><table><thead><tr><th>Time</th><th>Reference</th><th>Outlet / device</th><th>Channel</th><th>Payment source</th><th>Amount</th><th>Status</th><th>Receipt</th></tr></thead><tbody>
         {data.items.map(item=><tr key={item.id}>
           <td>{date(item.createdAt)}</td>
           <td className="mono">{item.reference}<small className="table-sub">{item.description || 'Payment request'}</small>{item.purpose === 'BILL' && <small className="bill-payment-note">Bill payment · {item.destination || 'Biller'}</small>}</td>
-          <td>{item.outletName || 'Business'}<small className="table-sub">{item.deviceLabel || item.channel}</small></td>
-          <td>{item.channel}</td>
+          <td>{item.outletName || 'Business'}<small className="table-sub">{item.deviceLabel || channelLabel(item.channel)}</small></td>
+          <td>{channelLabel(item.channel)}</td>
+          <td className="payment-source-cell"><PaymentSourceBadge source={item.paymentSource}/></td>
           <td>{money(item.amount)}</td>
           <td><span className={statusClass(item.status)}>{item.status}</span></td>
           <td><button className="text-action" onClick={()=>setSelected(item.id)}>View receipt</button></td>
@@ -383,8 +382,8 @@ function PaymentReceiptDrawer({ businessId, intentId, onClose }: { businessId: s
         <dl className="receipt-fields">
           <div><dt>Payment reference</dt><dd className="mono">{receipt.reference}</dd></div>
           <div><dt>Transaction ID</dt><dd className="mono">{receipt.transactionId || 'Not settled'}</dd></div>
-          <div><dt>Channel</dt><dd>{receipt.channel}</dd></div>
-          {paymentMethod(receipt) && <div><dt>Payment method</dt><dd>{paymentMethod(receipt)}</dd></div>}
+          <div><dt>Channel</dt><dd>{channelLabel(receipt.channel)}</dd></div>
+          <div><dt>Payment source</dt><dd className="receipt-payment-source"><PaymentSourceBadge source={receipt.paymentSource}/></dd></div>
           {receipt.purpose === 'BILL' && <><div><dt>Payment type</dt><dd>Bill payment</dd></div><div><dt>Destination</dt><dd>{receipt.destination || 'Biller'}</dd></div>{receipt.billReference && <div><dt>Bill reference</dt><dd className="mono">{receipt.billReference}</dd></div>}</>}
           <div><dt>Created</dt><dd>{date(receipt.createdAt)}</dd></div>
           <div><dt>Expires</dt><dd>{date(receipt.expiresAt)}</dd></div>
@@ -392,7 +391,7 @@ function PaymentReceiptDrawer({ businessId, intentId, onClose }: { businessId: s
           {receipt.description && <div><dt>Description</dt><dd>{receipt.description}</dd></div>}
         </dl>
         <h3>Payment attempts</h3>
-        {receipt.attempts.length ? <div className="receipt-attempts">{receipt.attempts.map((attempt,i)=><div key={i}><b>{paymentMethod(receipt) || attempt.method}</b><span className={statusClass(attempt.status)}>{attempt.status}</span><small>{attempt.payerPhone || 'Payer not identified'} · {date(attempt.createdAt)}</small>{attempt.failureReason && <small>{attempt.failureReason}</small>}</div>)}</div> : <p className="muted">No payer attempt has been recorded.</p>}
+        {receipt.attempts.length ? <div className="receipt-attempts">{receipt.attempts.map((attempt,i)=><div key={i}><b>{({ WALLET: 'SurePesa wallet', MOBILE_MONEY: 'Mobile money', POS_SIMULATED: 'POS test payment' } as Record<string, string>)[attempt.method] ?? 'Payment attempt'}</b><span className={statusClass(attempt.status)}>{attempt.status}</span><small>{attempt.payerPhone || 'Payer not identified'} · {date(attempt.createdAt)}</small>{attempt.failureReason && <small>{attempt.failureReason}</small>}</div>)}</div> : <p className="muted">No payer attempt has been recorded.</p>}
         <p className="notice-inline">Sandbox payment record. This receipt does not replace external bank settlement confirmation.</p>
       </>}
       <div className="modal-actions"><button className="btn" onClick={onClose}>Close</button></div>
@@ -506,11 +505,11 @@ function PaymentsPage({ businessId }: { businessId: string }) {
     <ErrorNote value={actionError || error?.message || ''}/>
     <section className="workspace-card">
       <div className="table-title"><b>Payment requests</b><div className="live-actions"><LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/><button className="btn sm" onClick={refresh} disabled={refreshing}>Refresh</button></div></div>
-      {busy ? <p className="muted">Loading payment requests…</p> : items.length ? <div className="table-scroll"><table><thead><tr><th>Reference</th><th>Description</th><th>Amount</th><th>Channel</th><th>Status</th><th>Created</th><th/></tr></thead><tbody>
+      {busy ? <p className="muted">Loading payment requests…</p> : items.length ? <div className="table-scroll"><table><thead><tr><th>Reference</th><th>Description</th><th>Amount</th><th>Channel</th><th>Payment source</th><th>Status</th><th>Created</th><th/></tr></thead><tbody>
         {items.map(i=><tr key={i.id}>
           <td className="mono">{i.reference}</td>
           <td>{i.description || '—'}{i.purpose === 'BILL' && <small className="bill-payment-note">Bill payment · {i.destination || 'Biller'}</small>}</td>
-          <td>{money(i.amount)}</td><td>{i.channel}</td><td><span className={statusClass(i.status)}>{i.status}</span></td><td>{date(i.createdAt)}</td>
+          <td>{money(i.amount)}</td><td>{channelLabel(i.channel)}</td><td className="payment-source-cell"><PaymentSourceBadge source={i.paymentSource}/></td><td><span className={statusClass(i.status)}>{i.status}</span></td><td>{date(i.createdAt)}</td>
           <td>{i.status === 'CREATED' ? <button className="text-action" onClick={()=>cancelPaymentIntent(businessId,i.id).then(refresh).catch(e=>setActionError(e instanceof Error ? e.message : 'Could not cancel payment'))}>Cancel</button> : null}</td>
         </tr>)}
       </tbody></table></div> : <Empty title="No payment requests yet" detail="Create a request or make a test payment from a connected POS terminal."/>}
@@ -542,7 +541,7 @@ function QrPage({ businessName, merchantCode }: { businessName: string; merchant
     <ErrorNote value={error}/>
     <div className="workspace-grid two">
       <section className="workspace-card"><span className="feature-icon">▦</span><h3>Static merchant QR</h3><p>Display this reusable code at your counter. A customer scans it in a supported payment app and enters the amount.</p>
-        {qr?<div className="qr-placeholder"><div className="qr-frame"><QRCodeSVG value={qr.payload} size={184} level="M" title={`Static merchant QR for ${qr.merchantCode}`}/></div><b>{businessName}</b><small>Till {qr.merchantCode}</small><button className="btn sm" onClick={()=>navigator.clipboard.writeText(qr.payload)}>Copy QR payload</button></div>:<div className="qr-placeholder"><b>{businessName}</b><small>{error||'Static QR is available when the merchant API is connected.'}</small></div>}
+        {qr?<div className="qr-placeholder"><div className="qr-frame"><QRCodeSVG value={qr.payload} size={184} level="M" title={`Static merchant QR for ${qr.merchantCode}`}/></div><b>{businessName}</b><small>Merchant payment ID {qr.merchantCode}</small><small>Identifies this business in SUREPESA payment requests.</small><button className="btn sm" onClick={()=>navigator.clipboard.writeText(qr.payload)}>Copy QR payload</button></div>:<div className="qr-placeholder"><b>{businessName}</b><small>{error||'Static QR is available when the merchant API is connected.'}</small></div>}
         <span className={qr?'pill good':'pill warn'}>{qr?'Static TANQR loaded':'Static QR unavailable'}</span>
       </section>
       <section className="workspace-card"><span className="feature-icon">◩</span><h3>Dynamic payment QR</h3><p>Enter an amount to generate a single-use payment request. The request expires after 15 minutes.</p>
@@ -752,10 +751,122 @@ function TeamPage({ businessId }: { businessId: string }) {
   {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={add}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Add team member</h2><label>Mobile number<input required placeholder="+255712345678" value={phone} onChange={e=>setPhone(e.target.value)}/></label><label>Role<select value={role} onChange={e=>setRole(e.target.value as typeof role)}><option value="CASHIER">Cashier</option><option value="FINANCE">Finance officer</option><option value="DEVELOPER">Developer</option></select></label>{role==='CASHIER'&&<label>Outlet (optional)<select value={outletId} onChange={e=>setOutletId(e.target.value)}><option value="">All outlets / not assigned</option>{outlets.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}<button className="btn primary">Add member</button></form></div>}</>;
 }
 
+const sourceGroups = [
+  { method: 'MOBILE_MONEY', title: 'Mobile money' },
+  { method: 'CARD', title: 'Card networks' },
+  { method: 'BANK', title: 'Banks' },
+  { method: 'WALLET', title: 'Wallet payments' },
+  { method: 'UNKNOWN', title: 'Source not recorded' },
+] as const;
+
+function defaultReportPeriod() {
+  const to = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date());
+  const start = new Date(`${to}T12:00:00Z`);
+  start.setUTCDate(start.getUTCDate() - 29);
+  return { from: start.toISOString().slice(0, 10), to };
+}
+
+const reportDay = (value: string) => new Date(`${value}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'Africa/Dar_es_Salaam', day: 'numeric', month: 'short', year: 'numeric' });
+
 function ReportsPage({ businessId }: { businessId: string }) {
-  const [report,setReport]=useState<Awaited<ReturnType<typeof loadMerchantSettlements>>|null>(null),[error,setError]=useState('');
-  useEffect(()=>{loadMerchantSettlements(businessId).then(setReport).catch(e=>setError(e.message));},[businessId]);
-  return <><PageHeading title="Reports" description="Daily collection and settlement summaries, based on confirmed ledger transactions." action={<button className="btn" onClick={()=>downloadMerchantTransactionsCsv(businessId).catch(e=>setError(e instanceof Error?e.message:'Could not export CSV'))}>Export transactions CSV</button>}/><ErrorNote value={error}/>{report&&<><div className="report-summary"><div className="workspace-card"><small>Business wallet balance</small><strong>{money(report.walletBalance)}</strong></div><div className="workspace-card"><small>Settlement mode</small><strong>{report.settlementMode}</strong></div></div><section className="workspace-card"><h3>Daily settlements · last 30 days</h3>{report.days.length?<div className="table-scroll"><table><thead><tr><th>Date</th><th>Gross</th><th>Refunds</th><th>Net</th><th>Transactions</th></tr></thead><tbody>{report.days.map(d=><tr key={d.day}><td>{d.day}</td><td>{money(d.gross)}</td><td>{money(d.refunds)}</td><td>{money(d.net)}</td><td>{d.transactions}</td></tr>)}</tbody></table></div>:<Empty title="No settlement activity" detail="Confirmed merchant transactions will appear here."/>}</section></>}</>;
+  const [period, setPeriod] = useState(defaultReportPeriod);
+  const [from, setFrom] = useState(period.from);
+  const [to, setTo] = useState(period.to);
+  const [actionError, setActionError] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const loadReport = useCallback(() => loadMerchantPaymentSources(businessId, period), [businessId, period]);
+  const { data: report, error, busy, refreshing, updatedAt, refresh } = useLiveResource(`payment-sources:${businessId}:${period.from}:${period.to}`, loadReport, 15000);
+
+  function applyPeriod(event: FormEvent) {
+    event.preventDefault();
+    const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1;
+    if (!Number.isFinite(days) || days < 1 || days > 366) {
+      setActionError('Choose a valid date range of up to 366 days.');
+      return;
+    }
+    setActionError('');
+    if (from === period.from && to === period.to) refresh();
+    else setPeriod({ from, to });
+  }
+
+  async function exportCsv() {
+    if (exporting) return;
+    setExporting(true);
+    setActionError('');
+    try { await downloadMerchantTransactionsCsv(businessId, { ...period, basis: 'posted' }); }
+    catch (e) { setActionError(e instanceof Error ? e.message : 'Could not export CSV'); }
+    finally { setExporting(false); }
+  }
+
+  return <div className="payment-source-reports">
+    <PageHeading title="Reports" description="See confirmed payments, returns and net receipts by the customer's recorded payment source." action={<button className="btn" onClick={exportCsv} disabled={exporting}>{exporting ? 'Exporting…' : 'Export collection postings'}</button>}/>
+    <form className="workspace-card source-report-filters" onSubmit={applyPeriod}>
+      <label>From<input className="text-input" type="date" required value={from} max={to || undefined} onChange={event=>setFrom(event.target.value)}/></label>
+      <label>To<input className="text-input" type="date" required value={to} min={from || undefined} onChange={event=>setTo(event.target.value)}/></label>
+      <button className="btn primary" type="submit">Apply dates</button><span>Tanzania business days · EAT</span>
+    </form>
+    <ErrorNote value={actionError || error?.message || ''}/>
+    {busy ? <section className="workspace-card"><p className="muted">Loading payment sources…</p></section> : report ? <>
+      <div className="source-report-heading"><div><h3>{reportDay(report.period.from)} – {reportDay(report.period.to)}</h3><p>{report.summary.settledCount.toLocaleString('en-US')} confirmed payments · {report.currency}</p></div><div className="live-actions"><LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/><button className="btn sm" onClick={refresh} disabled={refreshing}>Refresh</button></div></div>
+      <div className="notice-inline source-report-notice"><b>Test / internal ledger.</b> These figures are recorded SUREPESA wallet postings. A bank statement connection is not configured. Pending, failed and bill payments are excluded from merchant sales.</div>
+      <div className="activity-counts source-report-totals">
+        <section className="workspace-card"><small>Gross received</small><strong>{money(report.summary.gross)}</strong></section>
+        <section className="workspace-card"><small>Refunds · {report.summary.refundCount}</small><strong>{money(report.summary.refunds)}</strong></section>
+        <section className="workspace-card"><small>Reversal adjustments · {report.summary.reversalCount}</small><strong>{money(report.summary.reversals)}</strong></section>
+        <section className="workspace-card"><small>Net receipts</small><strong>{money(report.summary.net)}</strong></section>
+      </div>
+      <p className="source-report-explanation">Net receipts are gross received less refunds and reversal adjustments. Each movement follows its own posting date; a refund can appear in a later period than the original payment. QR and payment links describe how a payment starts, while the cards below show the recorded funding source.</p>
+      {sourceGroups.map(group => {
+        const rows = report.sources.filter(row => row.source.method === group.method);
+        const placeholders = providerCatalog.filter(provider => provider.method === group.method && !rows.some(row =>
+          (provider.id === 'other-bank' && row.source.method === 'BANK' && !row.source.brandCode && !row.source.brandName)
+          || (resolvePaymentProvider(row.source.brandCode) ?? resolvePaymentProvider(row.source.brandName))?.id === provider.id,
+        ));
+        if (!rows.length && !placeholders.length) return null;
+        return <section className="source-report-group" key={group.method} aria-labelledby={`source-group-${group.method}`}>
+          <div className="source-group-heading"><h3 id={`source-group-${group.method}`}>{group.title}</h3><span>{rows.length ? `${rows.length} recorded source${rows.length === 1 ? '' : 's'}` : 'No recorded activity in this period'}</span></div>
+          <div className="provider-report-grid">
+            {rows.map(row=><article className="workspace-card source-report-card" key={row.key}>
+              <PaymentSourceBadge source={row.source}/>
+              <div className="source-confirmed-count"><strong>{row.settledCount.toLocaleString('en-US')}</strong><span>confirmed payments</span></div>
+              <dl className="source-money-grid"><div><dt>Gross received</dt><dd>{money(row.gross)}</dd></div><div><dt>Refunds · {row.refundCount}</dt><dd>{money(row.refunds)}</dd></div><div><dt>Reversals · {row.reversalCount}</dt><dd>{money(row.reversals)}</dd></div><div className="source-net"><dt>Net receipts</dt><dd>{money(row.net)}</dd></div></dl>
+              <p className="source-entry-note">Channels: {row.channels.map(channelLabel).join(' · ') || 'Not recorded'}{row.entryMethods.length > 0 && <span>Entry: {row.entryMethods.map(entry => entry === 'QR' ? 'QR' : 'PushBill').join(' · ')}</span>}</p>
+            </article>)}
+            {placeholders.map(provider=><article className="workspace-card source-report-card source-report-placeholder" key={`placeholder-${provider.id}`}>
+              <div className="source-placeholder-brand"><PaymentProviderMark provider={provider.id} method={provider.method}/><span className={provider.testAvailable ? 'pill warn' : 'pill'}>{provider.testAvailable ? 'Test only' : 'Not connected'}</span></div>
+              <h4>{provider.name}</h4><p>No recorded payments in this period.</p>
+              <div className="source-placeholder-zero"><span><strong>0</strong> recorded transactions</span><b>{money('0')}</b></div>
+            </article>)}
+          </div>
+        </section>;
+      })}
+      <section className="workspace-card source-daily-card"><div className="table-title"><h3>Daily receipts</h3><span className="muted">Same selected period · EAT</span></div><div className="table-scroll daily-source-table"><table><thead><tr><th>Date</th><th>Confirmed payments</th><th>Gross received</th><th>Refunds</th><th>Reversals</th><th>Net receipts</th></tr></thead><tbody>{report.days.map(day=><tr key={day.day}><td>{reportDay(day.day)}</td><td>{day.settledCount}</td><td>{money(day.gross)}</td><td>{money(day.refunds)}</td><td>{money(day.reversals)}</td><td>{money(day.net)}</td></tr>)}</tbody></table></div></section>
+      <div className="source-wallet-note"><span>Current business wallet balance</span><strong>{money(report.walletBalance)}</strong><small>This is the current balance, separate from the selected period's net receipts.</small></div>
+    </> : <section className="workspace-card"><Empty title="Payment sources unavailable" detail="Refresh to load the recorded payment breakdown for this business."/><button className="btn" onClick={refresh}>Try again</button></section>}
+  </div>;
+}
+
+function PaymentMethodsPage({ onOpenQr }: { onOpenQr: () => void }) {
+  return <div className="customer-payment-methods">
+    <PageHeading title="Customer payment methods" description="Ways customers can pay your business. These are separate from the account you would use to withdraw business funds."/>
+    <div className="notice-inline source-report-notice"><b>Test environment.</b> Test options are available in the POS simulator. Brand artwork does not indicate a live provider connection, and test payments do not contact these networks.</div>
+    {sourceGroups.filter(group => ['MOBILE_MONEY', 'CARD', 'BANK'].includes(group.method)).map(group=><section className="source-report-group" key={group.method}>
+      <div className="source-group-heading"><h3>{group.title}</h3></div>
+      <div className="customer-provider-grid">{providerCatalog.filter(provider=>provider.method === group.method).map(provider=><article className="workspace-card customer-provider-card" key={provider.id}><PaymentProviderMark provider={provider.id} method={provider.method}/><h4>{provider.name}</h4><span className={provider.testAvailable ? 'pill warn' : 'pill'}>{provider.testAvailable ? 'Test option' : 'Not connected'}</span><p>{provider.testAvailable ? 'Simulated checkout only' : 'Provider connection is not configured'}</p></article>)}</div>
+    </section>)}
+    <section className="workspace-card qr-method-note"><div><h3>QR opens a payment request</h3><p>A QR code identifies the business or request. The customer's recorded wallet, mobile-money provider, card or bank remains the payment source.</p></div><button className="btn" onClick={onOpenQr}>Open QR payments</button></section>
+    <PayoutPreview/>
+  </div>;
+}
+
+function PayoutPreview({ onOpen }: { onOpen?: () => void }) {
+  return <section className="workspace-card payout-preview" aria-labelledby="payout-preview-title">
+    <div className="card-title-row"><h3 id="payout-preview-title">Payout account</h3><span className="pill">Not connected</span></div>
+    <p>A payout account is where you withdraw your business funds, such as a business mobile-money account or bank account.</p>
+    <div className="payout-destination-preview"><div><span aria-hidden="true">▯</span><b>Business mobile money</b><small>Not connected</small></div><div><span aria-hidden="true">▥</span><b>Business bank account</b><small>Not connected</small></div></div>
+    <p className="muted">Business payout linking is not available yet and does not block dashboard setup. Customer payment methods and personal linked accounts do not configure a business payout destination.</p>
+    {onOpen && <button className="btn sm" onClick={onOpen}>View payment methods & payout</button>}
+  </section>;
 }
 
 function DevelopersPage({ businessId }: { businessId: string }) {

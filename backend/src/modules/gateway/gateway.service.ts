@@ -28,6 +28,7 @@ import { PaymentProvider, ProviderResult } from '../../providers/payment-provide
 import { applyRailOutcome, openTransaction, payMerchant, SYSTEM } from '../../services/payment.service';
 import { verifyPin } from '../../services/pin.service';
 import { minorUnitsOf } from '../../services/receipt.service';
+import { paymentSourceForIntent, paymentSourceForRecord, paymentSourceTransactionSelect, terminalSourceMetadata } from '../../services/payment-source.service';
 import { getOrCreateBusinessWallet, getSystemWallet, systemWalletCode } from '../../services/wallet.service';
 
 /**
@@ -452,13 +453,14 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
     orderBy: { createdAt: 'desc' },
     take: 500,
     select: {
+      ...paymentSourceTransactionSelect,
       id: true, reference: true, type: true, status: true, amount: true, fee: true, currencyCode: true,
       description: true, providerName: true, providerReference: true, sourceWalletId: true, destinationWalletId: true,
       railStatus: true, escalatedAt: true, failureCode: true, createdAt: true, completedAt: true,
       refundedBy: { where: { status: 'SUCCESS' }, select: { id: true, reference: true, amount: true, createdAt: true } },
-      refunds: { select: { id: true, reference: true } },
+      refunds: { select: paymentSourceTransactionSelect },
       reversedBy: { select: { id: true, reference: true } },
-      reverses: { select: { id: true, reference: true } },
+      reverses: { select: { ...paymentSourceTransactionSelect, refunds: { select: paymentSourceTransactionSelect } } },
     },
   });
   const units = await minorUnitsOf('TZS');
@@ -512,6 +514,7 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
       currency: row.currencyCode,
       description: row.description,
       provider: row.providerName,
+      paymentSource: paymentSourceForRecord(row),
       providerReference: row.providerReference,
       railStatus: row.railStatus,
       failureCode: row.failureCode,
@@ -521,9 +524,9 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
       remainingRefundable: fromMinorUnits(remainingRefundable, units),
       refundable: remainingRefundable > 0n,
       refunds: row.refundedBy.map((refund) => ({ id: refund.id, reference: refund.reference, amount: fromMinorUnits(refund.amount, units), createdAt: refund.createdAt })),
-      refundOf: row.refunds,
+      refundOf: row.refunds ? { id: row.refunds.id, reference: row.refunds.reference } : null,
       reversedBy: row.reversedBy,
-      reverses: row.reverses,
+      reverses: row.reverses ? { id: row.reverses.id, reference: row.reverses.reference } : null,
       requiresReview: row.status !== 'SUCCESS' || Boolean(row.escalatedAt) || row.railStatus === 'AMBIGUOUS',
       matchStatus: 'NOT_MATCHED' as const,
       };
@@ -533,7 +536,12 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
 export async function presentIntent(intent: PaymentIntent) {
   const units = await minorUnitsOf(intent.currencyCode);
   const metadata = intent.metadata && typeof intent.metadata === 'object' && !Array.isArray(intent.metadata) ? intent.metadata : {};
-  const terminal = metadata.kind === 'POS_TERMINAL_SANDBOX';
+  const terminal = Boolean(terminalSourceMetadata(intent));
+  const attempt = terminal || ['CREATED', 'EXPIRED', 'CANCELLED'].includes(intent.status) ? null : await prisma.paymentAttempt.findFirst({
+    where: { intentId: intent.id },
+    orderBy: { createdAt: 'desc' },
+    select: { method: true, transaction: { select: paymentSourceTransactionSelect } },
+  });
   return {
     id: intent.id,
     reference: intent.reference,
@@ -551,6 +559,7 @@ export async function presentIntent(intent: PaymentIntent) {
     billReference: terminal ? metadata.billReference : null,
     rail: terminal ? metadata.rail : null,
     provider: terminal ? metadata.provider : null,
+    paymentSource: paymentSourceForIntent(intent, attempt),
     transactionId: intent.transactionId,
     expiresAt: intent.expiresAt,
     succeededAt: intent.succeededAt,

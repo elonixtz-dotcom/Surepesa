@@ -76,8 +76,8 @@ jobs:
         run: npm run typecheck
       - name: Build backend
         run: npm run build
-      - name: Test Tanzania business day boundaries
-        run: npx vitest run tests/business-day.test.ts
+      - name: Test Tanzania dates and recorded payment sources
+        run: npx vitest run tests/business-day.test.ts tests/payment-source.test.ts
 
   pos-api-integration:
     runs-on: ubuntu-latest
@@ -127,8 +127,8 @@ jobs:
         run: npx prisma migrate deploy
       - name: Seed sandbox currencies and billers
         run: npx prisma db seed
-      - name: Verify terminal authentication, payment lifecycle and ledger
-        run: npx vitest run tests/pos-terminal.integration.test.ts tests/payments.integration.test.ts tests/rails.integration.test.ts tests/v2.integration.test.ts
+      - name: Verify terminal payments, merchant source reports and ledger
+        run: npx vitest run tests/pos-terminal.integration.test.ts tests/payments.integration.test.ts tests/rails.integration.test.ts tests/v2.integration.test.ts tests/merchant-reports.integration.test.ts
 
   personal-app-check:
     runs-on: ubuntu-latest

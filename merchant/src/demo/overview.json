@@ -25,12 +25,16 @@
     "steps": [
       {
         "key": "details",
+        "required": true,
+        "available": true,
         "label": "Business details",
         "done": false,
         "detail": "Add BRELA number or TIN"
       },
       {
         "key": "verification",
+        "required": true,
+        "available": true,
         "label": "Business verification",
         "done": false,
         "detail": "Upload your registration documents",
@@ -38,19 +42,23 @@
       },
       {
         "key": "payout",
+        "required": false,
+        "available": false,
         "label": "Payout account",
-        "done": true,
-        "detail": "Linked"
+        "done": false,
+        "detail": "Business payout linking is not available yet"
       },
       {
         "key": "first_payment",
+        "required": false,
+        "available": true,
         "label": "First payment",
         "done": true,
         "detail": "Received"
       }
     ],
-    "done": 2,
-    "total": 4
+    "done": 0,
+    "total": 2
   },
   "stats": {
     "volume30d": {

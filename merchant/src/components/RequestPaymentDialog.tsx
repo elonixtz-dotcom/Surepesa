@@ -66,7 +66,7 @@ export function RequestPaymentDialog({ open, merchantCode, onClose }: { open: bo
         {!result ? (
           <form onSubmit={submit} noValidate>
             <h2 id="req-title">Request a payment</h2>
-            <p>The customer scans the code with any TANQR app and pays exactly this amount. It works once and expires in 15 minutes.</p>
+            <p>Create a QR payment request for this amount in a supported SUREPESA checkout. It works once and expires in 15 minutes.</p>
             <div className="field">
               <label htmlFor="req-amount">Amount</label>
               <div className="input-wrap">
@@ -105,7 +105,7 @@ export function RequestPaymentDialog({ open, merchantCode, onClose }: { open: bo
             </div>
             <div className="qr-amount num">TZS {Number(result.amount).toLocaleString('en-US')}</div>
             <p className="muted" style={{ margin: 0 }}>
-              Single use · expires at {expires} · till {result.merchantCode}
+              Single use · expires at {expires} · Merchant payment ID {result.merchantCode}
             </p>
             <div className="payload" aria-label="TANQR payload">{result.payload}</div>
             <div className="dialog-actions" style={{ width: '100%' }}>
