@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:surepesa_pos/pos_api.dart';
+import 'package:surepesa_pos/pos_design.dart';
 import 'package:surepesa_pos/pos_engine.dart';
 
 const terminal = {
@@ -51,6 +52,8 @@ http.Response jsonResponse(Object value, [int status = 200]) => http.Response(
     );
 
 void main() {
+  ambientMotion =
+      false; // endless background loops would never let tests settle
   test(
       'enrollment persists the device only and restart requires the server PIN session',
       () async {

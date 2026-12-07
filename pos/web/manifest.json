@@ -3,7 +3,7 @@
   "short_name": "SurePesa POS",
   "start_url": ".",
   "display": "standalone",
-  "background_color": "#232C30",
-  "theme_color": "#232C30",
+  "background_color": "#0F0703",
+  "theme_color": "#0F0703",
   "description": "Simulation-only merchant payment terminal."
 }

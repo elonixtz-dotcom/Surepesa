@@ -8,20 +8,27 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'pos_engine.dart';
 import 'pos_api.dart';
+import 'pos_design.dart';
 
-// Warm pearl, graphite and restrained iridescent accents.
-const ink = Color(0xFF252D2C);
-const deep = Color(0xFF232C30);
-const mint = Color(0xFFE5EDD9);
-const green = Color(0xFF245842);
-const paper = Color(0xFFF5F3EE);
-const muted = Color(0xFF505D57);
-const amber = Color(0xFF774A18);
-const champagne = Color(0xFFE8D5B5);
-const lilac = Color(0xFFD9D8F2);
-const hairline = Color(0xFFCBD0C7);
+// The SurePesa family palette: warm ground, SurePesa orange, night surfaces.
+const ink = Color(0xFF1D140E);
+const deep = nightRaised;
+const mint = Color(0xFFFFE6D6); // accent tint, and soft text on night
+const green = Color(0xFFD9480F); // the primary accent (SurePesa orange)
+const success = Color(0xFF127A4B); // paid, connected, verified
+const paper = Color(0xFFFBF7F3);
+const muted = Color(0xFF6B5A4E);
+const amber = Color(0xFF9A5B00);
+const champagne = duskHot;
+const lilac = duskPale;
+const hairline = Color(0xFFEADBCF);
 
-void main() => runApp(const SurePesaPos());
+/// --dart-define=POS_DEMO=true runs the offline preview terminal with no API, for local design work.
+void main() => runApp(
+      SurePesaPos(
+        engine: const bool.fromEnvironment('POS_DEMO') ? PosEngine() : null,
+      ),
+    );
 
 class SurePesaPos extends StatefulWidget {
   const SurePesaPos({super.key, this.engine});
@@ -89,8 +96,8 @@ class _SurePesaPosState extends State<SurePesaPos> {
             ),
           ),
           navigationBarTheme: const NavigationBarThemeData(
-            backgroundColor: Color(0xFFFDFCF9),
-            indicatorColor: mint,
+            backgroundColor: Color(0xFFFFFCF9),
+            indicatorColor: Color(0xFFFDE3D3),
             height: 66,
             labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
           ),
@@ -106,43 +113,54 @@ class Brand extends StatelessWidget {
   Widget build(BuildContext context) => FittedBox(
         fit: BoxFit.scaleDown,
         alignment: Alignment.centerLeft,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [champagne, mint, lilac],
+        child: Semantics(
+          label: 'SurePesa POS',
+          excludeSemantics: true,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SurePesaMark(size: 34),
+              const SizedBox(width: 7),
+              Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: 'Sure',
+                      style: TextStyle(
+                        color: light ? const Color(0xFFFF4B58) : surecomRed,
+                      ),
+                    ),
+                    const TextSpan(
+                      text: 'Pesa',
+                      style: TextStyle(color: surecomOrange),
+                    ),
+                  ],
+                ),
+                style: const TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -.8,
                 ),
               ),
-              child: const Icon(Icons.bolt_rounded, color: deep, size: 26),
-            ),
-            const SizedBox(width: 9),
-            Text(
-              'surepesa',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w900,
-                letterSpacing: -1.3,
-                color: light ? Colors.white : ink,
+              const SizedBox(width: 7),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(6),
+                  color: light ? Colors.white.withValues(alpha: .12) : ink,
+                ),
+                child: const Text(
+                  'POS',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.6,
+                    color: Colors.white,
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(width: 5),
-            Text(
-              'POS',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 1.8,
-                color: light ? mint : green,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
 }
@@ -152,69 +170,7 @@ class PearlCanvas extends StatelessWidget {
   final Widget child;
   final bool dark;
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: dark
-                ? const [
-                    Color(0xFF20292D),
-                    Color(0xFF34423E),
-                    Color(0xFF292D39)
-                  ]
-                : const [
-                    Color(0xFFF1EEE7),
-                    Color(0xFFFAF9F6),
-                    Color(0xFFEBEDF3)
-                  ],
-          ),
-        ),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned(
-              top: -110,
-              right: -90,
-              child: IgnorePointer(
-                child: Container(
-                  width: 320,
-                  height: 320,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RadialGradient(
-                      colors: [
-                        lilac.withValues(alpha: dark ? .16 : .65),
-                        Colors.transparent,
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              bottom: -125,
-              left: -70,
-              child: IgnorePointer(
-                child: Container(
-                  width: 320,
-                  height: 320,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RadialGradient(
-                      colors: [
-                        champagne.withValues(alpha: dark ? .12 : .55),
-                        Colors.transparent,
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            child,
-          ],
-        ),
-      );
+  Widget build(BuildContext context) => AuroraCanvas(dark: dark, child: child);
 }
 
 class Glass extends StatelessWidget {
@@ -251,8 +207,17 @@ class Glass extends StatelessWidget {
               ),
               borderRadius: BorderRadius.circular(23),
               border: Border.all(
-                color: dark ? Colors.white.withValues(alpha: .20) : hairline,
+                color: dark ? Colors.white.withValues(alpha: .16) : hairline,
               ),
+              boxShadow: dark
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: const Color(0xFFB8460A).withValues(alpha: .06),
+                        blurRadius: 24,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
             ),
             child: child,
           ),
@@ -271,7 +236,7 @@ class SandboxTag extends StatelessWidget {
           decoration: BoxDecoration(
             color: light
                 ? Colors.white.withValues(alpha: .13)
-                : const Color(0xFFF1E6D3),
+                : const Color(0xFFFDF1DC),
             borderRadius: BorderRadius.circular(18),
           ),
           child: Text(
@@ -555,10 +520,19 @@ class _PosHomeState extends State<PosHome> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const Icon(
-                              Icons.lock_outline_rounded,
-                              color: mint,
-                              size: 38,
+                            const Center(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Color(0x66FF7A33),
+                                      blurRadius: 36,
+                                    ),
+                                  ],
+                                ),
+                                child: SurePesaMark(size: 58),
+                              ),
                             ),
                             const SizedBox(height: 9),
                             Text(
@@ -588,7 +562,7 @@ class _PosHomeState extends State<PosHome> {
                                   : 'Choose a six-digit test PIN.',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
-                                color: Color(0xFFB7D3C5),
+                                color: Color(0xB3FFE6D6),
                                 fontSize: 12,
                                 height: 1.35,
                               ),
@@ -601,19 +575,37 @@ class _PosHomeState extends State<PosHome> {
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
                                   for (var i = 0; i < 6; i++)
-                                    Container(
-                                      width: 14,
-                                      height: 14,
-                                      margin: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: i < terminalPin.length
-                                            ? mint
-                                            : Colors.transparent,
-                                        border: Border.all(
-                                          color: mint.withValues(alpha: .8),
+                                    AnimatedScale(
+                                      scale: i < terminalPin.length ? 1.15 : 1,
+                                      duration:
+                                          const Duration(milliseconds: 260),
+                                      curve: Curves.elasticOut,
+                                      child: AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 160),
+                                        width: 14,
+                                        height: 14,
+                                        margin: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: i < terminalPin.length
+                                              ? duskHot
+                                              : Colors.transparent,
+                                          border: Border.all(
+                                            color: i < terminalPin.length
+                                                ? duskHot
+                                                : mint.withValues(alpha: .6),
+                                          ),
+                                          boxShadow: i < terminalPin.length
+                                              ? const [
+                                                  BoxShadow(
+                                                    color: Color(0x88FF7A33),
+                                                    blurRadius: 10,
+                                                  ),
+                                                ]
+                                              : null,
                                         ),
                                       ),
                                     ),
@@ -656,40 +648,45 @@ class _PosHomeState extends State<PosHome> {
                                   if (key.isEmpty)
                                     const SizedBox.shrink()
                                   else
-                                    Material(
+                                    PressKey(
+                                      key: ValueKey('pin-$key'),
                                       color:
-                                          Colors.white.withValues(alpha: .08),
-                                      borderRadius: BorderRadius.circular(13),
-                                      child: InkWell(
-                                        key: ValueKey('pin-$key'),
-                                        borderRadius: BorderRadius.circular(13),
-                                        onTap:
-                                            pinBusy ? null : () => pinTap(key),
-                                        child: Center(
-                                          child: key == 'back'
-                                              ? const Icon(
-                                                  Icons.backspace_outlined,
-                                                  color: Colors.white,
-                                                  size: 21,
-                                                )
-                                              : Text(
-                                                  key,
-                                                  style: const TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 23,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                                ),
-                                        ),
-                                      ),
+                                          Colors.white.withValues(alpha: .07),
+                                      pressedColor: dusk.withValues(alpha: .35),
+                                      radius: 14,
+                                      semanticLabel:
+                                          key == 'back' ? 'Delete digit' : key,
+                                      onTap: pinBusy ? null : () => pinTap(key),
+                                      child: key == 'back'
+                                          ? const Icon(
+                                              Icons.backspace_outlined,
+                                              color: Colors.white,
+                                              size: 21,
+                                            )
+                                          : Text(
+                                              key,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 23,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
                                     ),
                               ],
                             ),
                             const SizedBox(height: 13),
                             FilledButton.icon(
                               style: FilledButton.styleFrom(
-                                backgroundColor: mint,
-                                foregroundColor: deep,
+                                backgroundColor: dusk,
+                                foregroundColor: Colors.white,
+                                disabledBackgroundColor:
+                                    Colors.white.withValues(
+                                  alpha: .10,
+                                ),
+                                disabledForegroundColor:
+                                    Colors.white.withValues(
+                                  alpha: .45,
+                                ),
                               ),
                               onPressed: terminalPin.length == 6 && !pinBusy
                                   ? unlockTerminal
@@ -713,7 +710,7 @@ class _PosHomeState extends State<PosHome> {
                             : 'Offline preview · No real funds.\nPreview payments do not appear in your merchant dashboard.',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
-                          color: Color(0xFFD5E5DC),
+                          color: Color(0x99FFE6D6),
                           fontSize: 11,
                           height: 1.4,
                         ),
@@ -795,13 +792,13 @@ class _PosHomeState extends State<PosHome> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
-                    color: mint,
+                    color: const Color(0xFFE3F4EA),
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.circle, color: green, size: 7),
+                      const _LiveDot(),
                       const SizedBox(width: 5),
                       Text(
                         engine.paired
@@ -810,7 +807,7 @@ class _PosHomeState extends State<PosHome> {
                                 : 'Sync paused'
                             : 'Preview',
                         style: const TextStyle(
-                          color: green,
+                          color: success,
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
                         ),
@@ -863,18 +860,29 @@ class _PosHomeState extends State<PosHome> {
                   label: Text('${engine.pending} pending payments'),
                 ),
               ),
-            amountCard(),
+            Reveal(index: 1, child: amountCard()),
             const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: amount > 0 ? () => openCheckout() : null,
-              icon: const Icon(Icons.arrow_forward_rounded),
-              label: const Text('Continue'),
+            Reveal(
+              index: 3,
+              child: AnimatedScale(
+                scale: amount > 0 ? 1 : .98,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutBack,
+                child: FilledButton.icon(
+                  onPressed: amount > 0 ? () => openCheckout() : null,
+                  icon: const Icon(Icons.arrow_forward_rounded),
+                  label: const Text('Continue'),
+                ),
+              ),
             ),
             const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: openBills,
-              icon: const Icon(Icons.receipt_long_outlined),
-              label: const Text('Pay bills'),
+            Reveal(
+              index: 4,
+              child: OutlinedButton.icon(
+                onPressed: openBills,
+                icon: const Icon(Icons.receipt_long_outlined),
+                label: const Text('Pay bills'),
+              ),
             ),
           ],
         ),
@@ -884,61 +892,69 @@ class _PosHomeState extends State<PosHome> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            padding: const EdgeInsets.fromLTRB(20, 17, 20, 21),
+            clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(25),
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [deep, Color(0xFF364340), Color(0xFF343743)],
-              ),
-              boxShadow: const [
+              color: night,
+              boxShadow: [
                 BoxShadow(
-                  color: Color(0x22242D2C),
-                  blurRadius: 18,
-                  offset: Offset(0, 7),
+                  color: const Color(0xFFD9480F)
+                      .withValues(alpha: amount > 0 ? .30 : .16),
+                  blurRadius: 30,
+                  offset: const Offset(0, 12),
                 ),
               ],
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Row(
+            child: AuroraCanvas(
+              dark: true,
+              fill: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 17, 20, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      'NEW PAYMENT',
-                      style: TextStyle(
-                        color: champagne,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2,
-                        fontSize: 10,
+                    const Row(
+                      children: [
+                        Text(
+                          'NEW PAYMENT',
+                          style: TextStyle(
+                            color: champagne,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.2,
+                            fontSize: 10,
+                          ),
+                        ),
+                        Spacer(),
+                        Icon(Icons.point_of_sale_rounded,
+                            color: duskHot, size: 22),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Amount to collect',
+                      style: TextStyle(color: Color(0xB3FFE6D6), fontSize: 13),
+                    ),
+                    const SizedBox(height: 6),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: RollingText(
+                        tzs(amount),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 43,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -1.2,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                          shadows: [
+                            Shadow(color: Color(0x66FF7A33), blurRadius: 22),
+                          ],
+                        ),
                       ),
                     ),
-                    Spacer(),
-                    Icon(Icons.point_of_sale_rounded, color: mint, size: 22),
                   ],
                 ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Amount to collect',
-                  style: TextStyle(color: Color(0xFFCAD3CC), fontSize: 13),
-                ),
-                const SizedBox(height: 6),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    tzs(amount),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 43,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -1.8,
-                      fontFeatures: [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -966,39 +982,31 @@ class _PosHomeState extends State<PosHome> {
                   '0',
                   'back',
                 ])
-                  Material(
+                  PressKey(
                     color: key == 'clear' || key == 'back'
-                        ? const Color(0xFFE8E9E3)
-                        : const Color(0xFFFDFCF9),
-                    borderRadius: BorderRadius.circular(13),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(13),
-                      onTap: () => keyTap(key),
-                      child: Semantics(
-                        button: true,
-                        label: key == 'back'
-                            ? 'Delete digit'
-                            : key == 'clear'
-                                ? 'Clear amount'
-                                : key,
-                        child: Center(
-                          child: key == 'back'
-                              ? const Icon(
-                                  Icons.backspace_outlined,
-                                  color: ink,
-                                  size: 21,
-                                )
-                              : Text(
-                                  key == 'clear' ? 'AC' : key,
-                                  style: TextStyle(
-                                    color: ink,
-                                    fontSize: key == 'clear' ? 13 : 24,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                        ),
-                      ),
-                    ),
+                        ? const Color(0xFFF6ECE4)
+                        : Colors.white,
+                    pressedColor: const Color(0xFFFDDCC8),
+                    radius: 14,
+                    semanticLabel: key == 'back'
+                        ? 'Delete digit'
+                        : key == 'clear'
+                            ? 'Clear amount'
+                            : key,
+                    onTap: () => keyTap(key),
+                    child: key == 'back'
+                        ? const Icon(Icons.backspace_outlined,
+                            color: ink, size: 21)
+                        : Text(
+                            key == 'clear' ? 'AC' : key,
+                            style: TextStyle(
+                              color: key == 'clear' ? green : ink,
+                              fontSize: key == 'clear' ? 13 : 24,
+                              fontWeight: key == 'clear'
+                                  ? FontWeight.w800
+                                  : FontWeight.w600,
+                            ),
+                          ),
                   ),
               ],
             ),
@@ -1437,7 +1445,10 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
                             ? 'Use the code for this same device. Closing this form keeps it locked. To use a different registered device, choose Connect another terminal instead.'
                             : 'The saved terminal’s PIN is not required. Its connection stays saved and locked unless this new pairing succeeds. Closing this form makes no change.',
                         style: const TextStyle(
-                            color: muted, fontSize: 12, height: 1.4),
+                          color: muted,
+                          fontSize: 12,
+                          height: 1.4,
+                        ),
                       ),
                     ],
                     const SizedBox(height: 18),
@@ -1509,11 +1520,13 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
                     FilledButton.icon(
                       onPressed: busy || closing ? null : connect,
                       icon: Icon(busy ? Icons.sync : Icons.link),
-                      label: Text(busy
-                          ? 'Connecting…'
-                          : widget.recovering
-                              ? 'Reconnect terminal'
-                              : 'Connect terminal'),
+                      label: Text(
+                        busy
+                            ? 'Connecting…'
+                            : widget.recovering
+                                ? 'Reconnect terminal'
+                                : 'Connect terminal',
+                      ),
                     ),
                   ],
                 ),
@@ -1790,14 +1803,14 @@ class _BillQuickSheetState extends State<BillQuickSheet> {
                                 children: [
                                   Icon(
                                     Icons.verified_outlined,
-                                    color: green,
+                                    color: success,
                                     size: 20,
                                   ),
                                   SizedBox(width: 7),
                                   Text(
                                     'Verified test bill',
                                     style: TextStyle(
-                                      color: green,
+                                      color: success,
                                       fontWeight: FontWeight.w800,
                                     ),
                                   ),
@@ -2121,35 +2134,38 @@ class _CheckoutWizardState extends State<CheckoutWizard> {
         children: [
           for (final choice in Rail.values)
             if (widget.bill == null || choice != Rail.pushBill)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 9),
-                child: Glass(
-                  padding: const EdgeInsets.all(3),
-                  child: ListTile(
-                    leading: Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFFE8EEDC), Color(0xFFEBE9F8)],
+              Reveal(
+                index: choice.index,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 9),
+                  child: Glass(
+                    padding: const EdgeInsets.all(3),
+                    child: ListTile(
+                      leading: Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFFFDEBE0), duskPale],
+                          ),
+                          borderRadius: BorderRadius.circular(14),
                         ),
-                        borderRadius: BorderRadius.circular(14),
+                        child: Icon(railIcon(choice), color: green),
                       ),
-                      child: Icon(railIcon(choice), color: green),
+                      title: Text(
+                        railName(choice),
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(switch (choice) {
+                        Rail.mobileMoney => 'USSD push',
+                        Rail.qr => 'QR payment',
+                        Rail.card => 'Tap or insert',
+                        Rail.bank => 'Banking app',
+                        Rail.pushBill => 'Remote authorization',
+                      }),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => chooseMethod(choice),
                     ),
-                    title: Text(
-                      railName(choice),
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    subtitle: Text(switch (choice) {
-                      Rail.mobileMoney => 'USSD push',
-                      Rail.qr => 'QR payment',
-                      Rail.card => 'Tap or insert',
-                      Rail.bank => 'Banking app',
-                      Rail.pushBill => 'Remote authorization',
-                    }),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => chooseMethod(choice),
                   ),
                 ),
               ),
@@ -2175,7 +2191,7 @@ class _CheckoutWizardState extends State<CheckoutWizard> {
           children: [
             for (final name in choices)
               Material(
-                color: const Color(0xFFFDFCF9),
+                color: Colors.white,
                 borderRadius: BorderRadius.circular(19),
                 child: InkWell(
                   key: ValueKey('provider-$name'),
@@ -2387,8 +2403,8 @@ class _SaleScreenState extends State<SaleScreen> {
           final statusColor = pending
               ? amber
               : paid
-                  ? green
-                  : const Color(0xFFB33A32);
+                  ? success
+                  : const Color(0xFFB42318);
           return Scaffold(
             appBar: AppBar(
               title: const Brand(),
@@ -2432,13 +2448,15 @@ class _SaleScreenState extends State<SaleScreen> {
                                                   strokeWidth: 3,
                                                 ),
                                               ))
-                                        : Icon(
-                                            paid
-                                                ? Icons
-                                                    .check_circle_outline_rounded
-                                                : Icons.cancel_outlined,
-                                            size: 48,
-                                            color: statusColor,
+                                        : PopIn(
+                                            child: Icon(
+                                              paid
+                                                  ? Icons
+                                                      .check_circle_outline_rounded
+                                                  : Icons.cancel_outlined,
+                                              size: 48,
+                                              color: statusColor,
+                                            ),
                                           ),
                                   ),
                                 ),
@@ -2515,7 +2533,7 @@ class _SaleScreenState extends State<SaleScreen> {
                                     child: Text(
                                       'Recorded in your merchant dashboard',
                                       style: TextStyle(
-                                        color: green,
+                                        color: success,
                                         fontWeight: FontWeight.w700,
                                         fontSize: 12,
                                       ),
@@ -2639,5 +2657,65 @@ class _SaleScreenState extends State<SaleScreen> {
             ),
           );
         },
+      );
+}
+
+/// A small green dot that softly pulses while the terminal is live.
+class _LiveDot extends StatefulWidget {
+  const _LiveDot();
+  @override
+  State<_LiveDot> createState() => _LiveDotState();
+}
+
+class _LiveDotState extends State<_LiveDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1600),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!loopMotion(context)) {
+      _c.stop();
+    } else if (!_c.isAnimating) {
+      _c.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+        dimension: 12,
+        child: AnimatedBuilder(
+          animation: _c,
+          builder: (context, _) => Stack(
+            alignment: Alignment.center,
+            children: [
+              Container(
+                width: 7 + 5 * _c.value,
+                height: 7 + 5 * _c.value,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: success.withValues(alpha: .35 * (1 - _c.value)),
+                ),
+              ),
+              Container(
+                width: 7,
+                height: 7,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: success,
+                ),
+              ),
+            ],
+          ),
+        ),
       );
 }

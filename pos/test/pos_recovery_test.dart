@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:surepesa_pos/main.dart';
+import 'package:surepesa_pos/pos_design.dart';
 import 'package:surepesa_pos/pos_api.dart';
 import 'package:surepesa_pos/pos_engine.dart';
 
@@ -98,6 +99,8 @@ List<TextEditingController> controllers(WidgetTester tester) => tester
     .toList();
 
 void main() {
+  ambientMotion =
+      false; // endless background loops would never let tests settle
   testWidgets(
       'paired locked recovery can be closed without losing enrollment and clears outgoing fields',
       (tester) async {
