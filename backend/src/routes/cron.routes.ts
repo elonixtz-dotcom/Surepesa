@@ -7,6 +7,7 @@ import { expireOverdueCases } from '../modules/escrow/escrow.service';
 import { expireOverdueQuotes } from '../modules/borderless/borderless.service';
 import { deliverDueWebhooks, sweepIntents } from '../modules/gateway/gateway.service';
 import { sendBillReminders } from '../modules/bills/bills.service';
+import { deliverDuePushNotifications } from '../services/push-notification.service';
 
 /**
  * Scheduled jobs, for hosts without a long-running process (Vercel Cron, or any external
@@ -62,6 +63,6 @@ cronRouter.get('/deliver', async (req, res) => {
     res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Bad cron credentials' } });
     return;
   }
-  const [webhooks, billReminders] = await Promise.all([deliverDueWebhooks(200), sendBillReminders()]);
-  res.json({ webhooks, billReminders });
+  const [webhooks, billReminders, push] = await Promise.all([deliverDueWebhooks(200), sendBillReminders(), deliverDuePushNotifications(100)]);
+  res.json({ webhooks, billReminders, push });
 });

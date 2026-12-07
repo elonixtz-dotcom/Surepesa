@@ -29,6 +29,16 @@ class AppConfig {
   static const escrowEnabled = bool.fromEnvironment('FEATURE_ESCROW');
   static const borderlessEnabled = bool.fromEnvironment('FEATURE_BORDERLESS');
 
+
+  /// Public Firebase Web configuration. These identifiers are not service-account credentials.
+  static const firebaseWebApiKey = 'AIzaSyDALojVC5bFGU4q9ey5ArTLjJvd9LpvzN0';
+  static const firebaseWebAppId = '1:414115581585:web:ae616d7b2186542cba3930';
+  static const firebaseSenderId = '414115581585';
+  static const firebaseProjectId = 'surepesa';
+  static const firebaseWebAuthDomain = 'surepesa.firebaseapp.com';
+  static const firebaseWebStorageBucket = 'surepesa.firebasestorage.app';
+  static const firebaseVapidKey = 'BIBnvPqHsSN6ZFkQfjx4gJTl5HTJg_TeRR4zYwTpWXIGE2SlOBL_Xs_jgLM_yi3Bp3jeRHCwjdLrxYwLuc7DwAY';
+
   /// SurePesa API.
   static String get apiBaseUrl => kIsWeb ? Uri.base.origin : _apiBaseUrl;
 

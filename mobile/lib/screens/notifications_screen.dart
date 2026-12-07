@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
 import '../core/theme.dart';
@@ -18,6 +19,19 @@ class NotificationsScreen extends StatefulWidget {
 class _NotificationsScreenState extends State<NotificationsScreen> {
   List<AppNotification>? _items;
   Object? _error;
+  bool _enablingPush = false;
+  bool _pushEnabled = false;
+
+  Future<void> _enableBrowserAlerts() async {
+    if (_enablingPush) return;
+    setState(() => _enablingPush = true);
+    final enabled = await AppScope.read(context).pushNotifications.enableWebNotifications();
+    if (!mounted) return;
+    setState(() { _enablingPush = false; _pushEnabled = enabled; });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(enabled
+        ? 'Browser notifications enabled for this signed-in account.'
+        : 'Could not enable browser notifications. Check browser permission and try again.')));
+  }
 
   @override
   void initState() {
@@ -45,7 +59,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Notifications')),
+      appBar: AppBar(
+        title: const Text('Notifications'),
+        actions: [
+          if (kIsWeb)
+            TextButton.icon(
+              onPressed: _enablingPush || _pushEnabled ? null : _enableBrowserAlerts,
+              icon: Icon(_pushEnabled ? Icons.notifications_active_outlined : Icons.notifications_outlined),
+              label: Text(_enablingPush ? 'Enabling...' : _pushEnabled ? 'Alerts on' : 'Enable alerts'),
+            ),
+        ],
+      ),
       body: RefreshIndicator(
         onRefresh: _load,
         child: Builder(builder: (context) {

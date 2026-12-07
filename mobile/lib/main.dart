@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'core/theme.dart';
@@ -42,6 +43,14 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     state.addListener(_onStage);
+    if (kIsWeb) {
+      final requestId = Uri.base.queryParameters['pushbill'];
+      if (requestId != null &&
+          RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(requestId)) {
+        // Notification opens details but never authorizes payment.
+        state.queuePushBillNavigation(requestId);
+      }
+    }
     // Fetch the signed-in app while the customer is still on the sign-in screen.
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadShell().ignore());
   }
