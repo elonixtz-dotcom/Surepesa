@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +16,7 @@ import 'screens/unlock_screen.dart';
 import 'state/app_state.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
+import 'widgets/page_reload.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -151,7 +154,14 @@ class _RootState extends State<_Root> {
 }
 
 Future<void>? _shellLoading;
-Future<void> _loadShell() => _shellLoading ??= shell.loadLibrary();
+
+/// On the web the signed-in part of the app is a separate file. If a new version was deployed
+/// while this page was open, the old page cannot load the new file; loading the whole page again
+/// fixes it. That is done once, automatically, keeping the splash up; the error screen is the fallback.
+Future<void> _loadShell() => _shellLoading ??= shell.loadLibrary().catchError((Object e) {
+      if (reloadPageOnce()) return Completer<void>().future;
+      throw e;
+    });
 
 /// The signed-in app, once its code has arrived (immediately on mobile; on the web it was
 /// already fetched in the background while the customer signed in).
@@ -185,6 +195,8 @@ class _ShellError extends StatelessWidget {
               const SizedBox(height: 16),
               FilledButton(
                 onPressed: () {
+                  // A fresh page load also picks up a newly deployed version.
+                  if (kIsWeb && reloadPage()) return;
                   _shellLoading = null;
                   AppScope.read(context).paymentMade();
                 },
