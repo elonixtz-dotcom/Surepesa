@@ -78,76 +78,9 @@ class PosEngine extends ChangeNotifier {
   int get billTotal => _sales.values.where((s) => s.status == SaleStatus.paid && s.purpose == SalePurpose.bill).fold(0, (sum, s) => sum + s.amount);
   int get paidCount => _sales.values.where((s) => s.status == SaleStatus.paid).length;
 
-  /// Local demonstration only. This PIN is not a production authentication mechanism.
-  /// A real device must enroll and receive an authenticated, scoped server session.
+  /// Demo-only access; production enrollment and authorization require secure server sessions.
   bool unlock(String pin) {
-    if (!RegExp(r'^\d{6}
-  void setHaptics(bool enabled) {
-    haptics = enabled;
-    notifyListeners();
-  }
-  Sale? find(String id) => _sales[id];
-
-  Sale start({
-    required String key, required int amount, required Rail rail,
-    SalePurpose purpose = SalePurpose.merchant, String? bill,
-    String? network, String? testPhone,
-  }) {
-    if (!active) throw StateError('Activate the demo terminal first.');
-    if (key.isEmpty || amount <= 0 || amount > maxDemoAmount) {
-      throw ArgumentError('Enter a valid whole-shilling amount.');
-    }
-    if (purpose == SalePurpose.bill && (bill == null || demoBills[bill] != amount)) {
-      throw ArgumentError('Use a verified demo bill.');
-    }
-    if (rail == Rail.mobileMoney && !demoNetworks.contains(network)) {
-      throw ArgumentError('Choose a demo mobile network.');
-    }
-    if ((rail == Rail.mobileMoney || rail == Rail.pushBill) &&
-        !RegExp(r'^070000000[1-9]$').hasMatch(testPhone ?? '')) {
-      throw ArgumentError('Use a demo number (0700000001–0700000009).');
-    }
-    final destination = purpose == SalePurpose.bill ? bill! : 'Demo Store · Till 01';
-    final channel = rail == Rail.mobileMoney
-        ? '$network · USSD push demo'
-        : railName(rail);
-    final previous = _keys[key];
-    if (previous != null) {
-      final existing = _sales[previous]!;
-      if (existing.amount != amount || existing.rail != rail ||
-          existing.purpose != purpose || existing.destination != destination ||
-          existing.channel != channel) {
-        throw StateError('Idempotency key already belongs to another payment.');
-      }
-      return existing;
-    }
-    final id = 'SP-DEMO-${(++_sequence).toString().padLeft(5, '0')}';
-    final sale = Sale(id: id, key: key, amount: amount, rail: rail,
-      purpose: purpose, destination: destination, channel: channel,
-      createdAt: DateTime.now());
-    _keys[key] = id;
-    _sales[id] = sale;
-    notifyListeners();
-    return sale;
-  }
-
-  // Only the explicit sandbox operator controls can simulate provider outcomes.
-  // A timeout/return to home never resolves a pending transaction.
-  Sale resolve(String id, SaleStatus outcome) {
-    if (!active) throw StateError('Terminal locked.');
-    final sale = _sales[id];
-    if (sale == null || outcome == SaleStatus.pending) throw ArgumentError('Invalid outcome.');
-    if (sale.status != SaleStatus.pending) {
-      if (sale.status != outcome) throw StateError('Payment already resolved.');
-      return sale;
-    }
-    final updated = sale.settle(outcome, DateTime.now());
-    _sales[id] = updated;
-    notifyListeners();
-    return updated;
-  }
-}
-).hasMatch(pin)) return false;
+    if (!RegExp(r'^\d{6}$').hasMatch(pin)) return false;
     if (_demoPin != null && _demoPin != pin) return false;
     _demoPin ??= pin;
     _active = true;
