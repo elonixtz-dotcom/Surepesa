@@ -101,6 +101,12 @@ export async function deliverDuePushNotifications(limit = 100): Promise<{ checke
       const data = Object.fromEntries(['type', 'pushBillSessionId', 'reference', 'mode']
         .filter(key => typeof rawData[key] === 'string')
         .map(key => [key, String(rawData[key])]));
+      const pushBillId = typeof data.pushBillSessionId === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.pushBillSessionId)
+        ? data.pushBillSessionId : null;
+      const webLink = pushBillId
+        ? 'https://surepesa-app.vercel.app/?pushbill=' + encodeURIComponent(pushBillId)
+        : 'https://surepesa-app.vercel.app/';
       const response = await fetch(
         'https://fcm.googleapis.com/v1/projects/' + encodeURIComponent(env.FIREBASE_PROJECT_ID!) + '/messages:send',
         {
@@ -114,7 +120,7 @@ export async function deliverDuePushNotifications(limit = 100): Promise<{ checke
             },
             data,
             // Prevent browser navigation to an untrusted URL from a push payload.
-            webpush: { fcmOptions: { link: 'https://surepesa-app.vercel.app/' } },
+            webpush: { fcmOptions: { link: webLink } },
             android: { priority: data.mode === 'LIVE' ? 'HIGH' : 'NORMAL', ttl: data.mode === 'LIVE' ? '300s' : '3600s' },
             apns: { headers: { 'apns-priority': data.mode === 'LIVE' ? '10' : '5', 'apns-push-type': 'alert' }, payload: { aps: { sound: 'default' } } },
           } }),
