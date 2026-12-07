@@ -28,6 +28,7 @@ import { gatewayApiRouter } from './modules/gateway/gateway-api.routes';
 import { checkoutRouter } from './modules/gateway/checkout.routes';
 import { hostedCheckoutRouter } from './modules/gateway/checkout.page';
 import { ussdRouter } from './modules/ussd/ussd.routes';
+import { posRouter } from './modules/pos/pos.routes';
 
 export function createApp() {
   const app = express();
@@ -65,6 +66,7 @@ export function createApp() {
   // MVP V2.0: bills, merchant workspace, online gateway, hosted checkout and USSD.
   app.use('/v1/bills', billsRouter);
   app.use('/v1/business', businessRouter);
+  app.use('/v1/pos', posRouter);
   app.use('/v1/gateway', gatewayApiRouter); // merchant server-to-server API (API keys)
   app.use('/v1/checkout', checkoutRouter); // public hosted checkout for external payers
   app.use('/checkout', hostedCheckoutRouter); // the hosted checkout pages that CHECKOUT_BASE_URL links to

@@ -2,15 +2,17 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { FormEvent, ReactNode } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Brand } from '../components/Brand';
+import { LiveStatus } from '../components/LiveStatus';
+import { useLiveResource } from '../lib/useLiveResource';
 import { Dashboard } from './Dashboard';
 import { BusinessVerification } from './BusinessVerification';
 import {
-  createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice, createPosCharge,
+  createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice, createPosCharge, createPosPairing, revokePosPairing, MerchantPosPairing,
   createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv, loadPaymentIntent, loadMerchantActivity, loadMerchantReconciliation,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
   loadPaymentIntents, loadPaymentLinks, loadTeam, loadSession, MerchantApiKey, MerchantIntent,
   MerchantOutlet, MerchantPaymentLink, MerchantPosDevice, MerchantTeamMember,
-  MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember, MerchantPosCharge, MerchantActivity, MerchantReconciliation, MerchantPaymentReceipt,
+  MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember, MerchantPosCharge, MerchantReconciliation,
 } from '../lib/api';
 
 type Page = 'home' | 'payments' | 'activity' | 'reconciliation' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
@@ -32,6 +34,10 @@ const nav: { id: Page; label: string; icon: string; group: string; enterprise?: 
 ];
 const money = (v: string | null | undefined) => v == null ? 'Variable amount' : `TZS ${Number(v).toLocaleString('en-US')}`;
 const date = (v: string) => new Date(v).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+const paymentMethod = (intent: MerchantIntent) => {
+  const label = ({ MOBILE_MONEY: 'Mobile money', QR: 'QR', CARD: 'Card', BANK: 'Bank', PUSH_BILL: 'PushBill' } as Record<string, string>)[intent.rail ?? ''];
+  return label ? [intent.provider, label].filter(Boolean).join(' · ') : null;
+};
 const statusClass = (v: string) => ['SUCCEEDED','ACTIVE'].includes(v) ? 'pill good' : ['FAILED','RETIRED','SUSPENDED','EXPIRED','CANCELLED'].includes(v) ? 'pill bad' : 'pill warn';
 
 export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
@@ -184,7 +190,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
       ) : error ? (
         <div className="workspace-content"><div className="workspace-error" role="alert">{error} <button className="btn sm" onClick={() => businessId ? setAccessRetry(v => v + 1) : setSessionRetry(v => v + 1)}>Try again</button></div></div>
       ) : (
-        <div className="workspace-content page-swap" key={page}>
+        <div className="workspace-content page-swap" key={`${businessId}:${page}`}>
           {access?.business.isActive === false && <div className="notice-inline" role="status">New business payment acceptance is paused by SUREPESA. <button className="btn sm" onClick={()=>setAccessRetry(v=>v+1)}>Refresh status</button></div>}
           {page === 'home' && (access?.role === 'OWNER'
             ? <Dashboard onSignOut={onSignOut} businessId={businessId} onOpenVerification={()=>setPage('settings')}/>
@@ -215,51 +221,28 @@ function StaffHome({ businessId, access, onOpenDeveloperTools }: {
   access: MerchantBusinessAccess;
   onOpenDeveloperTools: () => void;
 }) {
-  const [items, setItems] = useState<MerchantIntent[]>([]);
-  const [report, setReport] = useState<Awaited<ReturnType<typeof loadMerchantSettlements>> | null>(null);
-  const [integrations, setIntegrations] = useState<{ activeKeys: number; totalKeys: number; activeWebhooks: number; totalWebhooks: number } | null>(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(true);
   const canAcceptPayments = access.permissions.acceptPayments;
   const canViewFinance = access.permissions.viewFinance;
   const canManageIntegrations = access.permissions.manageIntegrations;
-
-  useEffect(() => {
-    let active = true;
-    setItems([]);
-    setReport(null);
-    setIntegrations(null);
-    setError('');
-    setBusy(true);
-
-    const tasks: Promise<void>[] = [];
-    if (canAcceptPayments) {
-      tasks.push(loadPaymentIntents(businessId)
-        .then(value => { if (active) setItems(value); })
-        .catch(e => { if (active) setError(e instanceof Error ? e.message : 'Could not load payment activity'); }));
-    }
-    if (canViewFinance) {
-      tasks.push(loadMerchantSettlements(businessId)
-        .then(value => { if (active) setReport(value); })
-        .catch(e => { if (active) setError(e instanceof Error ? e.message : 'Could not load finance summary'); }));
-    }
-    if (canManageIntegrations) {
-      tasks.push(Promise.all([loadMerchantApiKeys(businessId), loadMerchantWebhooks(businessId)])
-        .then(([keys, webhooks]) => {
-          if (!active) return;
-          setIntegrations({
-            totalKeys: keys.items.length,
-            activeKeys: keys.items.filter(key => !key.revokedAt).length,
-            totalWebhooks: webhooks.items.length,
-            activeWebhooks: webhooks.items.filter(webhook => webhook.isActive).length,
-          });
-        })
-        .catch(e => { if (active) setError(e instanceof Error ? e.message : 'Could not load integration access'); }));
-    }
-
-    Promise.all(tasks).finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
+  const loadStaff = useCallback(async () => {
+    const [items, report, integrationData] = await Promise.all([
+      canAcceptPayments ? loadPaymentIntents(businessId) : Promise.resolve([]),
+      canViewFinance ? loadMerchantSettlements(businessId) : Promise.resolve(null),
+      canManageIntegrations ? Promise.all([loadMerchantApiKeys(businessId), loadMerchantWebhooks(businessId)]) : Promise.resolve(null),
+    ]);
+    return { items, report, integrations: integrationData ? {
+      totalKeys: integrationData[0].items.length,
+      activeKeys: integrationData[0].items.filter(key => !key.revokedAt).length,
+      totalWebhooks: integrationData[1].items.length,
+      activeWebhooks: integrationData[1].items.filter(webhook => webhook.isActive).length,
+    } : null };
   }, [businessId, canAcceptPayments, canViewFinance, canManageIntegrations]);
+  const { data, error, busy, refreshing, updatedAt } = useLiveResource(
+    `staff:${businessId}:${access.role}:${access.outletId}`, loadStaff,
+  );
+  const items = data?.items ?? [];
+  const report = data?.report;
+  const integrations = data?.integrations;
 
   const title = access.role === 'CASHIER'
     ? 'Your payment desk'
@@ -271,7 +254,8 @@ function StaffHome({ businessId, access, onOpenDeveloperTools }: {
 
   return <div className="staff-home">
     <PageHeading title={title} description={`Signed in with ${access.role.toLowerCase()} access. Available actions follow your assigned permissions.`}/>
-    {error && <ErrorNote value={error}/>}
+    <LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/>
+    {error && <ErrorNote value={error.message}/>}
     {busy && <p className="muted">Loading your permitted business information…</p>}
     <div className="report-summary">
       {canAcceptPayments && <section className="workspace-card"><small>Payment requests visible to you</small><strong>{busy ? '…' : items.length}</strong></section>}
@@ -284,7 +268,7 @@ function StaffHome({ businessId, access, onOpenDeveloperTools }: {
     {canAcceptPayments && <section className="workspace-card">
       <h3>Recent payment requests</h3>
       {busy ? <p className="muted">Loading payment requests…</p> : items.length
-        ? <div className="table-scroll"><table><thead><tr><th>Reference</th><th>Description</th><th>Amount</th><th>Status</th><th>Created</th></tr></thead><tbody>{items.slice(0,12).map(i=><tr key={i.id}><td className="mono">{i.reference}</td><td>{i.description||'—'}</td><td>{money(i.amount)}</td><td><span className={statusClass(i.status)}>{i.status}</span></td><td>{date(i.createdAt)}</td></tr>)}</tbody></table></div>
+        ? <div className="table-scroll"><table><thead><tr><th>Reference</th><th>Description</th><th>Amount</th><th>Status</th><th>Created</th></tr></thead><tbody>{items.slice(0,12).map(i=><tr key={i.id}><td className="mono">{i.reference}</td><td>{i.description||'—'}{i.purpose === 'BILL' && <small className="bill-payment-note">Bill payment · {i.destination || 'Biller'}</small>}</td><td>{money(i.amount)}</td><td><span className={statusClass(i.status)}>{i.status}</span></td><td>{date(i.createdAt)}</td></tr>)}</tbody></table></div>
         : <Empty title="No recent payment requests" detail="Payment requests you are allowed to view will appear here."/>}
     </section>}
     {canManageIntegrations && <section className="workspace-card">
@@ -344,21 +328,13 @@ function ActivityPage({ businessId, access }: { businessId: string; access: Merc
   const [day, setDay] = useState(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date()));
   const [status, setStatus] = useState<'' | MerchantIntent['status']>('');
   const [channel, setChannel] = useState<'' | 'API' | 'DASHBOARD' | 'PAYMENT_LINK' | 'POS'>('');
-  const [data, setData] = useState<MerchantActivity | null>(null);
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
-
-  const refresh = useCallback(() => {
-    setBusy(true);
-    setError('');
-    loadMerchantActivity(businessId, { day, status: status || undefined, channel: channel || undefined, limit: 100 })
-      .then(setData)
-      .catch(e => setError(e instanceof Error ? e.message : 'Could not load daily activity'))
-      .finally(() => setBusy(false));
-  }, [businessId, day, status, channel]);
-
-  useEffect(() => { refresh(); }, [refresh]);
+  const loadActivity = useCallback(() => loadMerchantActivity(businessId, {
+    day, status: status || undefined, channel: channel || undefined, limit: 100,
+  }), [businessId, day, status, channel]);
+  const { data, busy, error, refreshing, updatedAt, refresh } = useLiveResource(
+    `activity:${businessId}:${access.role}:${access.outletId}:${day}:${status}:${channel}`, loadActivity,
+  );
 
   const summary = data?.summary;
   return <div className="merchant-activity">
@@ -371,16 +347,16 @@ function ActivityPage({ businessId, access }: { businessId: string; access: Merc
       <label>Status<select className="text-input" value={status} onChange={e=>setStatus(e.target.value as typeof status)}><option value="">All statuses</option>{['CREATED','PENDING','SUCCEEDED','FAILED','EXPIRED','CANCELLED'].map(v=><option key={v} value={v}>{v}</option>)}</select></label>
       <label>Channel<select className="text-input" value={channel} onChange={e=>setChannel(e.target.value as typeof channel)}><option value="">All channels</option><option value="POS">POS</option><option value="DASHBOARD">Dashboard</option><option value="PAYMENT_LINK">Payment link</option><option value="API">API</option></select></label>
     </section>
-    {error && <ErrorNote value={error}/>}
+    {error && <ErrorNote value={error.message}/>}
     <div className="activity-counts">
-      {summary && [{label:'Requests',value:summary.total},{label:'Pending',value:summary.pending},{label:'Paid',value:summary.succeeded},{label:'Unsuccessful',value:summary.failed+summary.expired+summary.cancelled}].map(item=><section className="workspace-card" key={item.label}><small>{item.label}</small><strong>{item.value}</strong></section>)}
+      {summary && [{label:'Requests',value:summary.total},{label:'Awaiting payment',value:summary.created+summary.pending},{label:'Paid',value:summary.succeeded},{label:'Unsuccessful',value:summary.failed+summary.expired+summary.cancelled}].map(item=><section className="workspace-card" key={item.label}><small>{item.label}</small><strong>{item.value}</strong></section>)}
     </div>
     <section className="workspace-card">
-      <div className="table-title"><b>Payment activity</b><span className="muted">{summary ? `${data?.items.length ?? 0} shown · ${summary.total} total` : ''}</span></div>
+      <div className="table-title"><div><b>Payment activity</b><small className="table-sub">{summary ? `${data?.items.length ?? 0} shown · ${summary.total} total` : ''}</small></div><LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/></div>
       {busy ? <p className="muted">Loading activity…</p> : data?.items.length ? <div className="table-scroll"><table><thead><tr><th>Time</th><th>Reference</th><th>Outlet / device</th><th>Channel</th><th>Amount</th><th>Status</th><th>Receipt</th></tr></thead><tbody>
         {data.items.map(item=><tr key={item.id}>
           <td>{date(item.createdAt)}</td>
-          <td className="mono">{item.reference}<small className="table-sub">{item.description || 'Payment request'}</small></td>
+          <td className="mono">{item.reference}<small className="table-sub">{item.description || 'Payment request'}</small>{item.purpose === 'BILL' && <small className="bill-payment-note">Bill payment · {item.destination || 'Biller'}</small>}</td>
           <td>{item.outletName || 'Business'}<small className="table-sub">{item.deviceLabel || item.channel}</small></td>
           <td>{item.channel}</td>
           <td>{money(item.amount)}</td>
@@ -394,34 +370,28 @@ function ActivityPage({ businessId, access }: { businessId: string; access: Merc
 }
 
 function PaymentReceiptDrawer({ businessId, intentId, onClose }: { businessId: string; intentId: string; onClose: () => void }) {
-  const [receipt, setReceipt] = useState<MerchantPaymentReceipt | null>(null);
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let active = true;
-    loadPaymentIntent(businessId, intentId)
-      .then(value => { if (active) setReceipt(value); })
-      .catch(e => { if (active) setError(e instanceof Error ? e.message : 'Could not load receipt details'); })
-      .finally(() => { if (active) setBusy(false); });
-    return () => { active = false; };
-  }, [businessId, intentId]);
+  const loadReceipt = useCallback(() => loadPaymentIntent(businessId, intentId), [businessId, intentId]);
+  const { data: receipt, busy, error, refreshing, updatedAt } = useLiveResource(`receipt:${businessId}:${intentId}`, loadReceipt);
   return <div className="workspace-modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&onClose()}>
     <section className="workspace-modal receipt-drawer" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
       <button className="modal-x" onClick={onClose} aria-label="Close receipt">×</button>
       <span className="eyebrow">SUREPESA PAYMENT RECORD</span><h2 id="receipt-title">Payment receipt</h2>
-      {busy ? <p className="muted">Loading payment details…</p> : error ? <ErrorNote value={error}/> : receipt && <>
+      <LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/>
+      {busy ? <p className="muted">Loading payment details…</p> : error ? <ErrorNote value={error.message}/> : receipt && <>
         <div className="receipt-total"><small>Requested amount</small><strong>{money(receipt.amount)}</strong><span className={statusClass(receipt.status)}>{receipt.status}</span></div>
         <dl className="receipt-fields">
           <div><dt>Payment reference</dt><dd className="mono">{receipt.reference}</dd></div>
           <div><dt>Transaction ID</dt><dd className="mono">{receipt.transactionId || 'Not settled'}</dd></div>
           <div><dt>Channel</dt><dd>{receipt.channel}</dd></div>
+          {paymentMethod(receipt) && <div><dt>Payment method</dt><dd>{paymentMethod(receipt)}</dd></div>}
+          {receipt.purpose === 'BILL' && <><div><dt>Payment type</dt><dd>Bill payment</dd></div><div><dt>Destination</dt><dd>{receipt.destination || 'Biller'}</dd></div>{receipt.billReference && <div><dt>Bill reference</dt><dd className="mono">{receipt.billReference}</dd></div>}</>}
           <div><dt>Created</dt><dd>{date(receipt.createdAt)}</dd></div>
           <div><dt>Expires</dt><dd>{date(receipt.expiresAt)}</dd></div>
           {receipt.succeededAt && <div><dt>Confirmed</dt><dd>{date(receipt.succeededAt)}</dd></div>}
           {receipt.description && <div><dt>Description</dt><dd>{receipt.description}</dd></div>}
         </dl>
         <h3>Payment attempts</h3>
-        {receipt.attempts.length ? <div className="receipt-attempts">{receipt.attempts.map((attempt,i)=><div key={i}><b>{attempt.method}</b><span className={statusClass(attempt.status)}>{attempt.status}</span><small>{attempt.payerPhone || 'Payer not identified'} · {date(attempt.createdAt)}</small>{attempt.failureReason && <small>{attempt.failureReason}</small>}</div>)}</div> : <p className="muted">No payer attempt has been recorded.</p>}
+        {receipt.attempts.length ? <div className="receipt-attempts">{receipt.attempts.map((attempt,i)=><div key={i}><b>{paymentMethod(receipt) || attempt.method}</b><span className={statusClass(attempt.status)}>{attempt.status}</span><small>{attempt.payerPhone || 'Payer not identified'} · {date(attempt.createdAt)}</small>{attempt.failureReason && <small>{attempt.failureReason}</small>}</div>)}</div> : <p className="muted">No payer attempt has been recorded.</p>}
         <p className="notice-inline">Sandbox payment record. This receipt does not replace external bank settlement confirmation.</p>
       </>}
       <div className="modal-actions"><button className="btn" onClick={onClose}>Close</button></div>
@@ -430,87 +400,59 @@ function PaymentReceiptDrawer({ businessId, intentId, onClose }: { businessId: s
 }
 
 function CashierPosDesk({ businessId, access }: { businessId: string; access: MerchantBusinessAccess }) {
-  const [devices, setDevices] = useState<MerchantPosDevice[]>([]);
   const [deviceId, setDeviceId] = useState('');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [charge, setCharge] = useState<MerchantPosCharge | null>(null);
-  const [status, setStatus] = useState<MerchantIntent | null>(null);
-  const [busy, setBusy] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [checking, setChecking] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState('');
-
-  const refreshDevices = useCallback(() => {
-    setBusy(true);
-    setError('');
-    loadOutlets(businessId)
-      .then(values => {
-        const allowed = values.flatMap(outlet => (outlet.devices ?? [])
-          .filter(device => device.status === 'ACTIVE')
-          .filter(() => !access.outletId || outlet.id === access.outletId)
-          .map(device => ({ ...device, outletName: outlet.name })));
-        setDevices(allowed);
-        setDeviceId(current => allowed.some(device => device.id === current) ? current : allowed[0]?.id ?? '');
-      })
-      .catch(e => setError(e instanceof Error ? e.message : 'Could not load your assigned POS devices'))
-      .finally(() => setBusy(false));
-  }, [businessId, access.outletId]);
-
-  useEffect(() => { refreshDevices(); }, [refreshDevices]);
-
+  const loadDeskDevices = useCallback(() => loadOutlets(businessId), [businessId]);
+  const { data: deskOutlets, busy, error: deviceError, refresh: refreshDevices } = useLiveResource(
+    `desk-devices:${businessId}:${access.outletId}`, loadDeskDevices,
+  );
+  const devices = (deskOutlets ?? []).flatMap(outlet => outlet.devices
+    .filter(device => device.status === 'ACTIVE' && (!access.outletId || outlet.id === access.outletId)));
   useEffect(() => {
-    if (!charge || !['CREATED', 'PENDING'].includes(status?.status ?? charge.status)) return;
-    let active = true;
-    const timer = window.setInterval(() => {
-      loadPaymentIntent(businessId, charge.id)
-        .then(current => { if (active) setStatus(current); })
-        .catch(() => undefined);
-    }, 5000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [businessId, charge, status?.status]);
+    const allowed = (deskOutlets ?? []).flatMap(outlet => outlet.devices
+      .filter(device => device.status === 'ACTIVE' && (!access.outletId || outlet.id === access.outletId)));
+    setDeviceId(current => allowed.some(device => device.id === current) ? current : allowed[0]?.id ?? '');
+  }, [deskOutlets, access.outletId]);
+  const loadCharge = useCallback(() => charge ? loadPaymentIntent(businessId, charge.id) : Promise.resolve(null), [businessId, charge]);
+  const { data: checkedStatus, error: statusError, refreshing: checking, refresh: checkStatus } = useLiveResource(
+    `desk-payment:${businessId}:${charge?.id ?? 'none'}`, loadCharge, 4000, !!charge,
+  );
+  const status = checkedStatus ?? charge;
+  const displayError = error || deviceError?.message || statusError?.message || '';
 
   async function createCharge(e: FormEvent) {
     e.preventDefault();
+    if (submittingRef.current) return;
     if (!deviceId || !/^\d+$/.test(amount) || Number(amount) < 100) {
       setError('Select an active POS device and enter an amount of at least TZS 100.');
       return;
     }
+    submittingRef.current = true;
     setSubmitting(true);
     setError('');
     setCharge(null);
-    setStatus(null);
     try {
       const result = await createPosCharge(businessId, { deviceId, amount, description: description.trim() || undefined });
       setCharge(result);
-      setStatus(result);
       setAmount('');
       setDescription('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not create the POS charge');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
-    }
-  }
-
-  async function checkStatus() {
-    if (!charge) return;
-    setChecking(true);
-    setError('');
-    try {
-      const current = await loadPaymentIntent(businessId, charge.id);
-      setStatus(current);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not check payment status');
-    } finally {
-      setChecking(false);
     }
   }
 
   return <section className="workspace-card cashier-pos">
     <div className="card-title-row"><div><span className="eyebrow">CHECKOUT</span><h3>POS payment desk</h3></div><button className="btn sm" onClick={refreshDevices} disabled={busy}>Refresh devices</button></div>
     <p>Create a payment request for the customer to scan. The cashier can only use active devices assigned to this business or outlet.</p>
-    {error && <ErrorNote value={error}/>}
+    {displayError && <ErrorNote value={displayError}/>}
     {busy ? <p className="muted">Loading assigned POS devices…</p> : devices.length ? <form className="cashier-pos-form" onSubmit={createCharge}>
       <label>POS device<select className="text-input" required value={deviceId} onChange={e=>setDeviceId(e.target.value)}>{devices.map(device=><option key={device.id} value={device.id}>{device.label} · {device.serial}</option>)}</select></label>
       <label>Amount (TZS)<input className="text-input" required min="100" step="1" inputMode="numeric" type="number" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
@@ -535,13 +477,51 @@ function CashierPosDesk({ businessId, access }: { businessId: string; access: Me
 }
 
 function PaymentsPage({ businessId }: { businessId: string }) {
-  const [items,setItems]=useState<MerchantIntent[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false);
-  const refresh=useCallback(()=>{setBusy(true);loadPaymentIntents(businessId).then(setItems).catch((e: unknown)=>setError(e instanceof Error ? e.message : 'The operation could not be completed')).finally(()=>setBusy(false));},[businessId]);
-  useEffect(()=>{refresh();},[refresh]);
-  const [amount,setAmount]=useState(''),[description,setDescription]=useState('');
-  async function create(e:FormEvent){e.preventDefault();try{await createPaymentIntent(businessId,{amount,description});setShow(false);setAmount('');setDescription('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create payment request');}}
-  return <><PageHeading title="Payments" description="Payment requests and collection activity for this business." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Request payment</button>}/><ErrorNote value={error}/><section className="workspace-card"><div className="table-title"><b>Payment requests</b><button className="btn sm" onClick={refresh}>Refresh</button></div>{busy?<p className="muted">Loading payment requests…</p>:items.length?<div className="table-scroll"><table><thead><tr><th>Reference</th><th>Description</th><th>Amount</th><th>Channel</th><th>Status</th><th>Created</th><th/></tr></thead><tbody>{items.map(i=><tr key={i.id}><td className="mono">{i.reference}</td><td>{i.description||'—'}</td><td>{money(i.amount)}</td><td>{i.channel}</td><td><span className={statusClass(i.status)}>{i.status}</span></td><td>{date(i.createdAt)}</td><td>{i.status==='CREATED'?<button className="text-action" onClick={()=>cancelPaymentIntent(businessId,i.id).then(refresh).catch(e=>setError(e.message))}>Cancel</button>:null}</td></tr>)}</tbody></table></div>:<Empty title="No payment requests yet" detail="Create a request and share the checkout link with your customer."/>}</section>
-  {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Create payment request</h2><label>Amount (TZS)<input required min="100" type="number" value={amount} onChange={e=>setAmount(e.target.value)}/></label><label>Description<input value={description} maxLength={140} onChange={e=>setDescription(e.target.value)}/></label><button className="btn primary">Create request</button></form></div>}</>;
+  const loadPayments = useCallback(() => loadPaymentIntents(businessId), [businessId]);
+  const { data, busy, error, refreshing, updatedAt, refresh } = useLiveResource(`payments:${businessId}`, loadPayments);
+  const items = data ?? [];
+  const [actionError, setActionError] = useState('');
+  const [show, setShow] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [amount, setAmount] = useState('');
+  const [description, setDescription] = useState('');
+  async function create(e: FormEvent) {
+    e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setActionError('');
+    try {
+      await createPaymentIntent(businessId, { amount, description });
+      setShow(false);
+      setAmount('');
+      setDescription('');
+      refresh();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : 'Could not create payment request');
+    } finally { setSaving(false); }
+  }
+  return <>
+    <PageHeading title="Payments" description="Payment requests and collection activity for this business." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Request payment</button>}/>
+    <ErrorNote value={actionError || error?.message || ''}/>
+    <section className="workspace-card">
+      <div className="table-title"><b>Payment requests</b><div className="live-actions"><LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/><button className="btn sm" onClick={refresh} disabled={refreshing}>Refresh</button></div></div>
+      {busy ? <p className="muted">Loading payment requests…</p> : items.length ? <div className="table-scroll"><table><thead><tr><th>Reference</th><th>Description</th><th>Amount</th><th>Channel</th><th>Status</th><th>Created</th><th/></tr></thead><tbody>
+        {items.map(i=><tr key={i.id}>
+          <td className="mono">{i.reference}</td>
+          <td>{i.description || '—'}{i.purpose === 'BILL' && <small className="bill-payment-note">Bill payment · {i.destination || 'Biller'}</small>}</td>
+          <td>{money(i.amount)}</td><td>{i.channel}</td><td><span className={statusClass(i.status)}>{i.status}</span></td><td>{date(i.createdAt)}</td>
+          <td>{i.status === 'CREATED' ? <button className="text-action" onClick={()=>cancelPaymentIntent(businessId,i.id).then(refresh).catch(e=>setActionError(e instanceof Error ? e.message : 'Could not cancel payment'))}>Cancel</button> : null}</td>
+        </tr>)}
+      </tbody></table></div> : <Empty title="No payment requests yet" detail="Create a request or make a test payment from a connected POS terminal."/>}
+    </section>
+    {show && <div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create} role="dialog" aria-modal="true" aria-labelledby="new-payment-title">
+      <button type="button" className="modal-x" onClick={()=>setShow(false)} aria-label="Close payment request">×</button><h2 id="new-payment-title">Create payment request</h2>
+      <label>Amount (TZS)<input required min="100" type="number" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+      <label>Description<input value={description} maxLength={140} onChange={e=>setDescription(e.target.value)}/></label>
+      {actionError && <ErrorNote value={actionError}/>}
+      <button className="btn primary" disabled={saving}>{saving ? 'Creating…' : 'Create request'}</button>
+    </form></div>}
+  </>;
 }
 
 function QrPage({ businessName, merchantCode }: { businessName: string; merchantCode: string }) {
@@ -594,13 +574,148 @@ function OutletsPage({ businessId }: { businessId: string }) {
 }
 
 function PosPage({ businessId }: { businessId: string }) {
-  const [outlets,setOutlets]=useState<MerchantOutlet[]>([]),[busy,setBusy]=useState(true),[error,setError]=useState(''),[show,setShow]=useState(false),[outletId,setOutletId]=useState(''),[kind,setKind]=useState<MerchantPosDevice['kind']>('TERMINAL'),[label,setLabel]=useState('');
-  const refresh=useCallback(()=>{setBusy(true);loadOutlets(businessId).then(v=>{setOutlets(v);if(!outletId&&v[0])setOutletId(v[0].id);}).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
-  useEffect(()=>{refresh();},[refresh]);
-  const devices=outlets.flatMap(o=>(o.devices??[]).map(d=>({...d,outletName:o.name})));
-  async function create(e:FormEvent){e.preventDefault();try{await createPosDevice(businessId,{outletId,kind,label});setShow(false);setLabel('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not register device');}}
-  return <><PageHeading title="POS devices" description="Register and manage checkout terminals, smartphone POS devices and printed QR identifiers." action={<button className="btn primary" disabled={!outlets.length} onClick={()=>setShow(true)}>＋ Register device</button>}/><ErrorNote value={error}/>{busy?<p>Loading devices…</p>:devices.length?<section className="workspace-card"><div className="table-scroll"><table><thead><tr><th>Device</th><th>Type</th><th>Outlet</th><th>Device ID</th><th>Status</th><th/></tr></thead><tbody>{devices.map(d=><tr key={d.id}><td><b>{d.label}</b></td><td>{d.kind}</td><td>{d.outletName}</td><td className="mono">{d.serial}</td><td><span className={statusClass(d.status)}>{d.status}</span></td><td>{d.status==='ACTIVE'?<button className="text-action" onClick={()=>setPosDeviceStatus(businessId,d.id,'SUSPENDED').then(refresh).catch(e=>setError(e.message))}>Suspend</button>:d.status==='SUSPENDED'?<button className="text-action" onClick={()=>setPosDeviceStatus(businessId,d.id,'ACTIVE').then(refresh).catch(e=>setError(e.message))}>Activate</button>:null}</td></tr>)}</tbody></table></div></section>:<Empty title="No POS devices registered" detail="Create an outlet first, then register its terminals or smartphone POS devices."/>}
-  {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Register POS device</h2><label>Device name<input required value={label} onChange={e=>setLabel(e.target.value)}/></label><label>Outlet<select required value={outletId} onChange={e=>setOutletId(e.target.value)}>{outlets.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label><label>Device type<select value={kind} onChange={e=>setKind(e.target.value as MerchantPosDevice['kind'])}><option value="TERMINAL">Physical POS terminal</option><option value="SMARTPHONE">Smartphone POS</option><option value="PRINTED_QR">Printed QR identifier</option></select></label><button className="btn primary">Register device</button></form></div>}</>;
+  const loadDevices = useCallback(() => loadOutlets(businessId), [businessId]);
+  const { data, busy, error, refreshing, updatedAt, refresh } = useLiveResource(`devices:${businessId}`, loadDevices);
+  const outlets = data ?? [];
+  const devices = outlets.flatMap(outlet => outlet.devices.map(device => ({ ...device, outletName: outlet.name })));
+  const [actionError, setActionError] = useState('');
+  const [action, setAction] = useState('');
+  const actionRef = useRef(false);
+  const [show, setShow] = useState(false);
+  const [outletId, setOutletId] = useState('');
+  const [kind, setKind] = useState<MerchantPosDevice['kind']>('TERMINAL');
+  const [label, setLabel] = useState('');
+  const [pairing, setPairing] = useState<{ result: MerchantPosPairing; previousPairing: string | null } | null>(null);
+  const [disconnect, setDisconnect] = useState<MerchantPosDevice | null>(null);
+
+  useEffect(() => {
+    if (data && !data.some(outlet => outlet.id === outletId && outlet.isActive)) {
+      setOutletId(data.find(outlet => outlet.isActive)?.id ?? '');
+    }
+  }, [data, outletId]);
+
+  async function perform(id: string, operation: () => Promise<void>) {
+    if (actionRef.current) return;
+    actionRef.current = true;
+    setAction(id);
+    setActionError('');
+    try { await operation(); refresh(); }
+    catch (e) { setActionError(e instanceof Error ? e.message : 'Could not update this device'); }
+    finally { actionRef.current = false; setAction(''); }
+  }
+  async function create(e: FormEvent) {
+    e.preventDefault();
+    await perform('create', async () => {
+      await createPosDevice(businessId, { outletId, kind, label });
+      setShow(false);
+      setLabel('');
+    });
+  }
+  async function pair(device: MerchantPosDevice) {
+    await perform(device.id, async () => {
+      const result = await createPosPairing(businessId, device.id);
+      setPairing({ result, previousPairing: device.pairedAt ?? null });
+    });
+  }
+  const pairingDevice = pairing ? devices.find(device => device.id === pairing.result.deviceId) : null;
+  const paired = !!(pairingDevice?.pairedAt && pairingDevice.pairedAt !== pairing?.previousPairing);
+
+  return <>
+    <PageHeading title="POS devices" description="Connect each checkout terminal to its outlet. Test payments appear automatically in Payments and Daily activity." action={<button className="btn primary" disabled={!outletId || !!action} onClick={()=>{setActionError('');setShow(true);}}>＋ Register device</button>}/>
+    <ErrorNote value={actionError || error?.message || ''}/>
+    <div className="pos-connection-guide"><span className="pos-connection-icon" aria-hidden="true">▣</span><div><b>One connection, shared payment records</b><p>Register a device, generate its pairing code, then choose <strong>Connect merchant</strong> on the POS. Confirmed sales update your business balance; bill payments remain separate from sales.</p></div></div>
+    <section className="workspace-card">
+      <div className="table-title"><b>Your devices</b><div className="live-actions"><LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/><button className="btn sm" onClick={refresh} disabled={refreshing}>Refresh</button></div></div>
+      {busy ? <p className="muted">Loading devices…</p> : devices.length ? <div className="table-scroll"><table><thead><tr><th>Device</th><th>Outlet</th><th>Pairing</th><th>Last seen</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+        {devices.map(device=><tr key={device.id}>
+          <td><b>{device.label}</b><small className="table-sub">{device.kind === 'PRINTED_QR' ? 'Printed QR' : device.kind === 'SMARTPHONE' ? 'Smartphone POS' : 'POS terminal'} · {device.serial}</small></td>
+          <td>{device.outletName}</td>
+          <td>{device.kind === 'PRINTED_QR' ? <span className="muted">Pairing not required</span> : <><span className={device.pairedAt ? 'pill good' : 'pill'}>{device.pairedAt ? 'Paired' : 'Not paired'}</span>{device.cashierName && <small className="table-sub">{device.cashierName}</small>}</>}</td>
+          <td>{device.lastSeenAt ? date(device.lastSeenAt) : '—'}</td>
+          <td><span className={statusClass(device.status)}>{device.status}</span></td>
+          <td><div className="device-actions">
+            {device.kind !== 'PRINTED_QR' && device.status === 'ACTIVE' && <button className="btn sm" disabled={!!action} onClick={()=>pair(device)}>{action === device.id ? 'Working…' : device.pairedAt ? 'Reconnect' : 'Connect'}</button>}
+            {device.status === 'ACTIVE' ? <button className="text-action" disabled={!!action} onClick={()=>perform(device.id, async()=>{await setPosDeviceStatus(businessId, device.id, 'SUSPENDED');})}>Suspend</button> : device.status === 'SUSPENDED' ? <button className="text-action" disabled={!!action} onClick={()=>perform(device.id, async()=>{await setPosDeviceStatus(businessId, device.id, 'ACTIVE');})}>Activate</button> : null}
+            {device.pairedAt && <button className="text-action danger-text" disabled={!!action} onClick={()=>{setActionError('');setDisconnect(device);}}>Disconnect</button>}
+          </div></td>
+        </tr>)}
+      </tbody></table></div> : <Empty title="No POS devices registered" detail="Create an outlet first, then register its terminals or smartphone POS devices."/>}
+    </section>
+    {show && <div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create} role="dialog" aria-modal="true" aria-labelledby="register-pos-title">
+      <button type="button" className="modal-x" onClick={()=>setShow(false)} aria-label="Close device registration">×</button><h2 id="register-pos-title">Register POS device</h2>
+      <label>Device name<input required minLength={2} maxLength={60} value={label} onChange={e=>setLabel(e.target.value)}/></label>
+      <label>Outlet<select required value={outletId} onChange={e=>setOutletId(e.target.value)}>{outlets.filter(outlet=>outlet.isActive).map(outlet=><option key={outlet.id} value={outlet.id}>{outlet.name}</option>)}</select></label>
+      <label>Device type<select value={kind} onChange={e=>setKind(e.target.value as MerchantPosDevice['kind'])}><option value="TERMINAL">Physical POS terminal</option><option value="SMARTPHONE">Smartphone POS</option><option value="PRINTED_QR">Printed QR identifier</option></select></label>
+      {actionError && <ErrorNote value={actionError}/>}
+      <button className="btn primary" disabled={!!action}>{action === 'create' ? 'Registering…' : 'Register device'}</button>
+    </form></div>}
+    {pairing && <PosPairingDialog pairing={pairing.result} connected={paired} reconnecting={!!pairing.previousPairing} error={actionError} busy={!!action} onClose={()=>setPairing(null)} onRenew={()=>{if(pairingDevice)void pair(pairingDevice);}}/>}
+    {disconnect && <div className="workspace-modal-backdrop"><section className="workspace-modal" role="dialog" aria-modal="true" aria-labelledby="disconnect-pos-title">
+      <h2 id="disconnect-pos-title">Disconnect {disconnect.label}?</h2><p>The terminal will lose access to this business. Its payment history stays available. A new pairing code will be required to connect it again.</p>
+      {actionError && <ErrorNote value={actionError}/>}
+      <div className="modal-actions"><button className="btn" onClick={()=>setDisconnect(null)}>Keep connected</button><button className="btn primary" disabled={!!action} onClick={()=>perform(disconnect.id, async()=>{await revokePosPairing(businessId, disconnect.id);setDisconnect(null);})}>{action ? 'Disconnecting…' : 'Disconnect terminal'}</button></div>
+    </section></div>}
+  </>;
+}
+
+function PosPairingDialog({ pairing, connected, reconnecting, error, busy, onClose, onRenew }: {
+  pairing: MerchantPosPairing; connected: boolean; reconnecting: boolean; error: string; busy: boolean; onClose: () => void; onRenew: () => void;
+}) {
+  const [now, setNow] = useState(Date.now());
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState('');
+  const dialog = useRef<HTMLElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    const previousFocus = document.activeElement;
+    dialog.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeRef.current();
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]') ?? []);
+      const first = focusable[0], last = focusable.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    };
+    document.addEventListener('keydown', keyboard);
+    return () => {
+      document.removeEventListener('keydown', keyboard);
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, []);
+  useEffect(() => {
+    setNow(Date.now());
+    setCopied(false);
+    setCopyError('');
+    if (connected) return;
+    const timer = window.setInterval(()=>setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [pairing.code, connected]);
+  const seconds = Math.max(0, Math.ceil((Date.parse(pairing.expiresAt) - now) / 1000));
+  async function copy() {
+    try { await navigator.clipboard.writeText(pairing.code); setCopied(true); setCopyError(''); }
+    catch { setCopyError('Select the code and copy it manually.'); }
+  }
+  return <div className="workspace-modal-backdrop" onMouseDown={event=>{if(event.target === event.currentTarget)onClose();}}>
+    <section ref={dialog} className="workspace-modal pairing-dialog" role="dialog" aria-modal="true" aria-labelledby="pairing-title">
+      <button className="modal-x" onClick={onClose} aria-label="Close pairing code">×</button>
+      <span className="eyebrow">CONNECT YOUR POS</span>
+      <h2 id="pairing-title">{connected ? 'Terminal connected' : 'Pair ' + pairing.deviceLabel}</h2>
+      <p>{pairing.outletName} · {pairing.cashierName}</p>
+      {connected ? <div className="pairing-success" role="status"><b>✓ Ready for test payments</b><p>This terminal is linked to your business. Its payment status will appear in Payments and Daily activity automatically.</p></div> : <>
+        {seconds > 0 ? <>
+          <div className="pairing-code" aria-label="One-time pairing code"><code tabIndex={0}>{pairing.code.match(/.{1,4}/g)?.join(' ')}</code><button className="btn sm" onClick={copy}>{copied ? 'Copied' : 'Copy code'}</button></div>
+          <p className="pairing-expiry">One-time code · expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2,'0')}</p>
+          <ol className="pairing-steps"><li>Open SurePesa POS and choose <strong>Connect merchant</strong>.</li><li>Enter this pairing code and set a six-digit terminal PIN.</li><li>Choose <strong>Connect terminal</strong>. This page confirms the connection automatically.</li></ol>
+          {reconnecting && <p className="notice-inline">Connecting with this code replaces the existing terminal connection.</p>}
+        </> : <div className="notice-inline" role="status">This pairing code has expired. Generate a new code to connect the terminal.</div>}
+        {copyError && <p role="status">{copyError}</p>}
+        {error && <ErrorNote value={error}/>}
+      </>}
+      <div className="modal-actions"><button className="btn" onClick={onClose}>{connected ? 'Done' : 'Close'}</button>{!connected && seconds === 0 && <button className="btn primary" onClick={onRenew} disabled={busy}>{busy ? 'Generating…' : 'New pairing code'}</button>}</div>
+    </section>
+  </div>;
 }
 
 function TeamPage({ businessId }: { businessId: string }) {

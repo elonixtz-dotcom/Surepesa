@@ -31,6 +31,8 @@ const schema = z.object({
   //   verified  only customers whose identity staff approved
   //   off       nobody (production default until real rails are configured)
   SIMULATED_RAILS: z.enum(['open', 'verified', 'off']).optional(),
+  // Dedicated paired-terminal sandbox. Opting in does not enable personal deposit simulators.
+  POS_SIMULATED_RAILS: z.enum(['open', 'verified', 'off']).optional(),
   // Prototype convenience: route provider names with no configured adapter (MPESA_TZ,
   // AIRTEL_TZ, ...) to SimulatedProvider. Blueprint §4.3 requires production to fail closed
   // with PROVIDER_UNAVAILABLE instead, so the fallback is never applied in production,

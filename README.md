@@ -31,6 +31,7 @@ Two product rules apply everywhere:
 | [mobile/](mobile/) | Flutter customer app |
 | [admin/](admin/) | Back-office console: System Controller, Customer Service, Finance, Compliance |
 | [merchant/](merchant/) | Merchant portal: balance, payments, onboarding checklist, TANQR payment requests. `npm run dev` signs in with Neon Auth (via the dev proxy); `npm run demo` runs on sample data with no sign-in (`?demo=busy`, `?demo=new`). Port 5175. |
+| [pos/](pos/) | Dedicated Flutter POS: merchant-issued pairing, guided test checkout, bill lookup sheet, and shared payment records. See the [connected testing guide](docs/POS_MERCHANT_INTEGRATION.md). |
 | [docs/](docs/) | Research and design records ([payment patterns teardown](docs/research/payment-patterns-teardown.md)) |
 
 Sandbox provider setup, credential acquisition and integrations still awaiting provider approval are documented in [docs/SANDBOX_API_SETUP.md](docs/SANDBOX_API_SETUP.md).
@@ -56,6 +57,8 @@ npm run rail-sync             # one pass of the rail status poller (the API also
 | --- | --- | --- |
 | Customer app (Flutter web) | https://surepesa-app.vercel.app/ | `/v1` and `/auth` rewrite same-origin to the API (see `mobile/web/vercel.json`) |
 | Back-office console | https://surepesa-admin.vercel.app/ | `/admin` rewrites to the API (see `admin/vercel.json`) |
+| Merchant workspace | https://surepesa-merchant.vercel.app/ | Existing POS devices page issues terminal pairing codes |
+| Dedicated POS | https://surepesa-pos.vercel.app/ | `/v1` rewrites to the shared API; unpaired preview and connected test mode are distinct |
 | API | https://surepesa-api.vercel.app/ | Express on Vercel functions; `/health` reports database/auth/storage |
 
 Because the web apps reach the API through same-origin rewrites, no CORS entry is needed

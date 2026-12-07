@@ -135,6 +135,8 @@ async function enqueueEvent(db: Db, intent: PaymentIntent, type: (typeof WEBHOOK
   const endpoints = await db.webhookEndpoint.findMany({ where: { businessId: intent.businessId, isActive: true, events: { has: type } } });
   if (!endpoints.length) return;
   const eventId = `evt_${intent.id.replace(/-/g, '')}_${type.split('.')[1]}`;
+  const metadata = intent.metadata && typeof intent.metadata === 'object' && !Array.isArray(intent.metadata) ? intent.metadata : {};
+  const terminal = metadata.kind === 'POS_TERMINAL_SANDBOX';
   const payload = {
     id: eventId,
     type,
@@ -148,6 +150,11 @@ async function enqueueEvent(db: Db, intent: PaymentIntent, type: (typeof WEBHOOK
       currency: intent.currencyCode,
       merchantReference: intent.merchantReference,
       transactionId: intent.transactionId,
+      channel: intent.channel,
+      deviceId: intent.posDeviceId,
+      purpose: terminal && metadata.purpose === 'BILL' ? 'BILL' : 'MERCHANT',
+      destination: terminal ? metadata.destination : null,
+      billReference: terminal ? metadata.billReference : null,
     },
   };
   await db.webhookDelivery.createMany({
@@ -168,6 +175,11 @@ async function moveIntent(
     const { count } = await tx.paymentIntent.updateMany({ where: { id: intentId, status: { in: from } }, data: { ...data, status: to } });
     if (count !== 1) return null;
     const intent = await tx.paymentIntent.findUniqueOrThrow({ where: { id: intentId } });
+    const metadata = intent.metadata && typeof intent.metadata === 'object' && !Array.isArray(intent.metadata) ? intent.metadata : {};
+    if (to === 'SUCCEEDED' && intent.transactionId && metadata.kind === 'POS_TERMINAL_SANDBOX' && typeof metadata.billInquiryId === 'string') {
+      const inquiry = await tx.billInquiry.findUniqueOrThrow({ where: { id: metadata.billInquiryId } });
+      await tx.billPayment.upsert({ where: { transactionId: intent.transactionId }, update: {}, create: { inquiryId: inquiry.id, billerId: inquiry.billerId, payerId: intent.createdByUserId!, reference: inquiry.reference, amount: intent.amount, transactionId: intent.transactionId } });
+    }
     if (event) await enqueueEvent(tx, intent, event);
     if (to === 'SUCCEEDED' && intent.paymentLinkId) {
       await tx.paymentLink.updateMany({ where: { id: intent.paymentLinkId, singleUse: true }, data: { isActive: false } });
@@ -186,12 +198,19 @@ export async function refreshIntent(intent: PaymentIntent): Promise<PaymentInten
   }
   if (intent.status !== 'PENDING') return intent;
   const attempt = await prisma.paymentAttempt.findFirst({
-    where: { intentId: intent.id, status: 'PENDING' },
+    where: { intentId: intent.id },
     orderBy: { createdAt: 'desc' },
     include: { transaction: true },
   });
-  const txn = attempt?.transaction;
+  let txn = attempt?.transaction;
   if (!attempt || !txn) return intent;
+  const metadata = intent.metadata && typeof intent.metadata === 'object' && !Array.isArray(intent.metadata) ? intent.metadata : {};
+  // A durable terminal decision is safe to resume after a timeout/process restart. It never calls a live rail.
+  if (txn.status === 'PROCESSING' && metadata.kind === 'POS_TERMINAL_SANDBOX' && (metadata.decision === 'APPROVE' || metadata.decision === 'DECLINE')) {
+    txn = (await applyRailOutcome(txn.id, metadata.decision === 'APPROVE'
+      ? { status: 'SUCCESS', providerReference: `SIM-POS-${intent.id}` }
+      : { status: 'FAILED', failureCode: 'SIMULATED_DECLINE', failureReason: 'Test payment declined on terminal' }, 'terminal decision recovery')).txn;
+  }
   if (txn.status === 'SUCCESS') {
     await prisma.paymentAttempt.update({ where: { id: attempt.id }, data: { status: 'SUCCEEDED' } });
     return (
@@ -226,6 +245,9 @@ export async function cancelIntent(intentId: string): Promise<PaymentIntent> {
 
 /** Claims an intent for one payment attempt (CREATED -> PENDING); a second payer is refused. */
 async function claimForPayment(intent: PaymentIntent): Promise<void> {
+  if (intent.metadata && typeof intent.metadata === 'object' && !Array.isArray(intent.metadata) && intent.metadata.kind === 'POS_TERMINAL_SANDBOX') {
+    throw new AppError('TERMINAL_SIMULATION_ONLY', 'This test payment must be confirmed on its paired terminal', 409);
+  }
   await activeBusiness(intent.businessId);
   if (intent.status !== 'CREATED') {
     throw new PaymentRejectedError('INTENT_NOT_PAYABLE', intent.status === 'SUCCEEDED' ? 'This has already been paid' : `This payment request is ${intent.status.toLowerCase()}`);
@@ -510,6 +532,8 @@ export async function loadBusinessReconciliation(input: { businessId: string; da
 }
 export async function presentIntent(intent: PaymentIntent) {
   const units = await minorUnitsOf(intent.currencyCode);
+  const metadata = intent.metadata && typeof intent.metadata === 'object' && !Array.isArray(intent.metadata) ? intent.metadata : {};
+  const terminal = metadata.kind === 'POS_TERMINAL_SANDBOX';
   return {
     id: intent.id,
     reference: intent.reference,
@@ -521,7 +545,12 @@ export async function presentIntent(intent: PaymentIntent) {
     description: intent.description,
     merchantReference: intent.merchantReference,
     outletId: intent.outletId,
-    checkoutUrl: checkoutUrl(intent.checkoutToken),
+    checkoutUrl: terminal ? null : checkoutUrl(intent.checkoutToken),
+    purpose: terminal && metadata.purpose === 'BILL' ? 'BILL' : 'MERCHANT',
+    destination: terminal ? metadata.destination : null,
+    billReference: terminal ? metadata.billReference : null,
+    rail: terminal ? metadata.rail : null,
+    provider: terminal ? metadata.provider : null,
     transactionId: intent.transactionId,
     expiresAt: intent.expiresAt,
     succeededAt: intent.succeededAt,
@@ -713,9 +742,13 @@ export async function createDevice(businessId: string, input: { outletId: string
 }
 
 export async function setDeviceStatus(businessId: string, deviceId: string, status: 'ACTIVE' | 'SUSPENDED' | 'RETIRED') {
-  const { count } = await prisma.posDevice.updateMany({ where: { id: deviceId, businessId }, data: { status } });
-  if (count !== 1) throw new AppError('DEVICE_NOT_FOUND', 'Device not found', 404);
-  return prisma.posDevice.findUniqueOrThrow({ where: { id: deviceId } });
+  return prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM pos_devices WHERE id = ${deviceId}::uuid FOR UPDATE`;
+    const { count } = await tx.posDevice.updateMany({ where: { id: deviceId, businessId }, data: { status } });
+    if (count !== 1) throw new AppError('DEVICE_NOT_FOUND', 'Device not found', 404);
+    if (status !== 'ACTIVE') await tx.posTerminalCredential.updateMany({ where: { deviceId }, data: { sessionTokenHash: null, sessionExpiresAt: null, pairingCodeHash: null, pairingExpiresAt: null, pairingCashierId: null } });
+    return tx.posDevice.findUniqueOrThrow({ where: { id: deviceId } });
+  }, TX_OPTIONS);
 }
 
 /** Grants a role to an existing SurePesa user (by phone). OWNER is never granted this way. */

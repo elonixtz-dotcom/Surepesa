@@ -21,6 +21,21 @@
           "value": "same-origin"
         }
       ]
+    },
+    {
+      "source": "/(index.html|flutter_bootstrap.js|flutter.js|manifest.json|version.json)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/v1/:path*",
+      "destination": "https://surepesa-api.vercel.app/v1/:path*"
     }
   ]
 }

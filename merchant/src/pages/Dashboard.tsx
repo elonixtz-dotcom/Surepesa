@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEMO, loadOverview, saveBusinessPhone } from '../lib/api';
+import { ApiError, DEMO, loadOverview, saveBusinessPhone } from '../lib/api';
+import { useLiveResource } from '../lib/useLiveResource';
+import { LiveStatus } from '../components/LiveStatus';
 import type { FormEvent } from 'react';
 import { greeting, initials, relativeTime, short, splitMoney, titleCase } from '../lib/format';
 import type { MerchantOverview, Money, OnboardingStep, Receipt } from '../lib/types';
@@ -8,39 +10,25 @@ import { Brand } from '../components/Brand';
 import { CountUp, Horizon, useSpotlight } from '../components/Motion';
 
 export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSignOut: () => void; businessId?: string; onOpenVerification?: () => void }) {
-  const [data, setData] = useState<MerchantOverview | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
   const closePayment = useCallback(() => setRequesting(false), []);
   useSpotlight();
 
-  const load = useCallback(() => setRefreshKey(value => value + 1), []);
+  const loadDashboard = useCallback(() => loadOverview(businessId), [businessId]);
+  const { data, error, refresh: load, refreshing, updatedAt } = useLiveResource(`overview:${businessId ?? 'default'}`, loadDashboard);
   useEffect(() => {
-    let active = true;
-    setData(null);
-    setError(null);
-    loadOverview(businessId)
-      .then((d) => {
-        if (active) setData(d);
-      })
-      .catch((e) => {
-        if (!active) return;
-        if (e?.status === 401) onSignOut();
-        else setError(e instanceof Error ? e.message : 'Could not load your dashboard');
-      });
-    return () => { active = false; };
-  }, [onSignOut, businessId, refreshKey]);
+    if (error instanceof ApiError && error.status === 401) onSignOut();
+  }, [error, onSignOut]);
   useEffect(() => { setEditingDetails(false); }, [businessId]);
 
-  if (error) {
+  if (error && !data) {
     return (
       <div className="shell">
         <Topbar />
         <div className="card empty enter">
           <h3>We couldn't load your dashboard</h3>
-          <p>{error}</p>
+          <p>{error.message}</p>
           <button className="btn" onClick={load}>Try again</button>
         </div>
       </div>
@@ -79,6 +67,9 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification }: { onSig
             </button>
           </div>
         </section>
+
+        <div className="dashboard-live-row"><LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/><button className="text-action" onClick={load} disabled={refreshing}>Refresh now</button></div>
+        {error && <p className="notice-inline" role="status">{error.message}. Showing the last confirmed dashboard update.</p>}
 
         {!setupDone && <Setup steps={onboarding.steps} done={onboarding.done} total={onboarding.total} onOpenVerification={onOpenVerification} onOpenDetails={() => setEditingDetails(true)} onFirstPayment={() => setRequesting(true)} />}
         {editingDetails && <BusinessPhoneForm key={business.id} businessId={business.id} onClose={() => setEditingDetails(false)} onSaved={() => { setEditingDetails(false); load(); }} />}

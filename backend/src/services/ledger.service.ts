@@ -57,8 +57,11 @@ export async function postLedgerLines(
 ): Promise<PostingResult> {
   const walletIds = [...new Set(lines.map((l) => l.walletId))].sort();
 
-  // Lock every touched wallet row, always in the same (id) order, so two concurrent
-  // payments between the same wallets queue up instead of deadlocking or double-spending.
+  // Serialize balance writers in wallet-id order. These postings never change wallet keys,
+  // so NO KEY UPDATE is sufficient and remains compatible with foreign-key KEY SHARE locks
+  // taken by concurrent transaction inserts. FOR UPDATE would deadlock against those inserts
+  // when their source/destination references are checked in the opposite order.
+  // https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS
   const locked = await tx.$queryRaw<LockedWallet[]>`
     SELECT id::text            AS "id",
            currency_code       AS "currencyCode",
@@ -68,7 +71,7 @@ export async function postLedgerLines(
     FROM wallets
     WHERE id = ANY(${walletIds}::uuid[])
     ORDER BY id
-    FOR UPDATE`;
+    FOR NO KEY UPDATE`;
 
   const wallets = new Map(locked.map((w) => [w.id, w]));
   for (const id of walletIds) {

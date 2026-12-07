@@ -160,6 +160,7 @@ export async function payBill(input: PayBillInput): Promise<{ transaction: Trans
     amount,
     idempotencyKey: `bill:${inquiry.id}:${input.idempotencyKey}`,
     description: `${inquiry.biller.name} ${inquiry.reference}${inquiry.description ? ` — ${inquiry.description}` : ''}`,
+    bill: { inquiryId: inquiry.id, billerId: inquiry.billerId, reference: inquiry.reference, amountType: inquiry.amountType },
   });
   if (txn.status === 'SUCCESS') {
     await prisma.billPayment

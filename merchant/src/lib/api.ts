@@ -211,7 +211,18 @@ export interface MerchantPosDevice {
   serial: string;
   status: 'ACTIVE' | 'SUSPENDED' | 'RETIRED';
   lastSeenAt: string | null;
+  pairedAt?: string | null;
+  cashierName?: string | null;
   createdAt: string;
+}
+export interface MerchantPosPairing {
+  code: string;
+  expiresAt: string;
+  deviceId: string;
+  deviceLabel: string;
+  outletName: string;
+  cashierName: string;
+  sandbox: true;
 }
 export interface MerchantTeamMember {
   userId: string;
@@ -231,11 +242,16 @@ export interface MerchantIntent {
   description: string | null;
   merchantReference: string | null;
   outletId: string | null;
-  checkoutUrl: string;
+  checkoutUrl: string | null;
   transactionId: string | null;
   expiresAt: string;
   succeededAt: string | null;
   createdAt: string;
+  purpose?: 'MERCHANT' | 'BILL';
+  destination?: string | null;
+  billReference?: string | null;
+  rail?: string | null;
+  provider?: string | null;
 }
 export interface MerchantPaymentLink {
   id: string;
@@ -283,6 +299,16 @@ export async function createPosDevice(businessId: string, input: { outletId: str
 export async function setPosDeviceStatus(businessId: string, deviceId: string, status: MerchantPosDevice['status']): Promise<MerchantPosDevice> {
   if (DEMO) throw new ApiError('Device status changes are not persisted in demo mode.', 400, 'DEMO_ONLY');
   return api<MerchantPosDevice>(businessPath(businessId, `devices/${encodeURIComponent(deviceId)}/status`), { method: 'POST', body: { status } });
+}
+export async function createPosPairing(businessId: string, deviceId: string, cashierUserId?: string): Promise<MerchantPosPairing> {
+  if (DEMO) throw new ApiError('Terminal pairing requires the connected sandbox API.', 400, 'DEMO_ONLY');
+  return api<MerchantPosPairing>(businessPath(businessId, `devices/${encodeURIComponent(deviceId)}/pairing`), {
+    method: 'POST', body: cashierUserId ? { cashierUserId } : {},
+  });
+}
+export async function revokePosPairing(businessId: string, deviceId: string): Promise<void> {
+  if (DEMO) throw new ApiError('Terminal pairing requires the connected sandbox API.', 400, 'DEMO_ONLY');
+  await api(businessPath(businessId, `devices/${encodeURIComponent(deviceId)}/pairing`), { method: 'DELETE' });
 }
 export async function loadTeam(businessId: string): Promise<MerchantTeamMember[]> {
   if (DEMO) return [{ userId: 'demo-owner', name: 'Juma Hamisi', phone: '+255 69* *** 008', role: 'OWNER', outlet: null }];

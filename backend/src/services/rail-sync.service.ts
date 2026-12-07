@@ -68,7 +68,13 @@ export async function syncRails(limit = 50): Promise<SyncSummary> {
 export async function checkRailNow(
   txn: Transaction & { paymentMethod: { accountNumber: string; provider: string } | null },
 ): Promise<RailOutcome> {
-  const metadata = txn.metadata as { phone?: string; recipientPhone?: string; payerPhone?: string } | null;
+  const metadata = txn.metadata as { phone?: string; recipientPhone?: string; payerPhone?: string; kind?: string; decision?: string; intentId?: string } | null;
+  if (metadata?.kind === 'POS_TERMINAL_SANDBOX') {
+    if (!metadata.intentId || !['APPROVE', 'DECLINE'].includes(metadata.decision ?? '')) throw new Error('Terminal simulation has no durable decision');
+    return (await applyRailOutcome(txn.id, metadata.decision === 'APPROVE'
+      ? { status: 'SUCCESS', providerReference: `SIM-POS-${metadata.intentId}` }
+      : { status: 'FAILED', failureCode: 'SIMULATED_DECLINE', failureReason: 'Test payment declined on terminal' }, 'terminal decision recovery')).outcome;
+  }
   if (txn.type !== 'AIRTIME_PURCHASE' && !txn.paymentMethod && !metadata?.recipientPhone && !metadata?.payerPhone) throw new Error(`Transaction ${txn.reference} has no payment method`);
   const providerName = txn.providerName ?? txn.paymentMethod?.provider;
   if (!providerName) throw new Error(`Transaction ${txn.reference} has no provider`);
@@ -144,6 +150,10 @@ async function findCallbackTransaction(providerName: string, cb: ProviderCallbac
         })
       : null;
   if (!txn || txn.providerName !== providerName) return null;
+  const metadata = txn.metadata as { kind?: string } | null;
+  // Terminal simulations are decided only by their authenticated, durable terminal command.
+  // A generic simulator callback must never change an approved/declined terminal decision.
+  if (metadata?.kind === 'POS_TERMINAL_SANDBOX') return null;
   if (cb.providerReference && txn.providerReference && txn.providerReference !== cb.providerReference) return null;
   return txn;
 }

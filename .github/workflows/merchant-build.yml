@@ -40,6 +40,8 @@ jobs:
         run: npm ci
       - name: Type-check and build merchant portal
         run: npm run build
+      - name: Verify live refresh and workspace isolation
+        run: npm test
   admin-build:
     runs-on: ubuntu-latest
     defaults:
@@ -76,6 +78,57 @@ jobs:
         run: npm run build
       - name: Test Tanzania business day boundaries
         run: npx vitest run tests/business-day.test.ts
+
+  pos-api-integration:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: pos_test
+          POSTGRES_PASSWORD: isolated_ci_only
+          POSTGRES_DB: surepesa_pos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pos_test -d surepesa_pos_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://pos_test:isolated_ci_only@localhost:5432/surepesa_pos_test
+      DIRECT_URL: postgresql://pos_test:isolated_ci_only@localhost:5432/surepesa_pos_test
+      NEON_AUTH_BASE_URL: http://localhost:4000/auth
+      NEON_AUTH_JWKS_URL: http://localhost:4000/auth/jwks
+      AWS_ENDPOINT_URL_S3: http://localhost:9000
+      AWS_ACCESS_KEY_ID: test-only
+      AWS_SECRET_ACCESS_KEY: test-only
+      AWS_REGION: us-east-1
+      ADMIN_JWT_SECRET: test-only-isolated-pos-merchant-ci-secret
+      SIMULATED_RAILS: open
+      PAYMENT_ENV: test
+      PAYMENT_PROVIDER: SIMULATED
+      RAIL_SYNC_INTERVAL_MS: 0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - name: Apply migrations to isolated PostgreSQL
+        run: npx prisma migrate deploy
+      - name: Seed sandbox currencies and billers
+        run: npx prisma db seed
+      - name: Verify terminal authentication, payment lifecycle and ledger
+        run: npx vitest run tests/pos-terminal.integration.test.ts tests/payments.integration.test.ts tests/rails.integration.test.ts tests/v2.integration.test.ts
 
   personal-app-check:
     runs-on: ubuntu-latest
