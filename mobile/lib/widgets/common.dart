@@ -13,7 +13,74 @@ class GradientBackground extends StatelessWidget {
   Widget build(BuildContext context) => GlassBackdrop(child: child);
 }
 
-/// The SurePesa wordmark: a gradient monogram and the name.
+/// SURECOM's red and orange, used by the SurePesa mark and wordmark.
+const surecomRed = Color(0xFFEC2434);
+const surecomOrange = Color(0xFFF28220);
+
+/// The SurePesa mark, drawn in the SURECOM style: a red U-shield with an orange tick cutting
+/// through it. The same shapes are in tools/brand/make_logo.py, which makes the icons.
+class SurePesaMark extends StatelessWidget {
+  const SurePesaMark({super.key, this.size = 36, this.tick = 1});
+
+  final double size;
+
+  /// How much of the tick is drawn, left to right (0 to 1), for the splash animation.
+  final double tick;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(dimension: size, child: CustomPaint(painter: _MarkPainter(tick)));
+}
+
+class _MarkPainter extends CustomPainter {
+  _MarkPainter(this.tick);
+
+  final double tick;
+
+  static final Path _shield = Path()
+    ..moveTo(16, 12)
+    ..lineTo(39, 12)
+    ..lineTo(39, 54)
+    ..arcToPoint(const Offset(61, 54), radius: const Radius.circular(11), clockwise: false)
+    ..lineTo(61, 12)
+    ..lineTo(84, 12)
+    ..lineTo(84, 54)
+    ..arcToPoint(const Offset(16, 54), radius: const Radius.circular(34))
+    ..close();
+
+  static final Path _tick = Path()
+    ..moveTo(19, 47)
+    ..lineTo(27, 41)
+    ..lineTo(46, 62)
+    ..lineTo(86, 3)
+    ..lineTo(94, 9)
+    ..lineTo(47, 80)
+    ..close();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 100);
+    // The shield, with a thin gap cut around the tick.
+    canvas.saveLayer(const Rect.fromLTWH(0, 0, 100, 100), Paint());
+    canvas.drawPath(_shield, Paint()..color = surecomRed);
+    final cut = Paint()
+      ..blendMode = BlendMode.clear
+      ..strokeWidth = 6.4
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(_tick, cut..style = PaintingStyle.fill);
+    canvas.drawPath(_tick, cut..style = PaintingStyle.stroke);
+    canvas.restore();
+    if (tick <= 0) return;
+    canvas.save();
+    canvas.clipRect(Rect.fromLTWH(0, 0, 18 + 78 * tick.clamp(0, 1), 100));
+    canvas.drawPath(_tick, Paint()..color = surecomOrange);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_MarkPainter old) => old.tick != tick;
+}
+
+/// The SurePesa logo: the mark and the name, "Sure" in SURECOM red and "Pesa" in orange.
 class SurePesaLogo extends StatelessWidget {
   const SurePesaLogo({super.key, this.size = 26, this.onDark = false});
 
@@ -22,27 +89,21 @@ class SurePesaLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: size * 1.38,
-          height: size * 1.38,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(gradient: SpColors.brandGradient, borderRadius: BorderRadius.circular(size * 0.38)),
-          child: Text('S', style: TextStyle(color: Colors.white, fontSize: size * 0.72, fontWeight: FontWeight.w800)),
-        ),
-        SizedBox(width: size * 0.4),
-        Text(
-          'SurePesa',
-          style: TextStyle(
-            fontSize: size * 0.75,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.4,
-            color: onDark ? Colors.white : SpColors.ink,
-          ),
-        ),
-      ],
+    final style = TextStyle(fontSize: size * 0.78, fontWeight: FontWeight.w800, letterSpacing: -0.4);
+    return Semantics(
+      label: 'SurePesa',
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SurePesaMark(size: size * 1.35),
+          SizedBox(width: size * 0.3),
+          Text.rich(TextSpan(children: [
+            TextSpan(text: 'Sure', style: style.copyWith(color: onDark ? const Color(0xFFFF4B58) : surecomRed)),
+            TextSpan(text: 'Pesa', style: style.copyWith(color: surecomOrange)),
+          ])),
+        ],
+      ),
     );
   }
 }

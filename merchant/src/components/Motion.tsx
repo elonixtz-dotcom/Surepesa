@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
+import { SurePesaMark } from './SurePesaMark';
 
 /**
  * Motion primitives for the "dusk over water" look shared with the customer app.
@@ -35,7 +36,7 @@ export function Splash() {
       <Horizon variant="panel" />
       <div className="splash-mark">
         <span className="splash-halo" />
-        <span className="brand-mark">S</span>
+        <SurePesaMark className="brand-mark" />
       </div>
     </div>
   );

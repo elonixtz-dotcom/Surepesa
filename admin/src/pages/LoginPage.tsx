@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { useAuth } from '../lib/auth';
 import { ErrorBox } from '../components/ui';
+import { SurePesaMark } from '../components/SurePesaMark';
 
 export function LoginPage() {
   const { signIn } = useAuth();
@@ -27,9 +28,9 @@ export function LoginPage() {
     <div className="login-page">
       <form className="card login-card" onSubmit={submit}>
         <div className="logo" style={{ padding: 0 }}>
-          <div className="logo-mark" aria-hidden="true">₷</div>
+          <SurePesaMark className="logo-mark" />
           <div>
-            SurePesa
+            <span className="logo-sure">Sure</span><span className="logo-pesa">Pesa</span>
             <small>Back Office · staff only</small>
           </div>
         </div>

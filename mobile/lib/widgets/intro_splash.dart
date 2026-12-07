@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
+import 'common.dart';
 
 /// The opening moment: on the espresso night ground, a warm glow blooms, the SurePesa mark
 /// settles into place, the name rises in beside it and the SureCom line follows.
@@ -83,7 +84,11 @@ class _IntroSplashState extends State<IntroSplash> with SingleTickerProviderStat
                           SpColors.teal.withValues(alpha: 0.42),
                           SpColors.tealDark.withValues(alpha: 0.12),
                           Colors.transparent,
-                        ], stops: const [0, 0.45, 1]),
+                        ], stops: const [
+                          0,
+                          0.45,
+                          1
+                        ]),
                       ),
                     ),
                   ),
@@ -99,9 +104,12 @@ class _IntroSplashState extends State<IntroSplash> with SingleTickerProviderStat
                       opacity: _name.value,
                       child: Transform.translate(
                         offset: Offset(0, 14 * (1 - _name.value)),
-                        child: const Text(
-                          'SurePesa',
-                          style: TextStyle(color: SpColors.onNight, fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -0.6),
+                        child: const Text.rich(
+                          TextSpan(children: [
+                            TextSpan(text: 'Sure', style: TextStyle(color: Color(0xFFFF4B58))),
+                            TextSpan(text: 'Pesa', style: TextStyle(color: surecomOrange)),
+                          ]),
+                          style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800, letterSpacing: -0.6),
                         ),
                       ),
                     ),
@@ -136,7 +144,7 @@ class _IntroSplashState extends State<IntroSplash> with SingleTickerProviderStat
   }
 }
 
-/// The "S" monogram tile. It grows in with a slight overshoot, then a band of light crosses it once.
+/// The SurePesa mark. It grows in with a slight overshoot, then the tick is drawn across it.
 class _Mark extends StatelessWidget {
   const _Mark({required this.scale, required this.sweep});
 
@@ -145,49 +153,13 @@ class _Mark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const size = 84.0;
     return Opacity(
       opacity: scale.clamp(0, 1),
       child: Transform.scale(
         scale: 0.55 + 0.45 * scale,
         child: Transform.rotate(
           angle: (1 - scale.clamp(0, 1)) * -math.pi / 14,
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              gradient: SpColors.brandGradient,
-              borderRadius: BorderRadius.circular(size * 0.3),
-              boxShadow: [
-                BoxShadow(color: SpColors.teal.withValues(alpha: 0.45 * scale.clamp(0, 1)), blurRadius: 40, offset: const Offset(0, 14)),
-              ],
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                const Text('S', style: TextStyle(color: Colors.white, fontSize: 50, fontWeight: FontWeight.w800, height: 1)),
-                if (sweep > 0 && sweep < 1)
-                  Positioned.fill(
-                    child: FractionalTranslation(
-                      translation: Offset(-1.2 + 2.4 * sweep, 0),
-                      child: Transform.rotate(
-                        angle: math.pi / 8,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(colors: [
-                              Colors.white.withValues(alpha: 0),
-                              Colors.white.withValues(alpha: 0.38),
-                              Colors.white.withValues(alpha: 0),
-                            ]),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+          child: SurePesaMark(size: 96, tick: sweep <= 0 ? 0 : (sweep * 1.6).clamp(0, 1)),
         ),
       ),
     );

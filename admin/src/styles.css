@@ -91,10 +91,9 @@ h3 { font-size: 14px; font-weight: 700; }
   height: 100vh;
 }
 .logo { display: flex; align-items: center; gap: 10px; padding: 4px 8px 18px; font-weight: 800; font-size: 18px; }
-.logo-mark {
-  width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; color: #fff;
-  background: linear-gradient(135deg, #e03a1e, #f57c12);
-}
+.logo-mark { width: 36px; height: 36px; flex: none; }
+.logo-sure { color: #ec2434; }
+.logo-pesa { color: #f28220; }
 .logo small { display: block; font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
 .nav-section { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; padding: 14px 10px 6px; }
 .nav-link {
@@ -384,7 +383,7 @@ tr.clickable:hover td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
 .nav-link.active::before { transform: scaleY(1); }
 .nav-link .count { animation: pop 380ms var(--ease-spring) both; }
 @keyframes pop { from { transform: scale(0.4); opacity: 0; } to { transform: none; opacity: 1; } }
-.logo-mark { box-shadow: 0 8px 20px -8px rgb(224 58 30 / 70%); }
+.logo-mark { filter: drop-shadow(0 6px 12px rgb(236 36 52 / 35%)); }
 .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); display: inline-block; box-shadow: 0 0 0 0 var(--good); animation: breathe 2.4s ease-out infinite; }
 @keyframes breathe { 0% { box-shadow: 0 0 0 0 rgb(18 128 74 / 45%); } 70%, 100% { box-shadow: 0 0 0 7px rgb(18 128 74 / 0%); } }
 
