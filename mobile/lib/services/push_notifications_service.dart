@@ -4,16 +4,17 @@ import 'package:flutter/foundation.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 
+import '../core/firebase_web_config.dart';
 import 'notifications_api.dart';
 
 String? _pushBillId(RemoteMessage message) {
   final value = message.data['pushBillSessionId'];
-  return value != null && RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(value)
+  return value is String && RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(value)
       ? value : null;
 }
 
-/// FCM transport for authenticated devices. Financial details are fetched from
-/// SurePesa after opening the app; push payloads are routing hints only.
+/// FCM transport for authenticated devices. Alerts are routing hints, not consent.
+/// Web prompts are initiated only by an explicit action in the Notifications screen.
 class PushNotificationsService {
   PushNotificationsService(this._api, {required this.onPushBillTap, required this.onForegroundMessage});
 
@@ -25,99 +26,144 @@ class PushNotificationsService {
   StreamSubscription<RemoteMessage>? _foreground;
   StreamSubscription<RemoteMessage>? _opened;
   bool _started = false;
+  bool _starting = false;
   bool _stopping = false;
   int _generation = 0;
+  String? _registeredToken;
   Future<void> _registrationQueue = Future<void>.value();
 
-  Future<void> start() async {
-    if (kIsWeb || _started || _stopping) return;
+  Future<String?> _token(FirebaseMessaging messaging) =>
+      messaging.getToken(vapidKey: kIsWeb ? surePesaWebVapidKey : null);
+
+  Future<bool> start({bool prompt = false}) async {
+    if (_stopping || _starting) return false;
+    if (_started) return refreshRegistration();
+    _starting = true;
     final generation = ++_generation;
     try {
-      // Native google-services.json / GoogleService-Info.plist must be configured.
-      if (Firebase.apps.isEmpty) await Firebase.initializeApp();
-      final messaging = FirebaseMessaging.instance;
-      final settings = await messaging.requestPermission(alert: true, badge: true, sound: true);
-      if (generation != _generation || settings.authorizationStatus == AuthorizationStatus.denied) return;
-      _started = true;
-      final token = await messaging.getToken();
-      if (generation != _generation) return;
-      if (token != null) await _register(token, generation);
-      _refresh = messaging.onTokenRefresh.listen((token) => _register(token, generation));
-      _foreground = FirebaseMessaging.onMessage.listen((message) {
-        final title = message.notification?.title ?? 'SurePesa notification';
-        final body = message.notification?.body ?? 'Open SurePesa to view the latest activity.';
-        onForegroundMessage(title, body, _pushBillId(message));
-      });
-      _opened = FirebaseMessaging.onMessageOpenedApp.listen((message) {
-        final id = _pushBillId(message);
-        if (id != null) onPushBillTap(id);
-      });
-      final initial = await messaging.getInitialMessage();
-      if (initial != null) {
-        final id = _pushBillId(initial);
-        if (id != null) onPushBillTap(id);
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp(options: kIsWeb ? surePesaWebFirebaseOptions : null);
       }
+      if (generation != _generation) return false;
+      final messaging = FirebaseMessaging.instance;
+      if (!await messaging.isSupported() || generation != _generation) return false;
+      final settings = !kIsWeb || prompt
+          ? await messaging.requestPermission(alert: true, badge: true, sound: true)
+          : await messaging.getNotificationSettings();
+      if (generation != _generation ||
+          (settings.authorizationStatus != AuthorizationStatus.authorized &&
+           settings.authorizationStatus != AuthorizationStatus.provisional)) return false;
+      final token = await _token(messaging);
+      if (generation != _generation || token == null) return false;
+      if (!await _register(token, generation) || generation != _generation) return false;
+      _started = true;
+      _refresh = messaging.onTokenRefresh.listen((token) {
+        unawaited(_register(token, generation).then<void>((_) {}));
+      }, onError: (Object _) {});
+      _foreground = FirebaseMessaging.onMessage.listen((message) {
+        if (generation != _generation || _stopping) return;
+        onForegroundMessage(
+          message.notification?.title ?? 'SurePesa notification',
+          message.notification?.body ?? 'Open SurePesa to view the latest activity.',
+          _pushBillId(message),
+        );
+      }, onError: (Object _) {});
+      if (!kIsWeb) {
+        _opened = FirebaseMessaging.onMessageOpenedApp.listen((message) {
+          if (generation != _generation || _stopping) return;
+          final id = _pushBillId(message);
+          if (id != null) onPushBillTap(id);
+        });
+        final initial = await messaging.getInitialMessage();
+        if (generation == _generation && initial != null) {
+          final id = _pushBillId(initial);
+          if (id != null) onPushBillTap(id);
+        }
+      }
+      return generation == _generation;
     } catch (_) {
-      // Missing Firebase project files/credentials must not prevent sign-in or payments.
-      return;
+      // Optional notifications must not prevent sign-in or payments.
+      return false;
+    } finally {
+      _starting = false;
     }
   }
 
-  /// Refresh registration after the app returns from background or connectivity resumes.
-  Future<void> refreshRegistration() async {
-    if (kIsWeb || !_started || _stopping) return;
+  /// Recheck browser/OS permission and refresh authenticated device registration.
+  Future<bool> refreshRegistration() async {
+    if (!_started || _stopping) return false;
     final generation = _generation;
     try {
-      final settings = await FirebaseMessaging.instance.getNotificationSettings();
-      if (generation != _generation || settings.authorizationStatus == AuthorizationStatus.denied) return;
-      final token = await FirebaseMessaging.instance.getToken();
-      if (token != null) await _register(token, generation);
+      final messaging = FirebaseMessaging.instance;
+      final settings = await messaging.getNotificationSettings();
+      if (generation != _generation) return false;
+      if (settings.authorizationStatus != AuthorizationStatus.authorized &&
+          settings.authorizationStatus != AuthorizationStatus.provisional) {
+        final old = _registeredToken;
+        if (old != null) await _api.unregisterPushDevice(old);
+        _registeredToken = null;
+        return false;
+      }
+      final token = await _token(messaging);
+      return token != null && generation == _generation && await _register(token, generation);
     } catch (_) {
-      // The next resume or FCM token refresh will retry.
+      return false;
     }
   }
 
-  Future<void> _register(String token, int generation) async {
+  Future<bool> _register(String token, int generation) async {
+    var registered = false;
     _registrationQueue = _registrationQueue.then((_) async {
       if (_stopping || generation != _generation) return;
       try {
-        final platform = defaultTargetPlatform == TargetPlatform.iOS ? 'IOS' : 'ANDROID';
+        final platform = kIsWeb ? 'WEB' : (defaultTargetPlatform == TargetPlatform.iOS ? 'IOS' : 'ANDROID');
+        final old = _registeredToken;
         await _api.registerPushDevice(token: token, platform: platform);
-        // If logout/account switching began while the request was in flight, revoke it again.
-        if (_stopping || generation != _generation) await _api.unregisterPushDevice(token);
+        if (_stopping || generation != _generation) {
+          await _api.unregisterPushDevice(token);
+          return;
+        }
+        _registeredToken = token;
+        if (old != null && old != token) {
+          try { await _api.unregisterPushDevice(old); } catch (_) {}
+        }
+        registered = true;
       } catch (_) {
-        // Retry registration on the next app start/token refresh.
+        // Resume or a subsequent explicit enable action can retry.
       }
     });
     await _registrationQueue;
+    return registered;
   }
 
   Future<void> stop() async {
     _stopping = true;
     _generation++;
-    await _refresh?.cancel();
-    await _foreground?.cancel();
-    await _opened?.cancel();
-    _refresh = null;
-    _foreground = null;
-    _opened = null;
-    _started = false;
-    if (kIsWeb) return;
     try {
-      final token = await FirebaseMessaging.instance.getToken();
-      // Wait for any in-flight registration, then revoke before local token deletion.
+      await _refresh?.cancel();
+      await _foreground?.cancel();
+      await _opened?.cancel();
+      _refresh = null;
+      _foreground = null;
+      _opened = null;
+      _started = false;
       await _registrationQueue;
-      if (token != null) await _api.unregisterPushDevice(token);
-    } catch (_) {
-      // Continue with local token deletion even if the backend is temporarily unreachable.
+      final old = _registeredToken;
+      if (old != null) {
+        try { await _api.unregisterPushDevice(old); } catch (_) {}
+      }
+      if (Firebase.apps.isNotEmpty) {
+        try { await FirebaseMessaging.instance.deleteToken(); } catch (_) {}
+      }
     } finally {
-      try { await FirebaseMessaging.instance.deleteToken(); } catch (_) {}
+      _registeredToken = null;
       _started = false;
       _stopping = false;
     }
   }
 
   Future<void> dispose() async {
+    _generation++;
     await _refresh?.cancel();
     await _foreground?.cancel();
     await _opened?.cancel();

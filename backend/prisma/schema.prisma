@@ -2307,6 +2307,7 @@ model CircleSettlementEscalation {
 enum PushDevicePlatform {
   ANDROID
   IOS
+  WEB
 }
 
 model PushDevice {
