@@ -12,7 +12,7 @@ function b64url(value: string): string {
   return Buffer.from(value).toString('base64url');
 }
 
-async function googleAccessToken(): Promise<string | null> {
+async function googleAccessToken(timeoutMs = 10_000): Promise<string | null> {
   if (!env.FIREBASE_PROJECT_ID || !env.FIREBASE_CLIENT_EMAIL || !env.FIREBASE_PRIVATE_KEY) return null;
   if (accessToken && Date.now() < accessTokenExpiresAt) return accessToken;
   const now = Math.floor(Date.now() / 1000);
@@ -37,7 +37,7 @@ async function googleAccessToken(): Promise<string | null> {
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion,
     }),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error('Firebase OAuth token request failed: ' + response.status);
   const result = await response.json() as { access_token?: string; expires_in?: number };
@@ -51,13 +51,14 @@ async function googleAccessToken(): Promise<string | null> {
 /** Process the durable per-device outbox. Delivery is at-least-once; the notification
  * carries an opaque session reference and never authorizes a payment.
  */
-export async function deliverDuePushNotifications(limit = 100): Promise<{ checked: number; sent: number; retried: number; dead: number; errors: number }> {
+export async function deliverDuePushNotifications(limit = 100, sessionId?: string, timeoutMs = 10_000): Promise<{ checked: number; sent: number; retried: number; dead: number; errors: number }> {
   const summary = { checked: 0, sent: 0, retried: 0, dead: 0, errors: 0 };
   // Do not consume retry attempts until the Firebase project and service account are configured.
   if (!env.FIREBASE_PROJECT_ID || !env.FIREBASE_CLIENT_EMAIL || !env.FIREBASE_PRIVATE_KEY) return summary;
   const now = new Date();
   const jobs = await prisma.pushNotificationDelivery.findMany({
     where: {
+      ...(sessionId ? { notification: { data: { path: ['pushBillSessionId'], equals: sessionId } } } : {}),
       OR: [
         { status: { in: ['PENDING', 'RETRY'] }, nextAttemptAt: { lte: now } },
         { status: 'SENDING', updatedAt: { lte: new Date(now.getTime() - 60_000) } },
@@ -83,7 +84,29 @@ export async function deliverDuePushNotifications(limit = 100): Promise<{ checke
         summary.dead++;
         continue;
       }
-      const credential = await googleAccessToken();
+      // Initial PushBill alerts are only useful while the payer has an open request.
+      const metadata = job.notification.data && typeof job.notification.data === 'object'
+        ? job.notification.data as Record<string, unknown> : {};
+      const requestId = metadata.pushBillSessionId;
+      if (typeof requestId !== 'string' || !/^[0-9a-f-]{36}$/i.test(requestId)) {
+        await prisma.pushNotificationDelivery.update({ where: { id: job.id }, data: {
+          status: 'DEAD', lastError: 'Missing payment request reference',
+        } });
+        summary.dead++;
+        continue;
+      }
+      const session = await prisma.pushBillSession.findUnique({
+        where: { id: requestId }, select: { state: true, payerId: true, expiresAt: true },
+      });
+      if (!session || session.payerId !== job.notification.userId ||
+          session.state !== 'PAYER_NOTIFIED' || session.expiresAt.getTime() <= Date.now()) {
+        await prisma.pushNotificationDelivery.update({ where: { id: job.id }, data: {
+          status: 'DEAD', lastError: 'Payment request no longer awaiting notification',
+        } });
+        summary.dead++;
+        continue;
+      }
+      const credential = await googleAccessToken(timeoutMs);
       if (!credential) {
         const delay = Math.min(3600, 30 * 2 ** Math.min(job.attempts, 7));
         await prisma.pushNotificationDelivery.update({ where: { id: job.id }, data: {
@@ -101,6 +124,25 @@ export async function deliverDuePushNotifications(limit = 100): Promise<{ checke
       const data = Object.fromEntries(['type', 'pushBillSessionId', 'reference', 'mode']
         .filter(key => typeof rawData[key] === 'string')
         .map(key => [key, String(rawData[key])]));
+      // Re-read ownership immediately before sending, in case a browser changed accounts.
+      const currentDevice = await prisma.pushDevice.findUnique({ where: { id: job.deviceId } });
+      if (!currentDevice || !currentDevice.active || currentDevice.userId !== job.notification.userId ||
+          currentDevice.encryptedToken !== job.device.encryptedToken) {
+        await prisma.pushNotificationDelivery.updateMany({ where: { id: job.id, status: 'SENDING' }, data: {
+          status: 'DEAD', lastError: 'Device registration changed',
+        } });
+        summary.dead++;
+        continue;
+      }
+      const ttlSeconds = Math.max(0, Math.min(data.mode === 'LIVE' ? 300 : 3600,
+        Math.floor((session.expiresAt.getTime() - Date.now()) / 1000)));
+      if (ttlSeconds === 0) {
+        await prisma.pushNotificationDelivery.update({ where: { id: job.id }, data: {
+          status: 'DEAD', lastError: 'Payment request expired',
+        } });
+        summary.dead++;
+        continue;
+      }
       const response = await fetch(
         'https://fcm.googleapis.com/v1/projects/' + encodeURIComponent(env.FIREBASE_PROJECT_ID!) + '/messages:send',
         {
@@ -113,10 +155,14 @@ export async function deliverDuePushNotifications(limit = 100): Promise<{ checke
               body: 'Open SurePesa to securely review your request.',
             },
             data,
-            android: { priority: data.mode === 'LIVE' ? 'HIGH' : 'NORMAL', ttl: data.mode === 'LIVE' ? '300s' : '3600s' },
+            android: { priority: data.mode === 'LIVE' ? 'HIGH' : 'NORMAL', ttl: ttlSeconds + 's' },
+            webpush: {
+              headers: { TTL: String(ttlSeconds), Urgency: data.mode === 'LIVE' ? 'high' : 'normal' },
+              fcm_options: { link: 'https://surepesa-app.vercel.app/' },
+            },
             apns: { headers: { 'apns-priority': data.mode === 'LIVE' ? '10' : '5', 'apns-push-type': 'alert' }, payload: { aps: { sound: 'default' } } },
           } }),
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(timeoutMs),
         },
       );
       if (response.ok) {

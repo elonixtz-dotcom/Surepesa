@@ -103,7 +103,7 @@ meRouter.post('/pin/verify', async (req, res) => {
 
 const pushDeviceSchema = z.object({
   token: z.string().trim().min(32).max(4096),
-  platform: z.enum(['ANDROID', 'IOS']),
+  platform: z.enum(['ANDROID', 'IOS', 'WEB']),
   deviceId: z.string().trim().min(1).max(200).optional(),
 });
 

@@ -6,6 +6,7 @@ import { toMinorUnits } from '../../lib/money';
 import { requireAuth } from '../../middleware/auth';
 import { displayMoney, minorUnitsOf } from '../../services/receipt.service';
 import { quoteFee } from '../../services/fee.service';
+import { deliverDuePushNotifications } from '../../services/push-notification.service';
 import { presentInquiry } from '../bills/bills.routes';
 import {
   acceptPushBill,
@@ -111,6 +112,12 @@ pushBillRouter.post('/', async (req, res) => {
     validityHours: input.mode === 'STANDARD' ? input.validityHours : undefined,
     idempotencyKey: idempotencyKey(req),
   });
+  // Vercel uses a serverless entrypoint, not the long-running outbox worker.
+  // Attempt only this request's queued alerts, with a small bounded budget.
+  // The durable outbox and in-app inbox remain intact on transport failure.
+  if (session.state === 'PAYER_NOTIFIED') {
+    await deliverDuePushNotifications(2, session.id, 2_500).catch(() => undefined);
+  }
   res.status(201).json(await present(session, req.user!.id));
 });
 
