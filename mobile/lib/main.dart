@@ -46,12 +46,7 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
     if (kIsWeb) {
       final requestId = Uri.base.queryParameters['pushbill'];
       if (requestId != null &&
-          RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(requestId)) {
-        // A notification only opens the protected details screen, never authorizes payment.
-        state.queuePushBillNavigation(requestId);
-      }
-    }
-    // Fetch the signed-in app while the customer is still on the sign-in screen.
+          RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}    // Fetch the signed-in app while the customer is still on the sign-in screen.
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadShell().ignore());
   }
 
@@ -253,7 +248,7 @@ class _Splash extends StatelessWidget {
   }
 }
 ).hasMatch(requestId)) {
-        // This only opens authenticated request details; it never approves payment.
+        // A push hint opens protected details; it cannot authorize any payment.
         state.queuePushBillNavigation(requestId);
       }
     }
