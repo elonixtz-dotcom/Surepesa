@@ -31,10 +31,8 @@
     }
     #boot.done { opacity: 0; pointer-events: none; }
     .brand { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 800; color: #fff; letter-spacing: -0.3px; }
-    .mark {
-      width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: #fff; font-size: 21px;
-      background: linear-gradient(135deg, #E03A1E, #F57C12);
-    }
+    .mark { width: 44px; height: 44px; display: block; }
+    .brand .sure { color: #FF4B58; } .brand .pesa { color: #F28220; }
     .bar { width: 160px; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; }
     .bar i { display: block; width: 40%; height: 100%; border-radius: 2px; background: #FFD9C2; animation: slide 1.1s cubic-bezier(0.77, 0, 0.175, 1) infinite; }
     @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
@@ -44,7 +42,7 @@
 </head>
 <body>
   <div id="boot" role="status" aria-live="polite">
-    <div class="brand"><span class="mark" aria-hidden="true">S</span>SurePesa</div>
+    <div class="brand"><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><defs><mask id="spk-boot"><rect x="-10" y="-10" width="120" height="120" fill="#fff"/><path d="M19 47L27 41L46 62L86 3L94 9L47 80Z" fill="#000" stroke="#000" stroke-width="6.4" stroke-linejoin="round"/></mask></defs><path d="M16 12H39V54A11 11 0 0 0 61 54V12H84V54A34 34 0 0 1 16 54Z" fill="#EC2434" mask="url(#spk-boot)"/><path d="M19 47L27 41L46 62L86 3L94 9L47 80Z" fill="#F28220"/></svg><span><span class="sure">Sure</span><span class="pesa">Pesa</span></span></div>
     <div class="bar" aria-hidden="true"><i></i></div>
     <div id="slow">Loading securely. This takes a few seconds on the first visit.</div>
   </div>

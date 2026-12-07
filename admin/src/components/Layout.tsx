@@ -4,6 +4,7 @@ import { api, Page, Permission } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { initials } from '../lib/format';
 import { CommandPalette } from './CommandPalette';
+import { SurePesaMark } from './SurePesaMark';
 
 interface NavItem {
   to: string;
@@ -120,9 +121,9 @@ export function Layout() {
     <div className="shell">
       <aside className="sidebar">
         <div className="logo">
-          <div className="logo-mark" aria-hidden="true">₷</div>
+          <SurePesaMark className="logo-mark" />
           <div>
-            SurePesa
+            <span className="logo-sure">Sure</span><span className="logo-pesa">Pesa</span>
             <small>Back Office</small>
           </div>
         </div>
