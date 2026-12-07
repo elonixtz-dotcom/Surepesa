@@ -362,16 +362,22 @@ class _PosHomeState extends State<PosHome> {
     }
   }
 
-  Future<void> connectMerchant() async {
+  Future<void> connectMerchant({bool recovering = false}) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      // Swipe dismissal bypasses PopScope; a saved terminal stays protected.
+      enableDrag: !engine.paired,
       backgroundColor: paper,
       useSafeArea: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      builder: (_) => ConnectTerminalSheet(engine: engine),
+      builder: (_) => ConnectTerminalSheet(
+        engine: engine,
+        recovering: recovering,
+        replacing: engine.paired && !recovering,
+      ),
     );
     if (mounted) {
       setState(() {
@@ -721,17 +727,29 @@ class _PosHomeState extends State<PosHome> {
                             style: const TextStyle(color: Color(0xFFFFD4AF)),
                           ),
                         ),
-                      if (!engine.paired && engine.canConnect) ...[
+                      if (engine.canConnect) ...[
                         const SizedBox(height: 14),
                         OutlinedButton.icon(
                           style: OutlinedButton.styleFrom(
                             foregroundColor: mint,
                             side: const BorderSide(color: mint),
                           ),
-                          onPressed: connectMerchant,
+                          onPressed: pinBusy ? null : connectMerchant,
                           icon: const Icon(Icons.link_rounded),
-                          label: const Text('Connect merchant'),
+                          label: Text(
+                            engine.paired
+                                ? 'Connect another terminal'
+                                : 'Connect merchant',
+                          ),
                         ),
+                        if (engine.paired)
+                          TextButton(
+                            style: TextButton.styleFrom(foregroundColor: mint),
+                            onPressed: pinBusy
+                                ? null
+                                : () => connectMerchant(recovering: true),
+                            child: const Text('Forgot PIN?'),
+                          ),
                       ],
                     ],
                   ),
@@ -1279,8 +1297,15 @@ class ProviderLogo extends StatelessWidget {
 }
 
 class ConnectTerminalSheet extends StatefulWidget {
-  const ConnectTerminalSheet({super.key, required this.engine});
+  const ConnectTerminalSheet({
+    super.key,
+    required this.engine,
+    this.recovering = false,
+    this.replacing = false,
+  });
   final PosEngine engine;
+  final bool recovering;
+  final bool replacing;
   @override
   State<ConnectTerminalSheet> createState() => _ConnectTerminalSheetState();
 }
@@ -1290,6 +1315,7 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
       pin = TextEditingController(),
       confirmation = TextEditingController();
   bool busy = false;
+  bool closing = false;
   String? error;
   @override
   void dispose() {
@@ -1299,8 +1325,23 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
     super.dispose();
   }
 
+  void prepareToClose() {
+    if (closing || !mounted) return;
+    setState(() => closing = true);
+    FocusScope.of(context).unfocus();
+    code.clear();
+    pin.clear();
+    confirmation.clear();
+  }
+
+  void close() {
+    if (busy || closing) return;
+    prepareToClose();
+    Navigator.pop(context);
+  }
+
   Future<void> connect() async {
-    if (busy) return;
+    if (busy || closing) return;
     if (!RegExp(r'^\d{6}$').hasMatch(pin.text)) {
       setState(() => error = 'Choose a six-digit terminal PIN.');
       return;
@@ -1315,17 +1356,23 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
     });
     try {
       await widget.engine.pair(code.text.trim().toUpperCase(), pin.text);
-      if (mounted) Navigator.pop(context);
+      if (mounted) {
+        prepareToClose();
+        Navigator.pop(context);
+      }
     } catch (problem) {
       if (mounted) setState(() => error = problem.toString());
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted && !closing) setState(() => busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) => PopScope(
         canPop: !busy,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) prepareToClose();
+        },
         child: SafeArea(
           top: false,
           child: SingleChildScrollView(
@@ -1355,10 +1402,14 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
                     const SizedBox(height: 12),
                     Row(
                       children: [
-                        const Expanded(
+                        Expanded(
                           child: Text(
-                            'Connect this terminal',
-                            style: TextStyle(
+                            widget.recovering
+                                ? 'Reconnect this terminal'
+                                : widget.replacing
+                                    ? 'Connect another terminal'
+                                    : 'Connect this terminal',
+                            style: const TextStyle(
                               fontSize: 23,
                               fontWeight: FontWeight.w800,
                             ),
@@ -1366,19 +1417,33 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
                         ),
                         IconButton(
                           tooltip: 'Close',
-                          onPressed: busy ? null : () => Navigator.pop(context),
+                          onPressed: busy || closing ? null : close,
                           icon: const Icon(Icons.close),
                         ),
                       ],
                     ),
-                    const Text(
-                      'In your merchant dashboard, switch to Enterprise and open POS devices to create a pairing code.',
-                      style: TextStyle(color: muted, height: 1.4),
+                    Text(
+                      widget.recovering
+                          ? 'To reset this terminal’s PIN, open Merchant → Enterprise → POS devices and choose Reconnect on this device. Enter the new code and choose a new PIN.'
+                          : widget.replacing
+                              ? 'In Merchant → Enterprise → POS devices, choose Connect on the new registered terminal. Enter its fresh pairing code and choose a PIN for that new terminal.'
+                              : 'In your merchant dashboard, switch to Enterprise and open POS devices to create a pairing code.',
+                      style: const TextStyle(color: muted, height: 1.4),
                     ),
+                    if (widget.recovering || widget.replacing) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        widget.recovering
+                            ? 'Use the code for this same device. Closing this form keeps it locked. To use a different registered device, choose Connect another terminal instead.'
+                            : 'The saved terminal’s PIN is not required. Its connection stays saved and locked unless this new pairing succeeds. Closing this form makes no change.',
+                        style: const TextStyle(
+                            color: muted, fontSize: 12, height: 1.4),
+                      ),
+                    ],
                     const SizedBox(height: 18),
                     TextField(
                       controller: code,
-                      enabled: !busy,
+                      enabled: !busy && !closing,
                       autocorrect: false,
                       textCapitalization: TextCapitalization.characters,
                       inputFormatters: [
@@ -1395,16 +1460,18 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
                     const SizedBox(height: 14),
                     TextField(
                       controller: pin,
-                      enabled: !busy,
+                      enabled: !busy && !closing,
                       obscureText: true,
                       keyboardType: TextInputType.number,
                       inputFormatters: [
                         FilteringTextInputFormatter.digitsOnly,
                         LengthLimitingTextInputFormatter(6),
                       ],
-                      decoration: const InputDecoration(
-                        labelText: 'Six-digit terminal PIN',
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: widget.recovering
+                            ? 'New six-digit terminal PIN'
+                            : 'Six-digit terminal PIN',
+                        border: const OutlineInputBorder(),
                         helperText:
                             'Avoid repeated digits or a counting sequence.',
                       ),
@@ -1412,7 +1479,7 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
                     const SizedBox(height: 14),
                     TextField(
                       controller: confirmation,
-                      enabled: !busy,
+                      enabled: !busy && !closing,
                       obscureText: true,
                       keyboardType: TextInputType.number,
                       inputFormatters: [
@@ -1440,9 +1507,13 @@ class _ConnectTerminalSheetState extends State<ConnectTerminalSheet> {
                       ),
                     const SizedBox(height: 18),
                     FilledButton.icon(
-                      onPressed: busy ? null : connect,
+                      onPressed: busy || closing ? null : connect,
                       icon: Icon(busy ? Icons.sync : Icons.link),
-                      label: Text(busy ? 'Connecting…' : 'Connect terminal'),
+                      label: Text(busy
+                          ? 'Connecting…'
+                          : widget.recovering
+                              ? 'Reconnect terminal'
+                              : 'Connect terminal'),
                     ),
                   ],
                 ),
