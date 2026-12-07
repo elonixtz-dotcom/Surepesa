@@ -5,6 +5,7 @@ import '../core/config.dart';
 import '../core/format.dart';
 import '../core/theme.dart';
 import '../services/contacts/contact_picker.dart';
+import '../state/app_state.dart';
 
 /// A contact with a Tanzanian mobile number, ready to pay or request from.
 class ContactChoice {
@@ -37,7 +38,7 @@ Future<ContactChoice?> chooseFromContacts(BuildContext context) async {
     picked = await showModalBottomSheet<PickedContact>(context: context, isScrollControlled: true, builder: (_) => const _DemoContacts());
   } else if (contactPickerSupported) {
     try {
-      picked = await pickContact();
+      picked = await AppScope.read(context).whileAway(pickContact);
     } catch (_) {
       picked = null; // the user closed the picker or the browser refused
     }

@@ -36,7 +36,8 @@ class AppState extends ChangeNotifier {
     escrow = EscrowApi(api);
     borderless = BorderlessApi(api);
     notifications = NotificationsApi(api);
-    pushNotifications = PushNotificationsService(notifications, onPushBillTap: queuePushBillNavigation, onForegroundMessage: queueForegroundNotification);
+    pushNotifications =
+        PushNotificationsService(notifications, onPushBillTap: queuePushBillNavigation, onForegroundMessage: queueForegroundNotification);
     kyc = KycApi(api);
     bills = BillsApi(api);
     api.onSuspended = (message) {
@@ -84,6 +85,7 @@ class AppState extends ChangeNotifier {
     _pendingPushBillSessionId = null;
     return id;
   }
+
   late final KycApi kyc;
   late final BillsApi bills;
 
@@ -93,10 +95,23 @@ class AppState extends ChangeNotifier {
   /// Optional modules the API serves for this account.
   AppFeatures get features => me?.features ?? AppFeatures.fallback;
 
-  /// A restored session opens locked; so does returning after [relockAfter] in the background.
-  static const relockAfter = Duration(minutes: 2);
+  /// A restored session opens locked, and so does every return to the app: leaving it (home
+  /// button, another app, another browser tab) locks it at once, so a stolen phone or a shared
+  /// computer never reopens on someone's balance.
   bool _locked = false;
-  DateTime? _backgroundedAt;
+
+  /// Screens SurePesa itself opens outside the app (the phone's contact picker) don't count as leaving.
+  int _awayForApp = 0;
+
+  /// Runs [task] while SurePesa has sent the user to a system screen of its own, without locking.
+  Future<T> whileAway<T>(Future<T> Function() task) async {
+    _awayForApp++;
+    try {
+      return await task();
+    } finally {
+      _awayForApp--;
+    }
+  }
 
   /// Biometric (fingerprint/face) unlock. Native-only; on the web it stays off.
   static const _biometricKey = 'surepesa_biometric_unlock';
@@ -195,19 +210,18 @@ class AppState extends ChangeNotifier {
     if (me != null) _applyMe(me!);
   }
 
-  /// Called from the app lifecycle: lock again after a while in the background.
-  void backgrounded() => _backgroundedAt = DateTime.now();
+  /// Called from the app lifecycle as soon as the app is hidden. Locking now, not on return,
+  /// means the app switcher's snapshot shows the lock screen rather than the balance.
+  void backgrounded() {
+    if (stage != AppStage.ready || _awayForApp > 0) return;
+    _locked = true;
+    _setStage(AppStage.locked);
+  }
 
   void resumed() {
-    final since = _backgroundedAt;
-    _backgroundedAt = null;
     if (stage != AppStage.ready) return;
     // Refresh the FCM token/registration after connectivity or OS token changes.
     unawaited(pushNotifications.refreshRegistration());
-    if (since != null && DateTime.now().difference(since) >= relockAfter) {
-      _locked = true;
-      _setStage(AppStage.locked);
-    }
   }
 
   Future<void> signOut() async {
@@ -247,12 +261,9 @@ class AppState extends ChangeNotifier {
 
 /// Exposes [AppState] to the widget tree and rebuilds dependents when it changes.
 class AppScope extends InheritedNotifier<AppState> {
-  const AppScope({super.key, required AppState state, required super.child})
-      : super(notifier: state);
+  const AppScope({super.key, required AppState state, required super.child}) : super(notifier: state);
 
-  static AppState of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<AppScope>()!.notifier!;
+  static AppState of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<AppScope>()!.notifier!;
 
-  static AppState read(BuildContext context) =>
-      context.getInheritedWidgetOfExactType<AppScope>()!.notifier!;
+  static AppState read(BuildContext context) => context.getInheritedWidgetOfExactType<AppScope>()!.notifier!;
 }
