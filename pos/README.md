@@ -15,6 +15,8 @@ The dedicated Vercel project root is `pos/`. Its `/v1/*` rewrite points to the s
 
 ## Merchant connection and test payment
 
+Use a merchant business already marked **Approved** in Merchant → Business verification. The verified merchant sandbox uses that existing business approval; the owner and cashier do not repeat Personal App identity verification for POS eligibility. Account access, assigned roles, outlet and device status, and terminal sessions are still checked. If business approval is removed, the terminal shows Business verification guidance and stops new payment actions while retaining its enrollment and payment history.
+
 1. In Merchant → Enterprise → POS devices, register/select an active terminal and generate a short-lived pairing code. Its business, outlet and cashier are assigned on the server.
 2. On the terminal, choose **Connect merchant**, enter that code and set a six-digit test PIN. Repeat digits and counting sequences are rejected by the API.
 3. Enter a whole-TZS amount, choose a method/provider, and continue. The shared API creates one pending test payment with a stable idempotency key.

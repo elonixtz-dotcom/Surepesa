@@ -7,6 +7,7 @@ import { useLiveResource } from '../lib/useLiveResource';
 import { Dashboard } from './Dashboard';
 import { BusinessVerification } from './BusinessVerification';
 import {
+  ApiError,
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice, createPosCharge, createPosPairing, revokePosPairing, MerchantPosPairing,
   createPaymentIntent, createPaymentRequest, createMerchantWebhook, deactivatePaymentLink, disableMerchantWebhook, inviteTeamMember, loadStaticMerchantQr, loadMerchantBusinessAccess, downloadMerchantTransactionsCsv, loadPaymentIntent, loadMerchantActivity, loadMerchantReconciliation,
   loadMerchantApiKeys, loadMerchantSettlements, loadMerchantWebhooks, loadOutlets,
@@ -201,7 +202,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
           {page === 'qr' && <QrPage businessName={businessName} merchantCode={merchantCode}/>}
           {page === 'links' && <LinksPage businessId={businessId}/>}
           {page === 'outlets' && <OutletsPage businessId={businessId}/>}
-          {page === 'pos' && <PosPage businessId={businessId}/>}
+          {page === 'pos' && <PosPage businessId={businessId} business={access!.business} onOpenVerification={()=>setPage('settings')}/>}
           {page === 'team' && <TeamPage businessId={businessId}/>}
           {page === 'reports' && <ReportsPage businessId={businessId}/>}
           {page === 'developers' && <DevelopersPage businessId={businessId}/>}
@@ -569,14 +570,30 @@ function OutletsPage({ businessId }: { businessId: string }) {
   const refresh=useCallback(()=>{setBusy(true);loadOutlets(businessId).then(setItems).catch(e=>setError(e.message)).finally(()=>setBusy(false));},[businessId]);
   useEffect(()=>{refresh();},[refresh]);
   async function create(e:FormEvent){e.preventDefault();try{await createOutlet(businessId,{name,region:region||undefined,address:address||undefined});setShow(false);setName('');setRegion('');setAddress('');refresh();}catch(e){setError(e instanceof Error?e.message:'Could not create outlet');}}
-  return <><PageHeading title="Outlets" description="Manage the physical locations that belong to this business." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Add outlet</button>}/><ErrorNote value={error}/>{busy?<p>Loading outlets…</p>:items.length?<div className="workspace-grid two">{items.map(o=><section className="workspace-card" key={o.id}><div className="card-title-row"><h3>{o.name}</h3><span className={statusClass(o.isActive?'ACTIVE':'SUSPENDED')}>{o.isActive?'ACTIVE':'INACTIVE'}</span></div><p>{[o.address,o.region].filter(Boolean).join(' · ')||'No address provided'}</p><small>{o.devices?.length??0} registered devices</small></section>)}</div>:<Empty title="No outlets registered" detail="Add a location when your business operates from more than one place."/>}
+  return <><PageHeading title="Outlets" description="Manage the physical locations that belong to this business." action={<button className="btn primary" onClick={()=>setShow(true)}>＋ Add outlet</button>}/><ErrorNote value={error}/>{busy?<p>Loading outlets…</p>:items.length?<div className="workspace-grid two">{items.map(o=><section className="workspace-card" key={o.id}><div className="card-title-row"><h3>{o.name}</h3><span className={statusClass(o.isActive?'ACTIVE':'SUSPENDED')}>{o.isActive?'ACTIVE':'INACTIVE'}</span></div><p>{[o.address,o.region].filter(Boolean).join(' · ')||'No address provided'}</p><small>{o.devices?.length??0} registered devices</small></section>)}</div>:<Empty title="No outlets registered" detail="Add your first payment location before registering a POS device, even if your business has only one shop or office."/>}
   {show&&<div className="workspace-modal-backdrop"><form className="workspace-modal" onSubmit={create}><button type="button" className="modal-x" onClick={()=>setShow(false)}>×</button><h2>Add business outlet</h2><label>Outlet name<input required minLength={2} value={name} onChange={e=>setName(e.target.value)}/></label><label>Region<input value={region} onChange={e=>setRegion(e.target.value)}/></label><label>Address<input value={address} onChange={e=>setAddress(e.target.value)}/></label><button className="btn primary">Save outlet</button></form></div>}</>;
 }
 
-function PosPage({ businessId }: { businessId: string }) {
-  const loadDevices = useCallback(() => loadOutlets(businessId), [businessId]);
+function PosPage({ businessId, business, onOpenVerification }: {
+  businessId: string;
+  business: MerchantBusinessAccess['business'];
+  onOpenVerification: () => void;
+}) {
+  const loadDevices = useCallback(async () => {
+    const [outlets, access] = await Promise.all([loadOutlets(businessId), loadMerchantBusinessAccess(businessId)]);
+    return { outlets, business: access.business };
+  }, [businessId]);
   const { data, busy, error, refreshing, updatedAt, refresh } = useLiveResource(`devices:${businessId}`, loadDevices);
-  const outlets = data ?? [];
+  const outlets = data?.outlets ?? [];
+  const verificationStatus = (data?.business ?? business).kycStatus;
+  const verificationLabel = ({ APPROVED: 'Approved', PENDING: 'Awaiting review', REJECTED: 'Rejected', NOT_STARTED: 'Not submitted' } as Record<string, string>)[verificationStatus ?? ''] ?? 'Check status';
+  const verificationGuidance = verificationStatus === 'APPROVED'
+    ? 'POS recognizes this business approval. Connect an active device below; the terminal does not need another document submission.'
+    : verificationStatus === 'PENDING'
+      ? 'Your business documents are awaiting Admin review. POS uses that same decision when business approval is required.'
+      : verificationStatus === 'REJECTED'
+        ? 'Review the Admin feedback and resubmit your business documents. POS uses the same business approval.'
+        : 'Submit or check your business documents for Admin review. Their approval is shared with POS whenever verification is required.';
   const devices = outlets.flatMap(outlet => outlet.devices.map(device => ({ ...device, outletName: outlet.name })));
   const [actionError, setActionError] = useState('');
   const [action, setAction] = useState('');
@@ -589,8 +606,8 @@ function PosPage({ businessId }: { businessId: string }) {
   const [disconnect, setDisconnect] = useState<MerchantPosDevice | null>(null);
 
   useEffect(() => {
-    if (data && !data.some(outlet => outlet.id === outletId && outlet.isActive)) {
-      setOutletId(data.find(outlet => outlet.isActive)?.id ?? '');
+    if (data && !data.outlets.some(outlet => outlet.id === outletId && outlet.isActive)) {
+      setOutletId(data.outlets.find(outlet => outlet.isActive)?.id ?? '');
     }
   }, [data, outletId]);
 
@@ -600,7 +617,15 @@ function PosPage({ businessId }: { businessId: string }) {
     setAction(id);
     setActionError('');
     try { await operation(); refresh(); }
-    catch (e) { setActionError(e instanceof Error ? e.message : 'Could not update this device'); }
+    catch (e) {
+      if (e instanceof ApiError && e.code === 'BUSINESS_VERIFICATION_REQUIRED') {
+        setActionError('This business is not currently approved for POS payments. Open Business verification to check the review or submit your business documents, then retry Connect after approval.');
+        setPairing(null);
+        refresh();
+      } else {
+        setActionError(e instanceof Error ? e.message : 'Could not update this device');
+      }
+    }
     finally { actionRef.current = false; setAction(''); }
   }
   async function create(e: FormEvent) {
@@ -623,7 +648,7 @@ function PosPage({ businessId }: { businessId: string }) {
   return <>
     <PageHeading title="POS devices" description="Connect each checkout terminal to its outlet. Test payments appear automatically in Payments and Daily activity." action={<button className="btn primary" disabled={!outletId || !!action} onClick={()=>{setActionError('');setShow(true);}}>＋ Register device</button>}/>
     <ErrorNote value={actionError || error?.message || ''}/>
-    <div className="pos-connection-guide"><span className="pos-connection-icon" aria-hidden="true">▣</span><div><b>One connection, shared payment records</b><p>Register a device, generate its pairing code, then choose <strong>Connect merchant</strong> on the POS. Confirmed sales update your business balance; bill payments remain separate from sales.</p></div></div>
+    <div className="pos-connection-guide"><span className="pos-connection-icon" aria-hidden="true">▣</span><div><b>One connection, shared payment records</b><p>Register a device, generate its pairing code, then choose <strong>Connect merchant</strong> on the POS. Confirmed sales update your business balance; bill payments remain separate from sales.</p><div className="pos-verification-status"><span className={verificationStatus === 'APPROVED' ? 'pill good' : verificationStatus === 'REJECTED' ? 'pill bad' : 'pill warn'}>Business verification · {verificationLabel}</span><button className="btn sm" onClick={onOpenVerification}>Business verification</button></div><p>{verificationGuidance}</p></div></div>
     <section className="workspace-card">
       <div className="table-title"><b>Your devices</b><div className="live-actions"><LiveStatus updatedAt={updatedAt} refreshing={refreshing} error={!!error}/><button className="btn sm" onClick={refresh} disabled={refreshing}>Refresh</button></div></div>
       {busy ? <p className="muted">Loading devices…</p> : devices.length ? <div className="table-scroll"><table><thead><tr><th>Device</th><th>Outlet</th><th>Pairing</th><th>Last seen</th><th>Status</th><th>Actions</th></tr></thead><tbody>
