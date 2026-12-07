@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { PaymentIntent, PosTerminalCredential, Prisma, User } from '@prisma/client';
+import { Business, PaymentIntent, PosTerminalCredential, Prisma } from '@prisma/client';
 import { env } from '../../config/env';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
-import { AppError } from '../../lib/errors';
+import { AppError, PaymentRejectedError } from '../../lib/errors';
 import { hashPassword, verifyPassword } from '../../lib/password';
 import { fromMinorUnits, toMinorUnits } from '../../lib/money';
 import { newCheckoutToken, newPaymentIntentReference, newTransactionReference } from '../../lib/reference';
@@ -11,7 +11,6 @@ import { assertStrongPin } from '../../services/pin.service';
 import { minorUnitsOf } from '../../services/receipt.service';
 import { getOrCreateBusinessWallet, getSystemWallet, systemWalletCode } from '../../services/wallet.service';
 import { applyRailOutcome } from '../../services/payment.service';
-import { assertSimulatorAllowed } from '../../providers/simulator-policy';
 import { assertBillStillValid, inquireBill, inquireControlNumber, loadInquiry, resolveBillAmount } from '../bills/bills.service';
 import { refreshIntent } from '../gateway/gateway.service';
 import { requireBusinessRole, PERMISSIONS } from '../gateway/merchant-access';
@@ -23,14 +22,35 @@ const token = (kind: string) => `sp_pos_${kind}_${randomBytes(32).toString('base
 const invalidSession = () => new AppError('POS_SESSION_REQUIRED', 'Unlock the terminal with your PIN', 401);
 const invalidDevice = () => new AppError('POS_PAIRING_REQUIRED', 'Pair this terminal from Merchant → POS devices', 401);
 
-function assertTerminalSimulatorAllowed(user: Pick<User, 'kycStatus'>) {
+function assertTerminalSimulatorAllowed(business: Pick<Business, 'kycStatus'>) {
   if (env.PAYMENT_ENV === 'production' || env.PAYMENT_PROVIDER !== 'SIMULATED') throw new AppError('POS_SANDBOX_DISABLED', 'Terminal test payments are unavailable in a live payment environment', 403);
-  assertSimulatorAllowed(env.POS_SIMULATED_RAILS ?? env.SIMULATED_RAILS, user);
+  const mode = env.POS_SIMULATED_RAILS ?? env.SIMULATED_RAILS;
+  if (mode === 'off') throw new PaymentRejectedError('SIMULATOR_DISABLED', 'Test payments are switched off on this server');
+  // A terminal accepts payments for its approved merchant business. Personal wallet KYC
+  // remains a separate policy and must not require the owner/cashier to verify twice.
+  if (mode === 'verified' && business.kycStatus !== 'APPROVED') {
+    throw new AppError('BUSINESS_VERIFICATION_REQUIRED', 'This business is not approved for POS payments. Check Business verification in Merchant.', 403);
+  }
 }
 
-async function terminalContext(db: Db, credential: PosTerminalCredential) {
+async function lockTerminalBusiness(db: Db, businessId: string) {
+  // SHARE permits concurrent terminals and foreign-key checks while serializing approval
+  // changes with enrollment and new payment decisions.
+  await db.$queryRaw`SELECT id FROM businesses WHERE id = ${businessId}::uuid FOR SHARE`;
+  const business = await db.business.findUniqueOrThrow({ where: { id: businessId } });
+  if (!business.isActive) throw new AppError('MERCHANT_UNAVAILABLE', 'This merchant cannot accept payments', 403);
+  assertTerminalSimulatorAllowed(business);
+  return business;
+}
+
+async function terminalContext(db: Db, credential: Pick<PosTerminalCredential, 'deviceId' | 'cashierUserId'>, lockBusiness = false) {
   const device = await db.posDevice.findUnique({ where: { id: credential.deviceId }, include: { business: true, outlet: true } });
   if (!device || device.status !== 'ACTIVE') throw new AppError('DEVICE_NOT_ACTIVE', 'This terminal is suspended or retired. Contact the merchant owner.', 403);
+  if (lockBusiness) {
+    // Keep approval stable through enrollment or a payment decision. A concurrent KYB
+    // revocation either commits first and is rejected here, or waits for this decision.
+    device.business = await lockTerminalBusiness(db, device.businessId);
+  }
   if (!device.business.isActive || !device.outlet.isActive) throw new AppError('MERCHANT_UNAVAILABLE', 'This merchant or outlet cannot accept payments', 403);
   if (!credential.cashierUserId) throw invalidDevice();
   const cashier = await db.user.findUnique({ where: { id: credential.cashierUserId }, include: { profile: true } });
@@ -39,7 +59,7 @@ async function terminalContext(db: Db, credential: PosTerminalCredential) {
   if (device.business.ownerId !== cashier.id && (!member?.isActive || !['FINANCE', 'CASHIER'].includes(member.role) || (member.role === 'CASHIER' && member.outletId !== device.outletId))) {
     throw new AppError('CASHIER_UNAVAILABLE', 'The assigned cashier no longer has access to this outlet', 403);
   }
-  assertTerminalSimulatorAllowed(cashier);
+  assertTerminalSimulatorAllowed(device.business);
   return { device, cashier, terminal: {
     id: device.id, label: device.label, serial: device.serial, status: device.status,
     businessId: device.businessId, businessName: device.business.tradingName,
@@ -68,12 +88,12 @@ export async function authenticateTerminal(header: string | undefined): Promise<
 }
 
 /** Serialize terminal mutations with suspend/re-pair, then recheck the session and server scopes. */
-async function lockedContext(tx: Prisma.TransactionClient, context: TerminalContext) {
+async function lockedContext(tx: Prisma.TransactionClient, context: TerminalContext, lockBusiness = true) {
   await tx.$queryRaw`SELECT id FROM pos_devices WHERE id = ${context.device.id}::uuid FOR UPDATE`;
   await tx.$queryRaw`SELECT device_id FROM pos_terminal_credentials WHERE device_id = ${context.device.id}::uuid FOR UPDATE`;
   const credential = await tx.posTerminalCredential.findUnique({ where: { deviceId: context.device.id } });
   if (!credential || credential.sessionTokenHash !== context.sessionHash || !credential.sessionExpiresAt || credential.sessionExpiresAt <= new Date()) throw invalidSession();
-  return terminalContext(tx, credential);
+  return terminalContext(tx, credential, lockBusiness);
 }
 
 export async function issueTerminalPairing(businessId: string, deviceId: string, actorUserId: string, cashierUserId = actorUserId) {
@@ -86,12 +106,14 @@ export async function issueTerminalPairing(businessId: string, deviceId: string,
   if (access.role === 'CASHIER' && access.outletId !== device.outletId) throw new AppError('CASHIER_OUTLET_MISMATCH', 'Choose a cashier assigned to this outlet', 403);
   const cashier = await prisma.user.findUniqueOrThrow({ where: { id: cashierUserId }, include: { profile: true } });
   if (cashier.status !== 'ACTIVE') throw new AppError('CASHIER_UNAVAILABLE', 'The cashier account is not active', 403);
-  assertTerminalSimulatorAllowed(cashier);
+  if (!access.business.isActive) throw new AppError('MERCHANT_UNAVAILABLE', 'This merchant cannot accept payments', 403);
+  assertTerminalSimulatorAllowed(access.business);
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const code = [...randomBytes(12)].map(n => alphabet[n % alphabet.length]).join('');
   const expiresAt = new Date(Date.now() + POS_PAIRING_MS);
   await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM pos_devices WHERE id = ${device.id}::uuid FOR UPDATE`;
+    await terminalContext(tx, { deviceId, cashierUserId }, true);
     await tx.posTerminalCredential.upsert({
       where: { deviceId },
       create: { deviceId, pairingCodeHash: hash(code), pairingExpiresAt: expiresAt, pairingCashierId: cashierUserId },
@@ -134,7 +156,7 @@ export async function pairTerminal(rawCode: string, pin: string) {
       sessionTokenHash: hash(sessionToken), sessionExpiresAt, cashierUserId: current.pairingCashierId,
       pairedAt: new Date(), pairingCodeHash: null, pairingExpiresAt: null, pairingCashierId: null,
     } });
-    const context = await terminalContext(tx, credential);
+    const context = await terminalContext(tx, credential, true);
     await tx.posDevice.update({ where: { id: current.deviceId }, data: { lastSeenAt: new Date() } });
     await tx.auditLog.create({ data: { actorType: 'USER', actorId: credential.cashierUserId!, action: 'POS_TERMINAL_PAIRED', entityType: 'PosDevice', entityId: current.deviceId } });
     return context.terminal;
@@ -153,7 +175,7 @@ export async function unlockTerminal(header: string | undefined, pin: string) {
     await tx.$queryRaw`SELECT device_id FROM pos_terminal_credentials WHERE device_id = ${candidate.deviceId}::uuid FOR UPDATE`;
     const credential = await tx.posTerminalCredential.findUnique({ where: { deviceId: candidate.deviceId } });
     if (!credential || credential.deviceTokenHash !== deviceTokenHash || !credential.pinHash) throw invalidDevice();
-    const context = await terminalContext(tx, credential);
+    const context = await terminalContext(tx, credential, true);
     if (credential.pinLockedUntil && credential.pinLockedUntil > new Date()) return { error: new AppError('PIN_LOCKED', 'Too many incorrect PINs. Try again in 30 minutes or ask the merchant owner to pair again.', 423) };
     if (!await verifyPassword(pin, credential.pinHash)) {
       const attempts = credential.pinLockedUntil ? 1 : credential.pinAttempts + 1;
@@ -274,7 +296,7 @@ export async function simulateTerminalPayment(context: TerminalContext, id: stri
   const meta = terminalMetadata(selected)!;
   if (meta.billInquiryId && !meta.decision && outcome === 'APPROVE') await assertBillStillValid(await loadInquiry(meta.billInquiryId));
   const prepared = await prisma.$transaction(async tx => {
-    await lockedContext(tx, context);
+    await lockedContext(tx, context, false);
     await tx.$queryRaw`SELECT id FROM payment_intents WHERE id = ${id}::uuid FOR UPDATE`;
     const intent = await tx.paymentIntent.findUniqueOrThrow({ where: { id } });
     const metadata = terminalMetadata(intent)!;
@@ -310,6 +332,9 @@ export async function simulateTerminalPayment(context: TerminalContext, id: stri
       } }) : null;
       if (paid || alreadyClaimed || walletPayment) throw new AppError('BILL_ALREADY_PAID', 'This bill has already been paid or is being paid. Check the existing payment.', 409);
     }
+    // Take the business lock after any biller lock, matching shared wallet bill settlement.
+    // The fresh read prevents revocation between authentication and this durable decision.
+    await lockTerminalBusiness(tx, context.device.businessId);
     const destination = await getOrCreateBusinessWallet(tx, metadata.destinationBusinessId, 'TZS');
     const float = await getSystemWallet(tx, systemWalletCode.float('TZS'));
     // Use the shared transaction shape and applyRailOutcome ledger engine. No provider or bank is contacted.

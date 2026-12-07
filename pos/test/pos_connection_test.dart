@@ -219,6 +219,53 @@ void main() {
     },
   );
 
+  test(
+      'revoked business approval keeps enrollment and pending payment with merchant guidance',
+      () async {
+    const guidance =
+        'This business is not approved for POS payments. Check Business verification in Merchant.';
+    final store = MemoryEnrollmentStore();
+    final client = MockClient((request) async {
+      if (request.url.path.endsWith('/pair')) return jsonResponse(session());
+      if (request.method == 'GET') return jsonResponse({'items': []});
+      if (request.url.path.endsWith('/simulate') ||
+          request.url.path.endsWith('/unlock')) {
+        return jsonResponse({
+          'error': {
+            'code': 'BUSINESS_VERIFICATION_REQUIRED',
+            'message': guidance
+          }
+        }, 403);
+      }
+      return jsonResponse(payment());
+    });
+    final engine = PosEngine(
+        api: PosApi(client: client, baseUrl: 'https://test.invalid'),
+        store: store);
+    addTearDown(engine.dispose);
+    await engine.pair('ABCDEF123456', '246810');
+    await engine.createSale(
+        key: 'request-12345678', amount: 2500, rail: Rail.qr);
+    final approvalRequired = isA<PosApiException>()
+        .having((error) => error.code, 'code', 'BUSINESS_VERIFICATION_REQUIRED')
+        .having((error) => error.status, 'status', 403)
+        .having((error) => error.message, 'message', guidance);
+    await expectLater(engine.settleSale('intent-1', SaleStatus.paid),
+        throwsA(approvalRequired));
+    expect(engine.connectionError, guidance);
+    expect(engine.active, isFalse);
+    expect(engine.paired, isTrue);
+    expect(store.value!['deviceToken'], 'test-device-credential');
+    expect(engine.find('intent-1')!.status, SaleStatus.pending);
+    expect(engine.merchantTotal, 0);
+    await expectLater(
+        engine.unlockTerminal('246810'), throwsA(approvalRequired));
+    expect(engine.active, isFalse);
+    expect(() => engine.start(key: 'preview', amount: 2500, rail: Rail.qr),
+        throwsStateError);
+    expect(() => engine.resolve('intent-1', SaleStatus.paid), throwsStateError);
+  });
+
   test('a key cannot be retried with a different payer or amount', () async {
     final client = MockClient((request) async {
       if (request.url.path.endsWith('/pair')) return jsonResponse(session());
@@ -312,22 +359,32 @@ void main() {
       expect(engine.connectionError, isNull);
     },
   );
-  test('a polling snapshot started before a mutation cannot regress daily totals', () async {
+  test(
+      'a polling snapshot started before a mutation cannot regress daily totals',
+      () async {
     final staleResponse = Completer<http.Response>();
     var reads = 0;
     Map<String, dynamic> page({bool stale = false}) => {
-      'items': [payment(status: stale ? 'CREATED' : 'SUCCEEDED')],
-      'summary': {'merchantTotal': stale ? '0.00' : '2500.00', 'billTotal': '0.00',
-        'paidCount': stale ? 0 : 1, 'pendingCount': stale ? 1 : 0, 'declinedCount': 0, 'day': '2026-12-07'},
-    };
+          'items': [payment(status: stale ? 'CREATED' : 'SUCCEEDED')],
+          'summary': {
+            'merchantTotal': stale ? '0.00' : '2500.00',
+            'billTotal': '0.00',
+            'paidCount': stale ? 0 : 1,
+            'pendingCount': stale ? 1 : 0,
+            'declinedCount': 0,
+            'day': '2026-12-07'
+          },
+        };
     final client = MockClient((request) async {
       if (request.url.path.endsWith('/pair')) return jsonResponse(session());
-      if (request.url.path.endsWith('/simulate')) return jsonResponse(payment(status: 'SUCCEEDED'));
+      if (request.url.path.endsWith('/simulate'))
+        return jsonResponse(payment(status: 'SUCCEEDED'));
       reads++;
       if (reads == 2) return staleResponse.future;
       return jsonResponse(page());
     });
-    final engine = PosEngine(api: PosApi(client: client, baseUrl: 'https://test.invalid'));
+    final engine =
+        PosEngine(api: PosApi(client: client, baseUrl: 'https://test.invalid'));
     addTearDown(engine.dispose);
     await engine.pair('ABCDEF123456', '246810');
     expect(engine.merchantTotal, 2500);
@@ -345,5 +402,4 @@ void main() {
     expect(engine.merchantTotal, 2500);
     expect(engine.find('intent-1')!.status, SaleStatus.paid);
   });
-
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
+import type { KycStatus } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../src/lib/prisma';
 import { createApp } from '../src/app';
@@ -15,6 +16,13 @@ import {
   loadTerminalIntent, lockTerminal, lookupTerminalBill, pairTerminal, revokeTerminalPairing,
   simulateTerminalPayment, unlockTerminal,
 } from '../src/modules/pos/pos.service';
+
+// Exercise the deployed verified policy even when the test runner's global simulator is
+// open. This module-scoped override leaves Personal payment policy/environment unchanged.
+vi.mock('../src/config/env', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/config/env.js')>();
+  return { ...actual, env: { ...actual.env, POS_SIMULATED_RAILS: 'verified' } };
+});
 
 // Only the user identity boundary is mocked. Merchant permissions, terminal authentication,
 // route validation, database concurrency, shared transactions and ledger postings are real.
@@ -37,14 +45,18 @@ const fixedReference = () => `990${String(Math.floor(Math.random() * 1_000_000))
 let server: Server;
 let base: string;
 
-async function user() {
-  return prisma.user.create({ data: { email: `pos-test-${randomUUID()}@example.invalid`, status: 'ACTIVE', kycStatus: 'APPROVED', kycTier: 'TIER_2' } });
+async function user(kycStatus: KycStatus = 'APPROVED') {
+  return prisma.user.create({ data: { email: `pos-test-${randomUUID()}@example.invalid`, status: 'ACTIVE', kycStatus, kycTier: kycStatus === 'APPROVED' ? 'TIER_2' : 'TIER_0' } });
 }
-async function fixture() {
-  const owner = await user();
-  const business = await prisma.business.create({ data: { ownerId: owner.id, merchantCode: `SPPOS${randomUUID().slice(0, 8)}`, legalName: 'POS integration test', tradingName: 'Connected test shop', kycStatus: 'APPROVED' } });
+async function merchantDevice(ownerKycStatus: KycStatus = 'NOT_STARTED', businessKycStatus: KycStatus = 'APPROVED') {
+  const owner = await user(ownerKycStatus);
+  const business = await prisma.business.create({ data: { ownerId: owner.id, merchantCode: `SPPOS${randomUUID().slice(0, 8)}`, legalName: 'POS integration test', tradingName: 'Connected test shop', kycStatus: businessKycStatus } });
   const outlet = await createOutlet(business.id, { name: 'Counter A' });
   const device = await createDevice(business.id, { outletId: outlet.id, kind: 'TERMINAL', label: 'Terminal A' });
+  return { owner, business, outlet, device };
+}
+async function fixture() {
+  const { owner, business, outlet, device } = await merchantDevice();
   const pairing = await issueTerminalPairing(business.id, device.id, owner.id);
   const enrollment = await pairTerminal(pairing.code, PIN);
   const context = await authenticateTerminal(auth(enrollment.sessionToken));
@@ -71,6 +83,42 @@ describe.skipIf(!hasDb)('paired terminal → shared merchant ledger (database)',
   afterAll(async () => {
     if (server) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await prisma.$disconnect();
+  });
+
+  it('recognizes approved business verification without requiring or changing the owner’s Personal KYC', async () => {
+    const f = await fixture();
+    expect(f.owner.kycStatus).toBe('NOT_STARTED');
+    const payment = await createTerminalPayment(f.context, { amount: '3500', rail: 'QR' }, randomUUID());
+    expect((await simulateTerminalPayment(f.context, payment.id, 'APPROVE')).status).toBe('SUCCEEDED');
+    expect(await balance(f.business.id)).toBe(minor(3500));
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: f.owner.id } })).toMatchObject({ kycStatus: 'NOT_STARTED', kycTier: 'TIER_0' });
+    expect(await prisma.kycSubmission.count({ where: { userId: f.owner.id } })).toBe(0);
+  });
+
+  it('does not substitute an approved person for an unapproved merchant business', async () => {
+    for (const status of ['NOT_STARTED', 'PENDING', 'REJECTED'] as const) {
+      const f = await merchantDevice('APPROVED', status);
+      await expect(issueTerminalPairing(f.business.id, f.device.id, f.owner.id)).rejects.toMatchObject({ code: 'BUSINESS_VERIFICATION_REQUIRED', status: 403 });
+      expect(await prisma.posTerminalCredential.findUnique({ where: { deviceId: f.device.id } })).toBeNull();
+    }
+  });
+
+  it('rechecks revoked business approval at enrollment, unlock and use, including a pending payment decision', async () => {
+    const f = await fixture();
+    const payment = await createTerminalPayment(f.context, { amount: '6000', rail: 'QR' }, randomUUID());
+    const outstandingCode = await issueTerminalPairing(f.business.id, f.device.id, f.owner.id);
+    await prisma.business.update({ where: { id: f.business.id }, data: { kycStatus: 'REJECTED' } });
+    const blocked = { code: 'BUSINESS_VERIFICATION_REQUIRED', status: 403 };
+    await expect(issueTerminalPairing(f.business.id, f.device.id, f.owner.id)).rejects.toMatchObject(blocked);
+    await expect(pairTerminal(outstandingCode.code, PIN)).rejects.toMatchObject(blocked);
+    await expect(unlockTerminal(auth(f.enrollment.deviceToken), PIN)).rejects.toMatchObject(blocked);
+    await expect(authenticateTerminal(auth(f.enrollment.sessionToken))).rejects.toMatchObject(blocked);
+    await expect(createTerminalPayment(f.context, { amount: '1000', rail: 'QR' }, randomUUID())).rejects.toMatchObject(blocked);
+    await expect(simulateTerminalPayment(f.context, payment.id, 'APPROVE')).rejects.toMatchObject(blocked);
+    expect((await request('/v1/pos/payments', { token: f.enrollment.sessionToken })).response.status).toBe(403);
+    expect((await prisma.paymentIntent.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('CREATED');
+    expect(await prisma.paymentAttempt.count({ where: { intentId: payment.id } })).toBe(0);
+    expect(await balance(f.business.id)).toBe(0n);
   });
 
   it('consumes pairing once, replaces enrollment, stores only hashes and omits secrets from merchant responses', async () => {
