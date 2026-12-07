@@ -312,6 +312,8 @@ export interface PayMerchantInput {
   idempotencyKey: string;
   qrCodeId?: string;
   description?: string;
+  /** Internal verified bill obligation supplied by bills.service, never accepted from a client body. */
+  bill?: { inquiryId: string; billerId: string; reference: string; amountType: 'FIXED' | 'VARIABLE' };
 }
 
 /** Consumer -> merchant payment (e.g. after scanning a SurePesa QR code). */
@@ -358,6 +360,7 @@ export async function payMerchant(input: PayMerchantInput): Promise<Transaction>
       fee,
       qrCodeId: input.qrCodeId,
       description: input.description ?? business.tradingName,
+      metadata: input.bill ? { kind: 'BILL_PAYMENT', billInquiryId: input.bill.inquiryId, billerId: input.bill.billerId, billReference: input.bill.reference, billAmountType: input.bill.amountType } : undefined,
     },
     actor,
   );
@@ -366,6 +369,30 @@ export async function payMerchant(input: PayMerchantInput): Promise<Transaction>
     settle(
       txn,
       async (tx) => {
+        if (input.bill?.amountType === 'FIXED') {
+          // The same obligation can be looked up by Personal, PushBill, USSD and POS.
+          // Serialize the settlement claim with terminals, inside the existing ledger transaction.
+          await tx.$queryRaw`SELECT id FROM billers WHERE id = ${input.bill.billerId}::uuid FOR UPDATE`;
+          const paidBill = await tx.billPayment.findFirst({ where: { billerId: input.bill.billerId, reference: input.bill.reference, transactionId: { not: txn.id } } });
+          const paidTransaction = await tx.transaction.findFirst({ where: {
+            id: { not: txn.id }, status: 'SUCCESS',
+            AND: [
+              { metadata: { path: ['kind'], equals: 'BILL_PAYMENT' } },
+              { metadata: { path: ['billerId'], equals: input.bill.billerId } },
+              { metadata: { path: ['billReference'], equals: input.bill.reference } },
+            ],
+          } });
+          const terminalClaim = await tx.paymentIntent.findFirst({ where: {
+            status: { in: ['PENDING', 'SUCCEEDED'] },
+            AND: [
+              { metadata: { path: ['kind'], equals: 'POS_TERMINAL_SANDBOX' } },
+              { metadata: { path: ['decision'], equals: 'APPROVE' } },
+              { metadata: { path: ['billReference'], equals: input.bill.reference } },
+              { metadata: { path: ['destinationBusinessId'], equals: business.id } },
+            ],
+          } });
+          if (paidBill || paidTransaction || terminalClaim) throw new PaymentRejectedError('BILL_ALREADY_PAID', 'This fixed bill has already been paid or is being paid');
+        }
         // Claimed in the same DB transaction that moves the money: two payments racing for one
         // dynamic code cannot both succeed, and a payment that fails leaves the code unused.
         await tx.$queryRaw`SELECT id FROM businesses WHERE id = ${business.id}::uuid FOR UPDATE`;

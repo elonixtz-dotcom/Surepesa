@@ -1,27 +1,44 @@
-# SurePesa POS · standalone fourth application
+# SurePesa POS · dedicated terminal (0.3)
 
-Permanent product directory for the dedicated lightweight terminal. Flutter web presentation pilot first; native Android project generation, approved manufacturer SDKs and physical devices follow. No application or environment is connected to real payment rails by this pilot.
+Flutter web terminal for the SurePesa **test environment**. It connects to the existing shared API, merchant workspace and ledger after merchant-issued enrollment. No real provider is contacted and no real money is moved. Unpaired preview mode remains available and is clearly marked: its payments never appear in a merchant account.
 
-## Run
+## Run and verify
+
 ```sh
 cd pos
 flutter pub get
-flutter run -d chrome
 flutter test
-flutter build web --release
+flutter build web --release --no-web-resources-cdn
 ```
-The web deployment root, if later configured and approved, is `pos/`. Do not use the personal-app Vercel project.
 
-## Pilot features
-- Six-digit demo terminal PIN setup and unlock (no email or account login), large whole-TZS keypad, Collect/Activity/Shift/Settings navigation. QR opens after a short preparation animation from the payment method selection.
-- External mobile money choices M-Pesa, Mixx by Yas, Airtel Money and HaloPesa. Only synthetic test numbers 0700000001–0700000009 are accepted; no network calls or PINs.
-- Non-payable sample QR, card and bank placeholders, optional Live PushBill simulation.
-- Separate verified sample bill destination for GePG/school fees; bill collections excluded from merchant totals.
-- Explicit simulator approval/decline, pending survives navigation, duplicate initiation key protection, demo receipt copy, terminal lock and shift totals.
-- Demo PIN and data exist only in memory and reset on app restart. Do not use a real password. This is not production security. No printer or certified card-reader SDK yet.
+The dedicated Vercel project root is `pos/`. Its `/v1/*` rewrite points to the same `surepesa-api.vercel.app` service as the merchant portal. For local development with a different API, pass `--dart-define=POS_API_BASE_URL=https://your-test-api.example` to `flutter run` or `flutter build`. This value is a public API origin, never a token. Local cross-origin requests require the API's existing CORS allowlist to include the development origin.
 
-## Next implementation gate
-Replace the local engine with an authenticated adapter to the existing shared API, not a new financial system. Register/activate devices through merchant-administered, expiring one-time pairing and bind cashier, business and outlet server-side. Everyday access uses PIN-only unlock of an enrolled device, with server-side verification, attempt limits, scoped short-lived sessions and revocation. Never reuse personal email sign-in at the till. The merchant dashboard manages enrollment and reads shared API activity; it is not a transaction server. The POS remains usable as an independent offline demo until the authorized API adapter is implemented. Reuse existing payment intent creation and status endpoints, implement provider-selected external collection safely, reconcile late outcomes and use server-side idempotency. Never store external wallet PINs, card PINs or full card details. Use backend-derived method capabilities, certified SDKs and approved provider arrangements. Bill payments require separate verified biller routing. Merchant receives scoped near-real-time ledger activity; Admin receives authorized oversight and exceptions. FCM is an alert transport, never proof of payment. Native Android packaging, device/SDK compatibility, real TANQR, payment rail integrations, operational acceptance and regulated rollout are separate gates. NBC custody remains future, subject to agreement.
+## Merchant connection and test payment
 
-## Refined terminal experience (0.2)
-Pearl and graphite visual identity, separated amount/method/provider/details/preparation steps, reduced-motion-aware transitions, compact status animation, and concise product wording. Test-mode indicator remains visible. QR and receipts are explicitly non-payable/test-only. No card or external-wallet PINs are collected. Provider artwork is identification only, not a claim of commercial acceptance. Card network vectors are versioned; the reviewed raster artwork is fetched and bundled by fetch-brand-assets.sh (fallback: provider name). Run that script before local build/testing. See assets/brands/ATTRIBUTION.md. The current simulation data is still in-memory, not production offline persistence.
+1. In Merchant → Enterprise → POS devices, register/select an active terminal and generate a short-lived pairing code. Its business, outlet and cashier are assigned on the server.
+2. On the terminal, choose **Connect merchant**, enter that code and set a six-digit test PIN. Repeat digits and counting sequences are rejected by the API.
+3. Enter a whole-TZS amount, choose a method/provider, and continue. The shared API creates one pending test payment with a stable idempotency key.
+4. Choose **Simulate approval** or **Simulate decline**. The terminal waits for the server result. Approved collections use the shared ledger and appear in the merchant's activity and totals; pending/failed outcomes do not count as revenue.
+5. Merchant and terminal refresh status automatically. Terminal polling is every four seconds while its session is unlocked. A merchant suspension, revoked enrollment, expired session or authorization failure stops new terminal actions.
+
+Only the enrolled device credential and terminal label are remembered in this browser's site storage. The PIN is never stored by the client; the daily session token exists only in memory. Reloading requires a PIN unlock. Merchant revocation/re-pairing invalidates an old device. **Forget this terminal on this browser** removes its local enrollment; it does not delete merchant payment history. Production native deployment requires OS-backed credential storage and device controls.
+
+## Bill quick menu
+
+**Pay bills** opens a bottom sheet above Collect without losing the entered amount. The menu has an automatic control-number lookup and the actual server biller catalogue. Government/GePG, TANESCO LUKU, and DAWASA water are in the existing sandbox catalogue; no NWASA integration is claimed.
+
+Reference entry and verified bill details stay in the sheet. The amount and beneficiary come from the shared inquiry API. Fixed amounts are read-only; variable prepaid amounts must be within the returned limits. Continue opens the existing guided payment flow with that verified inquiry. The backend credits the biller destination, and merchant sales totals exclude biller collections. Unpaired preview can show the menu, but a merchant connection is required to look up and pay a bill.
+
+The sandbox provider accepts synthetic references according to its existing documented fixtures. For example, automatic control-number lookup uses `990123456789` for a government test bill; the biller's returned amount is authoritative. References ending `000` reject and `999` expire. These are test conventions, not real institution routing rules.
+
+## Interface and startup
+
+The approved pearl/graphite design and provider artwork remain. Text and outlines have stronger contrast; the sheet supports compact displays and keyboard scrolling. Guided amount/method/provider/details steps and reduced-motion behavior are preserved. Mobile numbers remain synthetic `0700000001`–`0700000009`; card/account/PIN details are never collected for external rails. QR codes and receipts remain explicitly non-payable/test-only.
+
+The build serves Flutter's CanvasKit rendering files from this same deployment with `--no-web-resources-cdn`. A startup recovery panel appears if the first Flutter frame has not arrived after 15 seconds, with reload and direct-opening actions. Framing protection remains enabled. An iframe-based simulator cannot embed this terminal; open its direct URL in the simulator's browser. The reported black screen has not been reproduced on the user's simulator, so these measures are not a claim of a confirmed simulator-specific fix.
+
+Provider artwork is identification only, not a claim of commercial acceptance. Card network vectors are versioned; `fetch-brand-assets.sh` fetches and bundles reviewed raster logos, with a readable provider-name fallback. See `assets/brands/ATTRIBUTION.md`.
+
+## Scope limits
+
+Physical Android packaging, certified card-reader/printer integrations, production hardware enrollment, real TANQR, live mobile money/bank authorization and NBC custody remain separate work. This version deliberately uses the existing shared backend and ledger instead of a second financial engine.

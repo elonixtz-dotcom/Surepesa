@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { prisma } from '../src/lib/prisma';
-import { deposit, reverseTransaction, sendMoney, withdraw } from '../src/services/payment.service';
+import { prisma, TX_OPTIONS } from '../src/lib/prisma';
+import { deposit, openTransaction, reverseTransaction, sendMoney, settle, SYSTEM, withdraw } from '../src/services/payment.service';
 import { reconcileLedger } from '../src/services/ledger.service';
 import { getOrCreateUserWallet } from '../src/services/wallet.service';
 
@@ -119,6 +119,45 @@ describe.skipIf(!hasDb)('payment engine (database)', () => {
     expect(results.filter((t) => t.status === 'FAILED')).toHaveLength(2);
     expect(await balanceOf(a.user.id)).toBe(TZS(10_000));
     expect(await balanceOf(b.user.id)).toBe(TZS(90_000));
+  });
+
+  it('can post balances while another transaction holds wallet foreign-key checks', async () => {
+    const a = await fundedUser(50_000);
+    const b = await fundedUser(0);
+    const source = await getOrCreateUserWallet(prisma, a.user.id, 'TZS');
+    const destination = await getOrCreateUserWallet(prisma, b.user.id, 'TZS');
+    const { txn } = await openTransaction({
+      type: 'P2P_TRANSFER', initiatorUserId: a.user.id, idempotencyKey: randomUUID(),
+      sourceWalletId: source.id, destinationWalletId: destination.id,
+      amount: TZS(10_000), currencyCode: 'TZS',
+    }, SYSTEM);
+    let acquired!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { acquired = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    // Foreign-key checks on concurrent transaction inserts hold KEY SHARE locks until
+    // commit. Hold them deliberately so this catches the regression without timing luck.
+    const holder = prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM wallets WHERE id = ANY(${[source.id, destination.id]}::uuid[]) FOR KEY SHARE`;
+      acquired();
+      await released;
+    }, TX_OPTIONS);
+    await ready;
+    try {
+      const done = await settle(txn, async tx => {
+        await tx.$executeRawUnsafe("SET LOCAL lock_timeout = '750ms'");
+        return [
+          { walletId: source.id, amount: -txn.amount, entryType: 'PRINCIPAL' },
+          { walletId: destination.id, amount: txn.amount, entryType: 'PRINCIPAL' },
+        ];
+      }, SYSTEM);
+      expect(done.status).toBe('SUCCESS');
+    } finally {
+      release();
+      await holder;
+    }
+    expect(await balanceOf(a.user.id)).toBe(TZS(40_000));
+    expect(await balanceOf(b.user.id)).toBe(TZS(10_000));
   });
 
   it('reverses a successful payment and returns the money', async () => {

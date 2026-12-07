@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:surepesa_pos/main.dart';
+import 'package:surepesa_pos/pos_engine.dart';
 
 void setTerminalSize(WidgetTester tester, Size size) {
   tester.view.physicalSize = size;
@@ -48,9 +49,11 @@ Future<void> waitForAuthorization(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('guided QR flow preserves explicit test safeguards', (tester) async {
+  testWidgets('guided QR flow preserves explicit test safeguards', (
+    tester,
+  ) async {
     setTerminalSize(tester, const Size(390, 844));
-    await tester.pumpWidget(const SurePesaPos());
+    await tester.pumpWidget(SurePesaPos(engine: PosEngine()));
     await activate(tester);
     expect(find.text('Scan to pay'), findsNothing);
     await amount(tester, '2500');
@@ -68,9 +71,11 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('compact terminal requires PIN and rejects incorrect unlock', (tester) async {
+  testWidgets('compact terminal requires PIN and rejects incorrect unlock', (
+    tester,
+  ) async {
     setTerminalSize(tester, const Size(320, 640));
-    await tester.pumpWidget(const SurePesaPos());
+    await tester.pumpWidget(SurePesaPos(engine: PosEngine()));
     expect(find.byType(TextField), findsNothing);
     await activate(tester);
     await tester.tap(find.byTooltip('Lock terminal'));
@@ -86,9 +91,11 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('mobile money separates provider and phone steps', (tester) async {
+  testWidgets('mobile money separates provider and phone steps', (
+    tester,
+  ) async {
     setTerminalSize(tester, const Size(390, 844));
-    await tester.pumpWidget(const SurePesaPos());
+    await tester.pumpWidget(SurePesaPos(engine: PosEngine()));
     await activate(tester);
     await amount(tester, '1200');
     await tapText(tester, 'Mobile money');
@@ -109,9 +116,11 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('provider selection can go back without creating a payment', (tester) async {
+  testWidgets('provider selection can go back without creating a payment', (
+    tester,
+  ) async {
     setTerminalSize(tester, const Size(390, 844));
-    await tester.pumpWidget(const SurePesaPos());
+    await tester.pumpWidget(SurePesaPos(engine: PosEngine()));
     await activate(tester);
     await amount(tester, '3000');
     await tapText(tester, 'Card');
@@ -127,6 +136,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('TZS 3,000'), findsOneWidget);
     expect(find.textContaining('pending payments'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('bill menu stays above Collect and keeps the entered amount', (
+    tester,
+  ) async {
+    setTerminalSize(tester, const Size(390, 844));
+    await tester.pumpWidget(SurePesaPos(engine: PosEngine()));
+    await activate(tester);
+    await tapText(tester, '5');
+    await tester.pump();
+    await tapText(tester, 'Pay bills');
+    await tester.pumpAndSettle();
+    expect(find.byType(BillQuickSheet), findsOneWidget);
+    expect(find.byKey(const ValueKey('collect')), findsOneWidget);
+    expect(find.text('TZS 5'), findsOneWidget);
+    expect(find.text('Select biller'), findsNothing);
+    expect(find.text('GePG Government Bills'), findsOneWidget);
+    expect(find.text('TANESCO LUKU'), findsOneWidget);
+    expect(find.text('DAWASA Water'), findsOneWidget);
+    expect(find.text('TZS 50,000'), findsNothing);
+    await tapText(tester, 'GePG Government Bills');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '990123456789');
+    await tester.pump();
+    await tapText(tester, 'Check bill');
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Connect this terminal from Merchant'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Close bill menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('TZS 5'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

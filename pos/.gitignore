@@ -1,7 +1,2 @@
-.dart_tool/
-.flutter-plugins-dependencies
-build/
-android/local.properties
-**/key.properties
-**/*.jks
-**/*.keystore
+# Reviewed provider raster artwork is fetched reproducibly by fetch-brand-assets.sh.
+/assets/brands/*.png

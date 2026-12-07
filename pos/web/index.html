@@ -9,11 +9,47 @@
   <meta name="robots" content="noindex,nofollow">
   <title>SurePesa POS</title>
   <link rel="manifest" href="manifest.json">
-  <style>html,body{margin:0;background:#232c30;color:#e5edd9;font-family:system-ui,sans-serif} #boot{position:fixed;inset:0;display:grid;place-content:center;text-align:center;font-size:24px;font-weight:800;letter-spacing:-.8px} #boot span{font-size:12px;font-weight:500;letter-spacing:.5px;margin-top:8px}</style>
+  <style>
+    html,body{margin:0;background:#232c30;color:#e5edd9;font-family:system-ui,sans-serif}
+    #boot{position:fixed;inset:0;display:grid;place-content:center;text-align:center;padding:24px}
+    #boot h1{font-size:26px;font-weight:800;letter-spacing:-.8px;margin:0 0 10px}
+    #boot p{font-size:14px;line-height:1.5;max-width:360px;margin:6px auto}
+    #recovery{margin-top:20px}#recovery[hidden]{display:none}
+    #recovery button,#recovery a{display:inline-block;background:#e5edd9;color:#232c30;padding:12px 18px;border:0;border-radius:12px;text-decoration:none;font:600 14px system-ui;cursor:pointer;margin:6px}
+  </style>
 </head>
 <body>
-  <div id="boot">surepesa POS<span>Preparing terminal · Test mode</span></div>
-  <script>window.addEventListener('flutter-first-frame',()=>document.getElementById('boot')?.remove());</script>
+  <div id="boot" role="status" aria-live="polite">
+    <h1>surepesa POS</h1>
+    <p id="boot-message">Preparing terminal · Test mode</p>
+    <div id="recovery" hidden>
+      <p>The terminal is taking longer to open. Check your connection, then reload.</p>
+      <p>If a phone simulator stays blank, open the terminal directly in its browser.</p>
+      <button id="reload" type="button">Reload terminal</button>
+      <a id="standalone" target="_blank" rel="noopener">Open directly</a>
+    </div>
+  </div>
+  <noscript><p style="padding:24px;text-align:center">Enable JavaScript to open the SurePesa terminal.</p></noscript>
+  <script>
+    (() => {
+      let ready = false;
+      const showRecovery = () => {
+        if (ready) return;
+        const recovery = document.getElementById('recovery');
+        if (recovery) recovery.hidden = false;
+      };
+      const timer = window.setTimeout(showRecovery, 15000);
+      document.getElementById('reload').addEventListener('click', () => window.location.reload());
+      document.getElementById('standalone').href = window.location.href;
+      window.addEventListener('flutter-first-frame', () => {
+        ready = true;
+        window.clearTimeout(timer);
+        document.getElementById('boot')?.remove();
+      });
+      window.addEventListener('error', showRecovery);
+      window.addEventListener('unhandledrejection', showRecovery);
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

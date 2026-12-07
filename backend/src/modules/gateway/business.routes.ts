@@ -8,6 +8,7 @@ import { requireAuth } from '../../middleware/auth';
 import { maskPhone, minorUnitsOf } from '../../services/receipt.service';
 import { getOrCreateBusinessWallet } from '../../services/wallet.service';
 import { listWorkspaces, PERMISSIONS, requireBusinessRole } from './merchant-access';
+import { issueTerminalPairing, revokeTerminalPairing } from '../pos/pos.service';
 import {
   addTeamMember,
   API_SCOPES,
@@ -105,10 +106,13 @@ businessRouter.get('/:businessId/outlets', async (req, res) => {
   const access = await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.acceptPayments);
   const outlets = await prisma.outlet.findMany({
     where: { businessId: bid(req), ...(access.role === 'CASHIER' ? { id: access.outletId ?? '' } : {}) },
-    include: { devices: true },
+    include: { devices: { include: { terminalCredential: { select: { pairedAt: true, cashierUserId: true } } } } },
     orderBy: { createdAt: 'asc' },
   });
-  res.json({ items: outlets });
+  const cashierIds = [...new Set(outlets.flatMap(o => o.devices.map(d => d.terminalCredential?.cashierUserId).filter((id): id is string => Boolean(id))))];
+  const cashiers = await prisma.user.findMany({ where: { id: { in: cashierIds } }, select: { id: true, profile: { select: { firstName: true, lastName: true } } } });
+  const names = new Map(cashiers.map(c => [c.id, c.profile ? `${c.profile.firstName} ${c.profile.lastName}` : 'Assigned cashier']));
+  res.json({ items: outlets.map(o => ({ ...o, devices: o.devices.map(({ terminalCredential, ...d }) => ({ ...d, pairedAt: terminalCredential?.pairedAt ?? null, cashierName: terminalCredential?.cashierUserId ? names.get(terminalCredential.cashierUserId) ?? null : null })) })) });
 });
 
 businessRouter.post('/:businessId/outlets', async (req, res) => {
@@ -131,6 +135,17 @@ businessRouter.post('/:businessId/devices/:deviceId/status', async (req, res) =>
   await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.manageBusiness);
   const { status } = z.object({ status: z.enum(['ACTIVE', 'SUSPENDED', 'RETIRED']) }).parse(req.body);
   res.json(await setDeviceStatus(bid(req), z.string().uuid().parse(req.params.deviceId), status));
+});
+
+businessRouter.post('/:businessId/devices/:deviceId/pairing', async (req, res) => {
+  const input = z.object({ cashierUserId: z.string().uuid().optional() }).strict().parse(req.body ?? {});
+  res.set('Cache-Control', 'no-store');
+  res.status(201).json(await issueTerminalPairing(bid(req), z.string().uuid().parse(req.params.deviceId), req.user!.id, input.cashierUserId));
+});
+
+businessRouter.delete('/:businessId/devices/:deviceId/pairing', async (req, res) => {
+  await revokeTerminalPairing(bid(req), z.string().uuid().parse(req.params.deviceId), req.user!.id);
+  res.status(204).end();
 });
 
 /** Ring up a sale on a terminal / smartphone POS: returns the checkout link and a TANQR. */

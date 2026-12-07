@@ -283,6 +283,8 @@ model User {
   merchantMemberships   MerchantMember[]
   paymentAttempts       PaymentAttempt[]
   approvalRequests      ApprovalRequest[]            @relation("ApprovalSubjectUser")
+  posTerminalAssignments PosTerminalCredential[]      @relation("PosTerminalCashier")
+  posPairingAssignments  PosTerminalCredential[]      @relation("PosPairingCashier")
 
   @@map("users")
 }
@@ -1870,12 +1872,14 @@ model BillInquiry {
   failureReason   String?           @map("failure_reason")
   // sha256 of the verified fields; a re-inquiry with a different fingerprint means the bill changed.
   fingerprint     String?
+  posDeviceId     String?           @map("pos_device_id") @db.Uuid
   createdAt       DateTime          @default(now()) @map("created_at")
 
   biller    Biller            @relation(fields: [billerId], references: [id])
   user      User              @relation(fields: [userId], references: [id])
   payments  BillPayment[]
   pushBills PushBillSession[]
+  posDevice PosDevice?         @relation(fields: [posDeviceId], references: [id])
 
   @@index([userId, createdAt])
   @@index([billerId, reference])
@@ -2095,9 +2099,34 @@ model PosDevice {
   business Business        @relation(fields: [businessId], references: [id])
   outlet   Outlet          @relation(fields: [outletId], references: [id])
   intents  PaymentIntent[]
+  terminalCredential PosTerminalCredential?
+  billInquiries BillInquiry[]
 
   @@index([businessId])
   @@map("pos_devices")
+}
+
+// Kept separate from PosDevice: ordinary device/outlet responses must never contain secrets.
+model PosTerminalCredential {
+  deviceId          String    @id @map("device_id") @db.Uuid
+  deviceTokenHash   String?   @unique @map("device_token_hash")
+  pinHash           String?   @map("pin_hash")
+  pinAttempts       Int       @default(0) @map("pin_attempts")
+  pinLockedUntil    DateTime? @map("pin_locked_until")
+  sessionTokenHash  String?   @unique @map("session_token_hash")
+  sessionExpiresAt  DateTime? @map("session_expires_at")
+  cashierUserId     String?   @map("cashier_user_id") @db.Uuid
+  pairedAt          DateTime? @map("paired_at")
+  pairingCodeHash   String?   @unique @map("pairing_code_hash")
+  pairingExpiresAt  DateTime? @map("pairing_expires_at")
+  pairingCashierId  String?   @map("pairing_cashier_id") @db.Uuid
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  device PosDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  cashier User? @relation("PosTerminalCashier", fields: [cashierUserId], references: [id], onDelete: Restrict)
+  pairingCashier User? @relation("PosPairingCashier", fields: [pairingCashierId], references: [id], onDelete: Restrict)
+
+  @@map("pos_terminal_credentials")
 }
 
 // ──────────────────────────── Online gateway ────────────────────────────
@@ -2121,6 +2150,7 @@ enum PaymentIntentChannel {
 enum PaymentAttemptMethod {
   WALLET // payer signed in to SurePesa and paid from their wallet
   MOBILE_MONEY // external payer, no SurePesa account (simulated collection)
+  POS_SIMULATED // explicit terminal test decision; selected rail/provider lives on intent metadata
 }
 
 enum PaymentAttemptStatus {
