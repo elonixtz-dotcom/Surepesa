@@ -46,12 +46,12 @@ void main() {
   });
   test('bills use verified sample amount and separate totals', () {
     final a = engine.start(key: 'bill', amount: 50000, rail: Rail.qr,
-      purpose: SalePurpose.bill, bill: 'GePG demo bill');
+      purpose: SalePurpose.bill, bill: 'GePG');
     engine.resolve(a.id, SaleStatus.paid);
     expect(engine.billTotal, 50000);
     expect(engine.merchantTotal, 0);
     expect(() => engine.start(key: 'bad', amount: 5, rail: Rail.qr,
-      purpose: SalePurpose.bill, bill: 'GePG demo bill'), throwsArgumentError);
+      purpose: SalePurpose.bill, bill: 'GePG'), throwsArgumentError);
   });
   test('demo PIN is required and wrong PIN does not unlock', () {
     final fresh = PosEngine();

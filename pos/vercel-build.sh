@@ -8,6 +8,10 @@ export PATH="$FLUTTER_DIR/bin:$PATH"
 cd "$(dirname "$0")"
 flutter config --enable-web
 flutter --version
+bash fetch-brand-assets.sh
 flutter pub get
+if [ "${VERCEL:-0}" = "1" ]; then
+  flutter test
+fi
 flutter build web --release
 test -f build/web/index.html

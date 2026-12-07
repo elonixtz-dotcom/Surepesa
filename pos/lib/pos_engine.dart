@@ -6,7 +6,9 @@ enum SalePurpose { merchant, bill }
 
 const maxDemoAmount = 99999999;
 const demoNetworks = ['M-Pesa', 'Mixx by Yas', 'Airtel Money', 'HaloPesa'];
-const demoBills = {'GePG demo bill': 50000, 'Demo school fees': 75000};
+const cardNetworks = ['Visa', 'Mastercard', 'UnionPay'];
+const bankNetworks = ['CRDB Bank', 'Other bank'];
+const demoBills = {'GePG': 50000, 'School fees': 75000};
 String tzs(int amount) {
   final raw = amount.toString();
   return 'TZS ${raw.replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',')}';
@@ -117,10 +119,17 @@ class PosEngine extends ChangeNotifier {
         !RegExp(r'^070000000[1-9]$').hasMatch(testPhone ?? '')) {
       throw ArgumentError('Use a demo number (0700000001–0700000009).');
     }
-    final destination = purpose == SalePurpose.bill ? bill! : 'Demo Store · Till 01';
+    if (rail == Rail.card && network != null && !cardNetworks.contains(network)) {
+      throw ArgumentError('Unknown card network.');
+    }
+    if (rail == Rail.bank && network != null && !bankNetworks.contains(network)) {
+      throw ArgumentError('Unknown bank.');
+    }
+    final destination = purpose == SalePurpose.bill ? bill! : 'Mikocheni · Till 01';
     final channel = rail == Rail.mobileMoney
-        ? '$network · USSD push demo'
-        : railName(rail);
+        ? '$network · USSD push'
+        : network != null && (rail == Rail.card || rail == Rail.bank)
+          ? '$network · ${railName(rail)}' : railName(rail);
     final previous = _keys[key];
     if (previous != null) {
       final existing = _sales[previous]!;
