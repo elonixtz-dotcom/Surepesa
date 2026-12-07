@@ -58,7 +58,7 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
         const Text('Pick a destination. We check every number before any money moves.',
             style: TextStyle(color: SpColors.inkMuted, fontSize: 13)),
         const SizedBox(height: 18),
-        _Option(
+        OptionTile(
           index: 0,
           icon: Icons.account_balance_wallet_rounded,
           title: 'SurePesa account',
@@ -66,7 +66,7 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
           badge: 'Free',
           onTap: () => openPayFlow(context, PayFlow.send),
         ),
-        _Option(
+        OptionTile(
           index: 1,
           icon: Icons.cell_tower_rounded,
           title: 'Mobile networks',
@@ -84,7 +84,7 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
             child: _networksOpen ? const NetworkPicker() : const SizedBox(width: double.infinity),
           ),
         ),
-        _Option(
+        OptionTile(
           index: 2,
           icon: Icons.account_balance_rounded,
           title: 'Bank account',
@@ -92,7 +92,7 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
           badge: 'Soon',
           onTap: () => showComingSoon(context, 'Bank transfers'),
         ),
-        _Option(
+        OptionTile(
           index: 3,
           icon: Icons.gavel_rounded,
           title: 'GePG government payment',
@@ -101,7 +101,7 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
           onTap: _gepg,
         ),
         if (features.borderless)
-          _Option(
+          OptionTile(
             index: 4,
             icon: Icons.public_rounded,
             title: 'Send abroad',
@@ -109,91 +109,6 @@ class _SendMoneyScreenState extends State<SendMoneyScreen> {
             onTap: () => _push(const BorderlessScreen()),
           ),
       ],
-    );
-  }
-}
-
-/// One destination: a glass row with an icon chip, and optionally something opened below it.
-class _Option extends StatelessWidget {
-  const _Option({
-    required this.index,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-    this.badge,
-    this.trailing,
-    this.below,
-  });
-
-  final int index;
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-  final String? badge;
-  final Widget? trailing;
-  final Widget? below;
-
-  @override
-  Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: Duration(milliseconds: 380 + index * 70),
-      curve: Curves.easeOutCubic,
-      builder: (context, t, child) => Opacity(opacity: t, child: Transform.translate(offset: Offset(0, 16 * (1 - t)), child: child)),
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: SpCard(
-          padding: EdgeInsets.zero,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              InkWell(
-                onTap: onTap,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
-                  child: Row(children: [
-                    Container(
-                      width: 46,
-                      height: 46,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        gradient: const LinearGradient(colors: [SpColors.teal, SpColors.tealDark]),
-                      ),
-                      child: Icon(icon, color: Colors.white, size: 22),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Row(children: [
-                          Flexible(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15))),
-                          if (badge != null) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: SpColors.teal.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child:
-                                  Text(badge!, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: SpColors.tealDark)),
-                            ),
-                          ],
-                        ]),
-                        const SizedBox(height: 2),
-                        Text(subtitle, style: const TextStyle(fontSize: 12.5, color: SpColors.inkMuted)),
-                      ]),
-                    ),
-                    trailing ?? const Icon(Icons.chevron_right_rounded, color: SpColors.inkMuted),
-                  ]),
-                ),
-              ),
-              if (below != null) below!,
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
