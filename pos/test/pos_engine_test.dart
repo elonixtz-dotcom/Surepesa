@@ -3,7 +3,7 @@ import 'package:surepesa_pos/pos_engine.dart';
 
 void main() {
   late PosEngine engine;
-  setUp(() { engine = PosEngine()..activate(); });
+  setUp(() { engine = PosEngine()..unlock('246810'); });
   tearDown(() => engine.dispose());
 
   test('money formatting and bounded input', () {
@@ -53,12 +53,24 @@ void main() {
     expect(() => engine.start(key: 'bad', amount: 5, rail: Rail.qr,
       purpose: SalePurpose.bill, bill: 'GePG demo bill'), throwsArgumentError);
   });
+  test('demo PIN is required and wrong PIN does not unlock', () {
+    final fresh = PosEngine();
+    try {
+      expect(fresh.unlock('12'), isFalse);
+      expect(fresh.active, isFalse);
+      expect(fresh.unlock('246810'), isTrue);
+      fresh.lock();
+      expect(fresh.unlock('000000'), isFalse);
+      expect(fresh.active, isFalse);
+      expect(fresh.unlock('246810'), isTrue);
+    } finally { fresh.dispose(); }
+  });
   test('locking prevents new or resolved payments, does not discard pending', () {
     final a = engine.start(key: 'a', amount: 2000, rail: Rail.qr);
     engine.lock();
     expect(() => engine.start(key: 'b', amount: 3000, rail: Rail.qr), throwsStateError);
     expect(() => engine.resolve(a.id, SaleStatus.paid), throwsStateError);
-    engine.activate();
+    expect(engine.unlock('246810'), isTrue);
     expect(engine.find(a.id)!.status, SaleStatus.pending);
   });
 }

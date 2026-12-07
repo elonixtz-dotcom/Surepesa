@@ -58,7 +58,7 @@ class Brand extends StatelessWidget {
   const Brand({super.key, this.light = false});
   final bool light;
   @override
-  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
+  Widget build(BuildContext context) => FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Row(mainAxisSize: MainAxisSize.min, children: [
     Container(width: 36, height: 36, decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(12),
       gradient: const LinearGradient(colors: [Color(0xFF8CF0B4), Color(0xFF43B99A)]),
@@ -69,7 +69,7 @@ class Brand extends StatelessWidget {
     const SizedBox(width: 5),
     Text('POS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, letterSpacing: 1.8,
       color: light ? mint : green)),
-  ]);
+  ]));
 }
 
 class Glass extends StatelessWidget {
@@ -115,6 +115,8 @@ class _PosHomeState extends State<PosHome> {
   String digits = '';
   int attempt = 0;
   bool opening = false;
+  String terminalPin = '';
+  String? pinError;
   PosEngine get engine => widget.engine;
   int get amount => int.tryParse(digits) ?? 0;
 
@@ -133,13 +135,35 @@ class _PosHomeState extends State<PosHome> {
     });
   }
 
+  void pinTap(String key) {
+    tactile();
+    setState(() {
+      pinError = null;
+      if (key == 'back') {
+        if (terminalPin.isNotEmpty) terminalPin = terminalPin.substring(0, terminalPin.length - 1);
+      } else if (terminalPin.length < 6) {
+        terminalPin += key;
+      }
+    });
+  }
+
+  void unlockTerminal() {
+    final unlocked = engine.unlock(terminalPin);
+    setState(() {
+      terminalPin = '';
+      pinError = unlocked ? null : 'Incorrect demo PIN. Try again.';
+    });
+  }
+
   Future<void> openMethod(Rail rail, {String? bill}) async {
     if (opening || !engine.active || (bill == null && amount == 0)) return;
     opening = true;
     tactile();
     final saleAmount = bill == null ? amount : demoBills[bill]!;
     try {
-      final details = await showModalBottomSheet<MethodDetails>(
+      // QR needs no extra customer input or confirmation screen.
+      // It creates only a non-payable sample request, never a real charge.
+      final details = rail == Rail.qr ? const MethodDetails() : await showModalBottomSheet<MethodDetails>(
         context: context, isScrollControlled: true, showDragHandle: true,
         backgroundColor: paper,
         builder: (_) => MethodSheet(rail: rail, amount: saleAmount, bill: bill),
@@ -215,32 +239,66 @@ class _PosHomeState extends State<PosHome> {
     child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 850), child: child)),
   );
 
-  Widget activation() => Scaffold(body: SafeArea(child: Center(child: SingleChildScrollView(
-    padding: const EdgeInsets.all(22), child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 450),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Container(padding: const EdgeInsets.all(24), decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(30),
-          gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
-            colors: [deep, Color(0xFF164A40), Color(0xFF246957)])),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Brand(light: true), const SizedBox(height: 34),
-            const Text('Your till.\nEvery way to pay.', style: TextStyle(color: Colors.white,
-              fontSize: 35, height: 1.07, fontWeight: FontWeight.w900, letterSpacing: -1.6)),
-            const SizedBox(height: 14),
-            const Text('A dedicated payment acceptance terminal. Fast, clear and connected.',
-              style: TextStyle(color: mint, height: 1.45, fontSize: 15)),
-            const SizedBox(height: 26),
-            Glass(dark: true, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const SandboxTag(light: true), const SizedBox(height: 10),
-              const Text('Mikocheni · Demo Store', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-              const Text('Till 01 · Training environment', style: TextStyle(color: mint)),
+  Widget activation() => Scaffold(
+    backgroundColor: deep,
+    body: SafeArea(child: Center(child: SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 350),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Row(children: [Expanded(child: Brand(light: true)), SizedBox(width: 8), SandboxTag(light: true)]),
+          const SizedBox(height: 22),
+          Glass(dark: true, padding: const EdgeInsets.all(16), child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Icon(Icons.lock_outline_rounded, color: mint, size: 38),
+              const SizedBox(height: 9),
+              Text(engine.hasDemoPin ? 'Welcome back' : 'Set terminal PIN',
+                textAlign: TextAlign.center, style: const TextStyle(color: Colors.white,
+                  fontSize: 25, fontWeight: FontWeight.w900, letterSpacing: -.7)),
+              const SizedBox(height: 5),
+              const Text('Mikocheni · Demo Store · Till 01',
+                textAlign: TextAlign.center, style: TextStyle(color: mint, fontSize: 12)),
+              const SizedBox(height: 12),
+              Text(engine.hasDemoPin ? 'Enter your six-digit demo PIN.'
+                : 'Choose six digits for this demo session. Do not use a real PIN.',
+                textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFB7D3C5), fontSize: 12, height: 1.35)),
+              const SizedBox(height: 12),
+              Semantics(label: '${terminalPin.length} of 6 digits entered', child: Row(
+                mainAxisAlignment: MainAxisAlignment.center, children: [
+                for (var i = 0; i < 6; i++) Container(width: 14, height: 14,
+                  margin: const EdgeInsets.symmetric(horizontal: 7),
+                  decoration: BoxDecoration(shape: BoxShape.circle,
+                    color: i < terminalPin.length ? mint : Colors.transparent,
+                    border: Border.all(color: mint.withValues(alpha: .8)))),
+              ])),
+              const SizedBox(height: 8),
+              if (pinError != null) Text(pinError!, textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFFFFC7A9), fontSize: 12)),
+              const SizedBox(height: 8),
+              GridView.count(crossAxisCount: 3, shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 6, crossAxisSpacing: 6, mainAxisExtent: 49,
+                children: [
+                  for (final key in ['1','2','3','4','5','6','7','8','9','','0','back'])
+                    if (key.isEmpty) const SizedBox.shrink() else
+                    Material(color: Colors.white.withValues(alpha: .08), borderRadius: BorderRadius.circular(13),
+                      child: InkWell(key: ValueKey('pin-$key'), borderRadius: BorderRadius.circular(13),
+                        onTap: () => pinTap(key), child: Center(child: key == 'back'
+                          ? const Icon(Icons.backspace_outlined, color: Colors.white, size: 21)
+                          : Text(key, style: const TextStyle(color: Colors.white, fontSize: 23, fontWeight: FontWeight.w700))))),
+                ]),
+              const SizedBox(height: 13),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: mint, foregroundColor: deep),
+                onPressed: terminalPin.length == 6 ? unlockTerminal : null,
+                icon: const Icon(Icons.lock_open_rounded),
+                label: Text(engine.hasDemoPin ? 'Unlock terminal' : 'Activate demo terminal')),
             ])),
-          ])),
-        const SizedBox(height: 18),
-        const Text('This pilot uses simulated transactions only. No real funds, device enrollment or bank connections.', style: TextStyle(color: muted, height: 1.5)),
-        const SizedBox(height: 18),
-        FilledButton.icon(onPressed: engine.activate, icon: const Icon(Icons.bolt_rounded), label: Text(engine.shiftStarted == null ? 'Activate demo terminal' : 'Resume demo terminal')),
-      ]))))));
+          const SizedBox(height: 13),
+          const Text('Offline demonstration only. PIN and data reset when the app restarts. No real accounts, funds or device enrollment.',
+            textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFB7D3C5), fontSize: 11, height: 1.4)),
+        ])),
+    ))),
+  );
 
   Widget collect() => frame('collect', Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
     Row(children: [
@@ -282,7 +340,7 @@ class _PosHomeState extends State<PosHome> {
       const SizedBox(height: 14),
       Glass(dark: true, padding: const EdgeInsets.all(8), child: GridView.count(
         crossAxisCount: 3, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-        mainAxisSpacing: 5, crossAxisSpacing: 5, childAspectRatio: 2.15,
+        mainAxisSpacing: 5, crossAxisSpacing: 5, mainAxisExtent: 48,
         children: [for (final key in ['1','2','3','4','5','6','7','8','9','clear','0','back'])
           Material(color: Colors.white.withValues(alpha: .08), borderRadius: BorderRadius.circular(12),
             child: InkWell(borderRadius: BorderRadius.circular(12), onTap: () => keyTap(key),
@@ -303,7 +361,7 @@ class _PosHomeState extends State<PosHome> {
     if (amount == 0) const Padding(padding: EdgeInsets.only(bottom: 9),
       child: Text('Enter an amount to collect, or select Pay bills.', style: TextStyle(color: amber, fontSize: 12))),
     GridView.count(crossAxisCount: 2, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-      crossAxisSpacing: 8, mainAxisSpacing: 8, childAspectRatio: 1.35,
+      crossAxisSpacing: 8, mainAxisSpacing: 8, mainAxisExtent: 88,
       children: [
         methodTile(Icons.smartphone_rounded, 'Mobile money', 'USSD push demo', const Color(0xFFE1F3E7), () => openMethod(Rail.mobileMoney), amount > 0),
         methodTile(Icons.qr_code_2_rounded, 'Scan to pay', 'Demo QR', const Color(0xFFE4F1ED), () => openMethod(Rail.qr), amount > 0),
