@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:surepesa_pos/main.dart';
+import 'package:surepesa_pos/pos_design.dart';
 import 'package:surepesa_pos/pos_engine.dart';
 
 void setTerminalSize(WidgetTester tester, Size size) {
@@ -49,6 +50,8 @@ Future<void> waitForAuthorization(WidgetTester tester) async {
 }
 
 void main() {
+  ambientMotion =
+      false; // endless background loops would never let tests settle
   testWidgets('guided QR flow preserves explicit test safeguards', (
     tester,
   ) async {
