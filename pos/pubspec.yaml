@@ -1,0 +1,16 @@
+name: surepesa_pos
+description: SurePesa dedicated Android-ready POS simulation pilot.
+publish_to: 'none'
+version: 0.1.0+1
+environment:
+  sdk: ^3.6.0
+dependencies:
+  flutter:
+    sdk: flutter
+  qr_flutter: 4.1.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+flutter:
+  uses-material-design: true

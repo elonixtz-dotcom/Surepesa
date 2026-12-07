@@ -1,0 +1,9 @@
+{
+  "name": "SurePesa POS (Demo)",
+  "short_name": "SurePesa POS",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0A2529",
+  "theme_color": "#0A2529",
+  "description": "Simulation-only merchant payment terminal."
+}
