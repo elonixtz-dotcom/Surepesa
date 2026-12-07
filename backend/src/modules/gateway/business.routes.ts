@@ -6,7 +6,9 @@ import { businessDayLabel, businessDayRange } from '../../lib/business-day';
 import { fromMinorUnits, toMinorUnits } from '../../lib/money';
 import { requireAuth } from '../../middleware/auth';
 import { maskPhone, minorUnitsOf } from '../../services/receipt.service';
+import { PaymentSource, paymentSourceForRecord, paymentSourceTransactionInclude } from '../../services/payment-source.service';
 import { getOrCreateBusinessWallet } from '../../services/wallet.service';
+import { loadPaymentSourcePostingExport, loadPaymentSourceReport } from './payment-source-report.service';
 import { listWorkspaces, PERMISSIONS, requireBusinessRole } from './merchant-access';
 import { issueTerminalPairing, revokeTerminalPairing } from '../pos/pos.service';
 import {
@@ -364,6 +366,25 @@ const csvCell = (v: unknown) => {
   // Quote everything and neutralise spreadsheet formulas (CSV injection).
   return `"${(/^[=+\-@]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
 };
+// Server-produced signed decimal amounts must remain numeric in spreadsheets. Applying
+// text formula neutralisation to a negative refund would make SUM silently ignore it.
+const csvAmount = (value: unknown) => {
+  const amount = String(value);
+  if (!/^-?\d+(?:\.\d+)?$/.test(amount)) throw new Error('Invalid server-produced CSV amount');
+  return `"${amount}"`;
+};
+
+const transactionCsvHeader = ['created_at_utc', 'reference', 'type', 'status', 'direction', 'amount', 'fee', 'currency', 'description', 'provider_reference'];
+const sourceCsvHeader = ['payment_method', 'brand_code', 'brand_name', 'channel', 'entry_method', 'execution', 'processor'];
+const sourceCsvCells = (source: PaymentSource) => [source.method, source.brandCode, source.brandName, source.channel, source.entryMethod, source.execution, source.processor];
+
+/** Provider breakdown of actual collection postings; never an external bank settlement. */
+businessRouter.get('/:businessId/reports/payment-sources', async (req, res) => {
+  await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
+  const query = z.object({ from: z.string().optional(), to: z.string().optional() }).parse(req.query);
+  res.set('Cache-Control', 'private, no-store');
+  res.json(await loadPaymentSourceReport({ businessId: bid(req), ...query }));
+});
 
 /** Transactions CSV (brief §1 Merchant operations). Finance and owners only. */
 businessRouter.get('/:businessId/reports/reconciliation', async (req, res) => {
@@ -376,6 +397,22 @@ businessRouter.get('/:businessId/reports/reconciliation', async (req, res) => {
 });
 businessRouter.get('/:businessId/reports/transactions.csv', async (req, res) => {
   await requireBusinessRole(req.user!.id, bid(req), PERMISSIONS.viewFinance);
+  const { basis } = z.object({ basis: z.enum(['created', 'posted']).default('created') }).parse(req.query);
+  res.set('Cache-Control', 'private, no-store');
+  if (basis === 'posted') {
+    const query = z.object({ from: z.string().optional(), to: z.string().optional() }).parse(req.query);
+    const rows = await loadPaymentSourcePostingExport({ businessId: bid(req), ...query });
+    const header = [...transactionCsvHeader, 'posted_at_utc', 'wallet_posting_amount', ...sourceCsvHeader];
+    const lines = rows.map(row => [
+      row.createdAt.toISOString(), row.reference, row.type, row.status, row.direction, row.amount,
+      row.fee, row.currency, row.description, row.providerReference,
+      row.postedAt.toISOString(), row.walletPostingAmount, ...sourceCsvCells(row.paymentSource),
+    ].map((value, index) => [5, 6, 11].includes(index) ? csvAmount(value) : csvCell(value)).join(','));
+    res.setHeader('content-type', 'text/csv; charset=utf-8');
+    res.setHeader('content-disposition', `attachment; filename="surepesa-collection-postings-${bid(req).slice(0, 8)}.csv"`);
+    res.send([header.join(','), ...lines].join('\r\n'));
+    return;
+  }
   const { from, to } = range.parse(req.query);
   const wallet = await getOrCreateBusinessWallet(prisma, bid(req), CURRENCY);
   const rows = await prisma.transaction.findMany({
@@ -385,9 +422,14 @@ businessRouter.get('/:businessId/reports/transactions.csv', async (req, res) => 
     },
     orderBy: { createdAt: 'asc' },
     take: 10_000,
+    include: {
+      ...paymentSourceTransactionInclude,
+      paymentMethod: { select: { type: true, provider: true } },
+      sourceWallet: { select: { userId: true, card: { select: { brand: true } } } },
+    },
   });
   const units = await minorUnitsOf(CURRENCY);
-  const header = ['created_at_utc', 'reference', 'type', 'status', 'direction', 'amount', 'fee', 'currency', 'description', 'provider_reference'];
+  const header = [...transactionCsvHeader, ...sourceCsvHeader];
   const lines = rows.map((t) =>
     [
       t.createdAt.toISOString(),
@@ -400,8 +442,9 @@ businessRouter.get('/:businessId/reports/transactions.csv', async (req, res) => 
       t.currencyCode,
       t.description,
       t.providerReference,
+      ...sourceCsvCells(paymentSourceForRecord(t)),
     ]
-      .map(csvCell)
+      .map((value, index) => [5, 6].includes(index) ? csvAmount(value) : csvCell(value))
       .join(','),
   );
   res.setHeader('content-type', 'text/csv; charset=utf-8');

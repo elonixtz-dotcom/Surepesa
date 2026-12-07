@@ -1,4 +1,4 @@
-import type { MerchantOverview, Money, PaymentRequest, Receipt } from '../lib/types';
+import type { CollectionTotals, MerchantOverview, MerchantPaymentSources, Money, PaymentRequest, PaymentSource, Receipt } from '../lib/types';
 import real from './overview.json';
 
 /**
@@ -49,7 +49,13 @@ function busy(base: MerchantOverview): MerchantOverview {
   return {
     ...base,
     business: { ...base.business, kycStatus: 'APPROVED', balance: tzs(1_284_350) },
-    onboarding: { steps: base.onboarding.steps.map((s) => ({ ...s, done: true, detail: 'Complete' })), done: 4, total: 4 },
+    onboarding: {
+      steps: base.onboarding.steps.map((s) => s.key === 'payout'
+        ? { ...s, required: false, available: false, done: false, detail: 'Business payout linking is not available yet' }
+        : { ...s, required: s.key !== 'first_payment', available: true, done: true, detail: s.key === 'first_payment' ? 'Received' : 'Complete', ...(s.key === 'verification' ? { state: 'APPROVED' as const } : {}) }),
+      done: 2,
+      total: 2,
+    },
     stats: { volume30d: tzs(2_118_400), volumePrev30d: tzs(1_742_900), payments30d: 186, customers: 94, successRate30d: 0.968 },
     daily,
     recent,
@@ -62,13 +68,14 @@ function fresh(base: MerchantOverview): MerchantOverview {
     ...base,
     business: { ...base.business, kycStatus: 'NOT_STARTED', balance: tzs(0) },
     onboarding: {
-      steps: base.onboarding.steps.map((s) =>
-        s.key === 'payout' || s.key === 'first_payment'
-          ? { ...s, done: false, detail: s.key === 'payout' ? 'Link the mobile money account you withdraw to' : 'Share your till number or a payment request' }
-          : s,
-      ),
+      steps: base.onboarding.steps.map((s) => ({ ...s, done: false,
+        required: s.key === 'details' || s.key === 'verification', available: s.key !== 'payout',
+        detail: s.key === 'payout' ? 'Business payout linking is not available yet'
+          : s.key === 'first_payment' ? 'Optional: try a test payment request' : s.detail,
+        ...(s.key === 'verification' ? { state: 'NOT_STARTED' as const } : {}),
+      })),
       done: 0,
-      total: 4,
+      total: 2,
     },
     stats: { volume30d: tzs(0), volumePrev30d: tzs(0), payments30d: 0, customers: 0, successRate30d: null },
     daily: base.daily.map((d) => ({ ...d, count: 0, volume: tzs(0) })),
@@ -95,4 +102,50 @@ export async function demoPaymentRequest(merchantCode: string, amount: string): 
     expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
     payload: `00020101021226330014TZ.CO.SUREPESA0109${merchantCode}5204599953038345405${amount}5802TZ5922Mama Ntilie Restaurant6013Dar es Salaam62240520DEMO0000000000000000063041A2B`,
   };
+}
+
+const emptyCollections = (): CollectionTotals => ({
+  settledCount: 0, gross: '0.00', refundCount: 0, refunds: '0.00',
+  reversalCount: 0, reversals: '0.00', net: '0.00',
+});
+
+/** Explicit demo-mode illustration. Connected reports always use the ledger API. */
+export async function demoPaymentSources(_businessId: string, input: { from?: string; to?: string } = {}): Promise<MerchantPaymentSources> {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date());
+  const shift = (day: string, days: number) => new Date(Date.parse(day + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10);
+  const to = input.to || today;
+  const from = input.from || shift(to, -29);
+  const validDay = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day + 'T00:00:00Z')) && shift(day, 0) === day;
+  if (!validDay(from) || !validDay(to) || from > to || (Date.parse(to) - Date.parse(from)) / 86_400_000 >= 366) {
+    throw new Error('Choose a valid date range of up to 366 days.');
+  }
+  const days: MerchantPaymentSources['days'] = [];
+  for (let day = from; day <= to; day = shift(day, 1)) days.push({ day, ...emptyCollections() });
+  const report: MerchantPaymentSources = {
+    period: { from, to, timeZone: 'Africa/Dar_es_Salaam' }, currency: 'TZS',
+    mode: 'SIMULATED_LEDGER', bankStatementConnected: false, walletBalance: '0.00',
+    summary: emptyCollections(), sources: [], days,
+  };
+  if (variant() !== 'busy') return report;
+  const sample: [PaymentSource['method'], string, string, number, number, number][] = [
+    ['MOBILE_MONEY', 'MPESA_TZ', 'M-Pesa', 70, 900000, 14000],
+    ['MOBILE_MONEY', 'YAS_TZ', 'Mixx by Yas', 45, 510000, 0],
+    ['MOBILE_MONEY', 'AIRTEL_TZ', 'Airtel Money', 25, 220000, 0],
+    ['CARD', 'VISA', 'Visa', 26, 300000, 0],
+    ['CARD', 'MASTERCARD', 'Mastercard', 10, 110000, 0],
+    ['BANK', 'CRDB', 'CRDB Bank', 10, 78400, 0],
+  ];
+  report.walletBalance = '1284350.00';
+  sample.forEach(([method, brandCode, brandName, settledCount, gross, refunds], index) => {
+    const day = days.find(row => row.day === shift(today, -index));
+    if (!day) return;
+    const totals: CollectionTotals = { settledCount, gross: gross.toFixed(2), refundCount: refunds ? 2 : 0,
+      refunds: refunds.toFixed(2), reversalCount: 0, reversals: '0.00', net: (gross - refunds).toFixed(2) };
+    report.sources.push({ key: brandCode + ':SIMULATED', source: { method, brandCode, brandName, execution: 'SIMULATED', processor: 'SIMULATED' }, channels: ['POS'], entryMethods: [], ...totals });
+    Object.assign(day, totals);
+    report.summary.settledCount += settledCount;
+    report.summary.refundCount += totals.refundCount;
+    for (const field of ['gross', 'refunds', 'net'] as const) report.summary[field] = (Number(report.summary[field]) + Number(totals[field])).toFixed(2);
+  });
+  return report;
 }

@@ -1,5 +1,6 @@
-import type { MerchantOverview, PaymentRequest } from './types';
-import { demoOverview, demoPaymentRequest } from '../demo/fixtures';
+import type { MerchantOverview, MerchantPaymentSources, PaymentRequest, PaymentSource } from './types';
+import { demoOverview, demoPaymentRequest, demoPaymentSources } from '../demo/fixtures';
+export type { CollectionTotals, MerchantPaymentSources, PaymentSource } from './types';
 
 /**
  * Talks to Neon Auth (sign-in, session) and the SurePesa API.
@@ -252,6 +253,7 @@ export interface MerchantIntent {
   billReference?: string | null;
   rail?: string | null;
   provider?: string | null;
+  paymentSource?: PaymentSource;
 }
 export interface MerchantPaymentLink {
   id: string;
@@ -386,11 +388,16 @@ export async function deactivatePaymentLink(businessId: string, linkId: string):
   if (DEMO) return;
   await api(businessPath(businessId, `payment-links/${encodeURIComponent(linkId)}/deactivate`), { method: 'POST', body: {} });
 }
-export async function downloadMerchantTransactionsCsv(businessId: string): Promise<void> {
+export async function downloadMerchantTransactionsCsv(businessId: string, input: { from?: string; to?: string; basis?: 'posted' } = {}): Promise<void> {
   if (DEMO) throw new ApiError('CSV export is available when connected to the merchant test API.', 400, 'DEMO_ONLY');
   const token = await accessToken();
   if (!token) throw new ApiError('Please sign in', 401, 'SIGNED_OUT');
-  const res = await fetch(businessPath(businessId, 'reports/transactions.csv'), { headers: { authorization: `Bearer ${token}` } });
+  const params = new URLSearchParams();
+  if (input.from) params.set('from', input.from);
+  if (input.to) params.set('to', input.to);
+  if (input.basis) params.set('basis', input.basis);
+  const query = params.toString();
+  const res = await fetch(businessPath(businessId, `reports/transactions.csv${query ? `?${query}` : ''}`), { headers: { authorization: `Bearer ${token}` } });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
     throw new ApiError(body?.error?.message ?? 'Could not export transactions', res.status, body?.error?.code);
@@ -399,7 +406,7 @@ export async function downloadMerchantTransactionsCsv(businessId: string): Promi
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = 'surepesa-merchant-transactions.csv';
+  anchor.download = input.basis === 'posted' ? 'surepesa-collection-postings.csv' : 'surepesa-merchant-transactions.csv';
   anchor.click();
   URL.revokeObjectURL(url);
 }
@@ -413,6 +420,7 @@ export interface MerchantReconciliation {
     id: string; reference: string; type: string; status: string; direction: 'IN' | 'OUT';
     amount: string; fee: string; currency: string; description: string | null; provider: string | null;
     providerReference: string | null; railStatus: string | null; failureCode: string | null;
+    paymentSource?: PaymentSource;
     createdAt: string; completedAt: string | null; refundedAmount: string; remainingRefundable: string; refundable: boolean;
     refunds: { id: string; reference: string; amount: string; createdAt: string }[];
     refundOf: { id: string; reference: string } | null; reversedBy: { id: string; reference: string } | null;
@@ -427,6 +435,15 @@ export async function loadMerchantReconciliation(businessId: string, day: string
 export async function loadMerchantSettlements(businessId: string): Promise<{ walletBalance: string; settlementMode: string; days: { day: string; gross: string; refunds: string; net: string; transactions: number }[] }> {
   if (DEMO) return { walletBalance: '0', settlementMode: 'SIMULATED', days: [] };
   return api(businessPath(businessId, 'reports/settlements'));
+}
+
+export async function loadMerchantPaymentSources(businessId: string, input: { from?: string; to?: string } = {}): Promise<MerchantPaymentSources> {
+  if (DEMO) return demoPaymentSources(businessId, input);
+  const params = new URLSearchParams();
+  if (input.from) params.set('from', input.from);
+  if (input.to) params.set('to', input.to);
+  const query = params.toString();
+  return api<MerchantPaymentSources>(businessPath(businessId, `reports/payment-sources${query ? `?${query}` : ''}`));
 }
 export async function loadMerchantApiKeys(businessId: string): Promise<{ items: MerchantApiKey[]; availableScopes: string[] }> {
   if (DEMO) return { items: [], availableScopes: ['payment_intents:read', 'payment_intents:write'] };

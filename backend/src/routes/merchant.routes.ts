@@ -6,8 +6,11 @@ import { z } from 'zod';
 import { prisma, TX_OPTIONS } from '../lib/prisma';
 import { AppError } from '../lib/errors';
 import { requireAuth } from '../middleware/auth';
-import { displayMoney, maskPhone, presentReceipt, receiptInclude, registeredName } from '../services/receipt.service';
+import { displayMoney, maskPhone, minorUnitsOf, presentReceipt, receiptInclude, registeredName } from '../services/receipt.service';
 import { getOrCreateBusinessWallet } from '../services/wallet.service';
+import { businessDayLabel } from '../lib/business-day';
+import { toMinorUnits } from '../lib/money';
+import { hasPostedMerchantReceipt, loadPaymentSourceReport, paymentSourcePeriod } from '../modules/gateway/payment-source-report.service';
 import { Prisma } from '@prisma/client';
 import { newMerchantCode } from '../lib/reference';
 
@@ -35,7 +38,7 @@ export async function merchantOverview(userId: string, businessId?: string) {
   const [owner, businesses] = await Promise.all([
     prisma.user.findUniqueOrThrow({
       where: { id: userId },
-      include: { profile: true, paymentMethods: { where: { status: { not: 'DISABLED' } }, select: { id: true } } },
+      include: { profile: true },
     }),
     prisma.business.findMany({ where: { ownerId: userId }, orderBy: { createdAt: 'asc' } }),
   ]);
@@ -44,24 +47,20 @@ export async function merchantOverview(userId: string, businessId?: string) {
   if (!business) throw new AppError('BUSINESS_NOT_FOUND', 'Business not found', 404);
 
   const wallet = await getOrCreateBusinessWallet(prisma, business.id, CURRENCY);
-  const now = Date.now();
-  const since30 = new Date(now - 30 * DAY_MS);
-  const since60 = new Date(now - 60 * DAY_MS);
+  const period = paymentSourcePeriod({});
+  const previousPeriod = {
+    from: businessDayLabel(new Date(period.dayStart.getTime() - 30 * DAY_MS)),
+    to: businessDayLabel(new Date(period.dayStart.getTime() - 1)),
+  };
   // Wallet payments and V2 external-payer collections (hosted checkout) both count as sales.
   const payments = { destinationWalletId: wallet.id, type: { in: ['MERCHANT_PAYMENT', 'MERCHANT_COLLECTION'] as ('MERCHANT_PAYMENT' | 'MERCHANT_COLLECTION')[] } };
 
-  const [last30, prev30, failed30, customers, daily, recent, openRequests] = await Promise.all([
-    prisma.transaction.aggregate({ where: { ...payments, status: { in: [...SUCCEEDED] }, createdAt: { gte: since30 } }, _sum: { amount: true }, _count: { _all: true } }),
-    prisma.transaction.aggregate({ where: { ...payments, status: { in: [...SUCCEEDED] }, createdAt: { gte: since60, lt: since30 } }, _sum: { amount: true } }),
-    prisma.transaction.count({ where: { ...payments, status: 'FAILED', createdAt: { gte: since30 } } }),
+  const [last30, prev30, attemptStatuses, customers, everPaid, recent, openRequests] = await Promise.all([
+    loadPaymentSourceReport({ businessId: business.id, from: period.from, to: period.to }),
+    loadPaymentSourceReport({ businessId: business.id, ...previousPeriod }),
+    prisma.transaction.groupBy({ by: ['status'], where: { ...payments, createdAt: { gte: period.dayStart, lt: period.dayEnd } }, _count: { _all: true } }),
     prisma.transaction.groupBy({ by: ['sourceWalletId'], where: { ...payments, status: { in: [...SUCCEEDED] } } }),
-    prisma.$queryRaw<{ day: string; volume: bigint; count: number }[]>`
-      SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'Africa/Dar_es_Salaam'), 'YYYY-MM-DD') AS day,
-             COALESCE(SUM(amount), 0)::bigint AS volume, count(*)::int AS count
-      FROM transactions
-      WHERE destination_wallet_id = ${wallet.id}::uuid AND type IN ('MERCHANT_PAYMENT', 'MERCHANT_COLLECTION')
-        AND status IN ('SUCCESS', 'REVERSED') AND created_at >= now() - interval '14 days'
-      GROUP BY 1 ORDER BY 1`,
+    hasPostedMerchantReceipt(wallet.id),
     prisma.transaction.findMany({
       relationLoadStrategy: 'join',
       where: { ...payments },
@@ -72,24 +71,28 @@ export async function merchantOverview(userId: string, businessId?: string) {
     prisma.qrCode.count({ where: { businessId: business.id, type: 'DYNAMIC', usedAt: null, isActive: true, expiresAt: { gt: new Date() } } }),
   ]);
 
-  // Onboarding: what still stands between this merchant and taking payments and payouts.
+  // Only merchant setup is required. Receiving a first payment is an optional milestone;
+  // personal linked payment methods are not business payout destinations.
   const detailsMissing = [
     !business.category && 'category',
     !business.region && 'region',
     !business.phoneNumber && 'phone number',
     !business.registrationNo && !business.tin && 'BRELA number or TIN',
   ].filter(Boolean) as string[];
-  const everPaid = customers.length > 0;
   const steps = [
     {
       key: 'details',
       label: 'Business details',
+      required: true,
+      available: true,
       done: detailsMissing.length === 0,
       detail: detailsMissing.length ? `Add ${detailsMissing.join(', ')}` : 'Complete',
     },
     {
       key: 'verification',
       label: 'Business verification',
+      required: true,
+      available: true,
       done: business.kycStatus === 'APPROVED',
       detail: {
         NOT_STARTED: 'Upload your registration documents',
@@ -102,28 +105,28 @@ export async function merchantOverview(userId: string, businessId?: string) {
     {
       key: 'payout',
       label: 'Payout account',
-      done: owner.paymentMethods.length > 0,
-      detail: owner.paymentMethods.length ? 'Linked' : 'Link the mobile money account you withdraw to',
+      required: false,
+      available: false,
+      done: false,
+      detail: 'Business payout linking is not available yet',
     },
     {
       key: 'first_payment',
       label: 'First payment',
+      required: false,
+      available: true,
       done: everPaid,
-      detail: everPaid ? 'Received' : 'Share your till number or a payment request',
+      detail: everPaid ? 'Received' : 'Share your merchant payment ID or a payment request',
     },
   ];
 
-  // 14 days, oldest first, with empty days filled in so the chart has no gaps.
-  const byDay = new Map(daily.map((d) => [d.day, d]));
-  const days = await Promise.all(
-    Array.from({ length: 14 }, async (_, i) => {
-      const date = new Date(now - (13 - i) * DAY_MS).toLocaleDateString('en-CA', { timeZone: 'Africa/Dar_es_Salaam' });
-      const d = byDay.get(date);
-      return { day: date, count: d?.count ?? 0, volume: await displayMoney(d?.volume ?? 0n, CURRENCY) };
-    }),
-  );
-
-  const succeeded = last30._count._all;
+  const units = await minorUnitsOf(CURRENCY);
+  const money = (major: string) => displayMoney(toMinorUnits(major, units), CURRENCY);
+  // Same financial selection as Reports, including earlier-created requests settled today.
+  const days = await Promise.all(last30.days.slice(-14).map(async day => ({ day: day.day, count: day.settledCount, volume: await money(day.gross) })));
+  // Attempt outcomes are a distinct creation-date cohort, not collection revenue.
+  const succeededAttempts = attemptStatuses.filter(row => row.status === 'SUCCESS' || row.status === 'REVERSED').reduce((count, row) => count + row._count._all, 0);
+  const failedAttempts = attemptStatuses.find(row => row.status === 'FAILED')?._count._all ?? 0;
   return {
     owner: { name: registeredName(owner.profile), phone: maskPhone(owner.phoneNumber) },
     businesses: businesses.map((b) => ({ id: b.id, tradingName: b.tradingName, merchantCode: b.merchantCode })),
@@ -133,15 +136,16 @@ export async function merchantOverview(userId: string, businessId?: string) {
       legalName: business.legalName,
       merchantCode: business.merchantCode,
       kycStatus: business.kycStatus,
-      balance: await displayMoney(wallet.balance, CURRENCY),
+      balance: await money(last30.walletBalance),
     },
-    onboarding: { steps, done: steps.filter((s) => s.done).length, total: steps.length },
+    onboarding: { steps, done: steps.filter((s) => s.required && s.done).length, total: steps.filter((s) => s.required).length },
     stats: {
-      volume30d: await displayMoney(last30._sum.amount ?? 0n, CURRENCY),
-      volumePrev30d: await displayMoney(prev30._sum.amount ?? 0n, CURRENCY),
-      payments30d: succeeded,
+      volume30d: await money(last30.summary.gross),
+      volumePrev30d: await money(prev30.summary.gross),
+      payments30d: last30.summary.settledCount,
       customers: customers.length,
-      successRate30d: succeeded + failed30 > 0 ? succeeded / (succeeded + failed30) : null,
+      successRate30d: succeededAttempts + failedAttempts > 0 ? succeededAttempts / (succeededAttempts + failedAttempts) : null,
+      successRateBasis: 'TRANSACTIONS_CREATED_IN_PERIOD',
     },
     daily: days,
     recent: await Promise.all(recent.map((t) => presentReceipt(t, userId))),

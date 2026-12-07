@@ -140,9 +140,9 @@ function BusinessStep({ onDone }: { onDone: () => void }) {
     return (
       <div className="notice-block" role="status">
         <h1>Your business is registered</h1>
-        <p>Your till number is</p>
+        <p>Merchant payment ID</p>
         <div className="till-number num">{created}</div>
-        <p className="muted">Customers can pay you with it straight away. To withdraw funds, complete business verification from your dashboard.</p>
+        <p className="muted">Use this ID in SUREPESA payment requests and QR codes. Available payment services depend on business verification and activation.</p>
         <button className="btn primary" onClick={onDone}>Go to dashboard</button>
       </div>
     );
