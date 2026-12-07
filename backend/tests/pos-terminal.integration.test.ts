@@ -144,6 +144,62 @@ describe.skipIf(!hasDb)('paired terminal → shared merchant ledger (database)',
     await expect(pairTerminal(expired.code, PIN)).rejects.toMatchObject({ code: 'INVALID_PAIRING_CODE' });
   });
 
+  it('recovers a locked terminal with a different PIN only after consuming a fresh owner-issued code', async () => {
+    const f = await fixture();
+    const newPin = '864209';
+    const enrollmentState = () => prisma.posTerminalCredential.findUniqueOrThrow({
+      where: { deviceId: f.device.id },
+      select: {
+        deviceTokenHash: true, pinHash: true, pinAttempts: true, pinLockedUntil: true,
+        sessionTokenHash: true, sessionExpiresAt: true, cashierUserId: true, pairedAt: true,
+      },
+    });
+    const original = await enrollmentState();
+
+    // Issuing or unsuccessfully consuming a recovery code must not disconnect the
+    // current terminal or change its PIN. The owner can safely cancel the flow.
+    const expiringCode = await issueTerminalPairing(f.business.id, f.device.id, f.owner.id);
+    expect(await enrollmentState()).toEqual(original);
+    await expect(pairTerminal(f.pairing.code, newPin)).rejects.toMatchObject({ code: 'INVALID_PAIRING_CODE' });
+    expect(await enrollmentState()).toEqual(original);
+    await prisma.posTerminalCredential.update({ where: { deviceId: f.device.id }, data: { pairingExpiresAt: new Date(0) } });
+    await expect(pairTerminal(expiringCode.code, newPin)).rejects.toMatchObject({ code: 'INVALID_PAIRING_CODE' });
+    expect(await enrollmentState()).toEqual(original);
+    expect((await authenticateTerminal(auth(f.enrollment.sessionToken))).device.id).toBe(f.device.id);
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await expect(unlockTerminal(auth(f.enrollment.deviceToken), '135791')).rejects.toMatchObject({ code: 'WRONG_PIN' });
+    }
+    await expect(unlockTerminal(auth(f.enrollment.deviceToken), '135791')).rejects.toMatchObject({ code: 'PIN_LOCKED' });
+    await expect(unlockTerminal(auth(f.enrollment.deviceToken), PIN)).rejects.toMatchObject({ code: 'PIN_LOCKED' });
+    const locked = await enrollmentState();
+    expect(locked.pinLockedUntil!.getTime()).toBeGreaterThan(Date.now());
+
+    const issued = await request(`/v1/business/${f.business.id}/devices/${f.device.id}/pairing`, {
+      method: 'POST', owner: f.owner.id, body: {},
+    });
+    expect(issued.response.status).toBe(201);
+    expect(await enrollmentState()).toEqual(locked);
+
+    // The recovery route accepts the fresh owner-issued code and new PIN without
+    // the forgotten PIN or an existing terminal session.
+    const recovered = await request('/v1/pos/pair', {
+      method: 'POST', body: { code: issued.body.code, pin: newPin },
+    });
+    expect(recovered.response.status).toBe(201);
+    expect(recovered.body.terminal).toMatchObject({ id: f.device.id, businessId: f.business.id });
+    expect(recovered.body.deviceToken).not.toBe(f.enrollment.deviceToken);
+    expect(recovered.body.sessionToken).not.toBe(f.enrollment.sessionToken);
+    expect(await enrollmentState()).toMatchObject({ pinAttempts: 0, pinLockedUntil: null });
+    expect((await authenticateTerminal(auth(recovered.body.sessionToken))).device.id).toBe(f.device.id);
+    await expect(authenticateTerminal(auth(f.enrollment.sessionToken))).rejects.toMatchObject({ code: 'POS_SESSION_REQUIRED' });
+    await expect(unlockTerminal(auth(f.enrollment.deviceToken), PIN)).rejects.toMatchObject({ code: 'POS_PAIRING_REQUIRED' });
+    await expect(unlockTerminal(auth(recovered.body.deviceToken), PIN)).rejects.toMatchObject({ code: 'WRONG_PIN' });
+    const unlocked = await unlockTerminal(auth(recovered.body.deviceToken), newPin);
+    expect((await authenticateTerminal(auth(unlocked.sessionToken))).device.id).toBe(f.device.id);
+    expect(await enrollmentState()).toMatchObject({ pinAttempts: 0, pinLockedUntil: null });
+  });
+
   it('locks PIN guesses, expires sessions, and invalidates old sessions on lock and unlock', async () => {
     const f = await fixture();
     await lockTerminal(f.context);
