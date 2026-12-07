@@ -68,12 +68,14 @@ class PushNotificationsService {
       if (generation != _generation ||
           settings.authorizationStatus != AuthorizationStatus.authorized &&
           settings.authorizationStatus != AuthorizationStatus.provisional) return;
-      _started = true;
       final token = await messaging.getToken(
         vapidKey: kIsWeb ? AppConfig.firebaseVapidKey : null,
       );
       if (generation != _generation) return;
-      if (token != null) await _register(token, generation);
+      if (token == null) return;
+      await _register(token, generation);
+      if (generation != _generation) return;
+      _started = true;
       _refresh = messaging.onTokenRefresh.listen((token) => _register(token, generation));
       _foreground = FirebaseMessaging.onMessage.listen((message) {
         onForegroundMessage(
