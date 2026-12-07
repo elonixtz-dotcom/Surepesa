@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "ignoreCommand": "git diff --quiet ${VERCEL_GIT_PREVIOUS_SHA:-HEAD^} HEAD -- .",
   "framework": "vite",
   "rewrites": [
     { "source": "/v1/:path*", "destination": "https://surepesa-api.vercel.app/v1/:path*" },

@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "ignoreCommand": "git diff --quiet ${VERCEL_GIT_PREVIOUS_SHA:-HEAD^} HEAD -- .",
   "framework": null,
   "installCommand": "echo 'Flutter dependencies are restored during build'",
   "buildCommand": "bash vercel-build.sh",
