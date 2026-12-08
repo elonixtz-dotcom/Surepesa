@@ -256,7 +256,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
   Widget build(BuildContext context) {
     final s = _session;
     final live = s?.mode == 'LIVE';
-    final accent = live ? const Color(0xFF2761A8) : pushBillBlue;
+    const accent = pushBillBlue;
     return Theme(
         data: journeyTheme(context, accent, const Color(0xFF101B32)),
         child: PayScaffold(
@@ -268,7 +268,7 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
                   text: 'Unable to refresh request status. Do not retry a payment until its outcome is confirmed.'),
               TextButton(onPressed: _busy ? null : _load, child: const Text('Refresh status')),
             ] else if (s == null)
-              JourneyProgress(label: 'Checking request status…', accent: accent)
+              const JourneyProgress(label: 'Checking request status…', accent: accent)
             else ...[
               if (_busy ||
                   const {'PAYMENT_PROCESSING', 'PAYMENT_UNKNOWN', 'REVIEW_REQUIRED'}.contains(s.state) ||
@@ -288,12 +288,12 @@ class _PushBillDetailScreenState extends State<PushBillDetailScreen> {
                     eyebrow: 'SUREPESA / CONFIRMED'),
                 const SizedBox(height: 12),
               ] else if (!live && _awaitingResponse(s)) ...[
-                JourneyHero(
+                const JourneyHero(
                     title: 'Request pending.',
                     subtitle: 'The payer can review before the request expires.',
                     icon: Icons.schedule_rounded,
                     accent: accent,
-                    dark: const Color(0xFF101B32),
+                    dark: Color(0xFF101B32),
                     eyebrow: 'SUREPESA / STANDARD'),
                 const SizedBox(height: 12),
               ],
