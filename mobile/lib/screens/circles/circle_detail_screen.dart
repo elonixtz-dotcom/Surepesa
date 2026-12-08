@@ -216,8 +216,8 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                 IconButton(icon: const Icon(Icons.logout_rounded), tooltip: 'Exit & settlement', onPressed: _leave),
             ],
           ),
-          body: ColoredBox(
-            color: const Color(0xFFF1F8F5),
+          extendBodyBehindAppBar: true,
+          body: GradientBackground(
             child: SafeArea(
               child: RefreshIndicator(
                 onRefresh: _load,
