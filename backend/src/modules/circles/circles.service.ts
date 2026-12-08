@@ -9,6 +9,7 @@ import {
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError } from '../../lib/errors';
 import { newCircleInviteToken, newCircleReference } from '../../lib/reference';
+import { assertNotInOpenRotation } from './circles-rotation.service';
 
 /**
  * CircleGoalMonitor (blueprint §8): Circles track goals and contributions around a shared
@@ -181,6 +182,8 @@ export async function updateCircle(userId: string, circleId: string, input: Upda
     requireOrganiser(actor);
     if (input.archive) {
       await assertNoUnsettledGoalFunds(tx, circleId);
+      const rotations = await tx.circleRotation.count({ where: { circleId, status: { in: ['PENDING_ACCEPTANCE', 'ACTIVE'] } } });
+      if (rotations) throw new AppError('ROTATION_IN_PROGRESS', 'Finish or cancel the rotation before archiving', 409);
       const pending = await tx.circleExitRequest.count({ where: { circleId, status: 'PENDING_SETTLEMENT' } });
       if (pending) throw new AppError('EXIT_SETTLEMENT_PENDING', 'Resolve pending member exit requests before archiving', 409);
     }
@@ -377,6 +380,7 @@ export async function leaveCircle(userId: string, circleId: string): Promise<voi
     const pending = await tx.circleExitRequest.findFirst({ where: { circleId, userId, status: 'PENDING_SETTLEMENT' } });
     if (pending) throw new AppError('EXIT_SETTLEMENT_PENDING', 'Complete your pending exit using Exit & settlement', 409);
     await assertNoUnsettledGoalFunds(tx, circleId);
+    await assertNotInOpenRotation(tx, circleId, userId);
     await protectApproverDeparture(tx, circleId, userId);
     await tx.circleMember.update({
       where: { id: current.id },
@@ -404,6 +408,7 @@ export async function removeMember(actorUserId: string, circleId: string, target
     if (currentTarget.role === 'OWNER' || (currentTarget.role === 'ADMIN' && currentActor.role !== 'OWNER')) throw new AppError('CIRCLE_FORBIDDEN', 'Cannot remove this member', 403);
     const pending = await tx.circleExitRequest.findFirst({ where: { circleId, userId: targetUserId, status: 'PENDING_SETTLEMENT' } });
     if (pending) throw new AppError('EXIT_SETTLEMENT_PENDING', 'The member has a pending voluntary exit. Resolve it before removal.', 409);
+    await assertNotInOpenRotation(tx, circleId, targetUserId);
     await protectApproverDeparture(tx, circleId, targetUserId);
     await tx.circleMember.update({ where: { id: currentTarget.id }, data: { status: 'REMOVED', leftAt: new Date() } });
     await recordEvent(tx, circleId, 'MEMBER_REMOVED', { type: 'USER', id: actorUserId }, { targetUserId });
@@ -427,6 +432,7 @@ export async function requestCircleExit(userId: string, circleId: string, reason
     await exitMember(tx, circleId, userId);
     const pending = await tx.circleExitRequest.findFirst({ where: { circleId, userId, status: 'PENDING_SETTLEMENT' } });
     if (pending) return pending;
+    await assertNotInOpenRotation(tx, circleId, userId);
     const request = await tx.circleExitRequest.create({ data: { circleId, userId, reason } });
     await recordEvent(tx, circleId, 'EXIT_REQUESTED', { type: 'USER', id: userId }, { exitRequestId: request.id });
     const organisers = await tx.circleMember.findMany({

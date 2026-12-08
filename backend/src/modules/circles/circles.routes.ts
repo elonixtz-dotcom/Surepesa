@@ -25,6 +25,7 @@ import {
   updateCircle,
 } from './circles.service';
 import { circlesFundingRouter } from './circles-funding.routes';
+import { circlesRotationRouter } from './circles-rotation.routes';
 
 /**
  * Circles ★ (blueprint §8): /v1/circles
@@ -35,6 +36,7 @@ import { circlesFundingRouter } from './circles-funding.routes';
 export const circlesRouter = Router();
 circlesRouter.use(requireAuth);
 // MVP V2 funded goals; mounted first so '/goals/...' and '/withdrawals/...' never hit '/:id'.
+circlesRouter.use(circlesRotationRouter);
 circlesRouter.use(circlesFundingRouter);
 
 const phone = z.string().regex(/^\+255[67]\d{8}$/, 'Use the format +2557XXXXXXXX');
