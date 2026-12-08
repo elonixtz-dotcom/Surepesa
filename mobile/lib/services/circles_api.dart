@@ -1,4 +1,5 @@
 import '../state/circle_models.dart';
+import '../state/rotation_models.dart';
 import 'api_client.dart';
 
 /// Circles endpoints: tracking-only goals and simulated ledger-backed funded goals.
@@ -204,4 +205,41 @@ class CirclesApi {
 
   Future<void> archive(String id) =>
       _api.patch('/v1/circles/${Uri.encodeComponent(id)}', {'archive': true}).then((_) {});
+
+  // ─── Rotating savings (vikoba) ───
+
+  Future<List<RotationSummary>> rotations(String circleId) async {
+    final data = await _api.get('/v1/circles/${Uri.encodeComponent(circleId)}/rotations');
+    return (data['items'] as List<dynamic>).map((e) => RotationSummary.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<RotationDetail> rotation(String rotationId) async =>
+      RotationDetail.fromJson(await _api.get('/v1/circles/rotations/${Uri.encodeComponent(rotationId)}'));
+
+  /// [order] is user ids in payout order: the first receives round 1.
+  Future<Map<String, dynamic>> createRotation(
+    String circleId, {
+    required String contributionMinor,
+    required String frequency,
+    required String startDate,
+    required List<String> order,
+  }) =>
+      _api.post('/v1/circles/${Uri.encodeComponent(circleId)}/rotations', {
+        'contributionAmount': contributionMinor,
+        'frequency': frequency,
+        'startDate': startDate,
+        'order': order,
+      });
+
+  Future<void> acceptRotation(String rotationId) =>
+      _api.post('/v1/circles/rotations/${Uri.encodeComponent(rotationId)}/accept', const {});
+
+  Future<void> cancelRotation(String rotationId) =>
+      _api.post('/v1/circles/rotations/${Uri.encodeComponent(rotationId)}/cancel', const {});
+
+  /// Pays this round's contribution into the pot. The response's `payout` is set when this
+  /// payment completed the round and the pot went to the member whose turn it is.
+  Future<Map<String, dynamic>> payRotation(String rotationId, {required String pin, required String idempotencyKey}) =>
+      _api.post('/v1/circles/rotations/${Uri.encodeComponent(rotationId)}/pay', {'pin': pin},
+          headers: {'Idempotency-Key': idempotencyKey});
 }

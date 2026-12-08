@@ -102,7 +102,7 @@ class _ConsentSheet extends StatelessWidget {
           const Text('Allow SurePesa to use your contacts?',
               textAlign: TextAlign.center, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: SpColors.ink)),
           const SizedBox(height: 6),
-          const Text('Send money and PushBill requests without typing numbers.',
+          const Text('Send money, PushBill requests and Circle invites without typing numbers.',
               textAlign: TextAlign.center, style: TextStyle(color: SpColors.inkMuted)),
           const SizedBox(height: 20),
           point(Icons.touch_app_rounded, 'You pick one person at a time. SurePesa only sees the contact you choose.'),
