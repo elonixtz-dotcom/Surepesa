@@ -297,16 +297,23 @@ class _CreateCircleScreenState extends State<CreateCircleScreen> {
                         TextFormField(
                             controller: _name,
                             enabled: !_busy,
+                            textInputAction: TextInputAction.next,
                             decoration: const InputDecoration(labelText: 'Circle name'),
                             validator: (v) => (v == null || v.trim().length < 2) ? 'Give your Circle a name' : null),
                         const SizedBox(height: 12),
                         TextFormField(
-                            controller: _purpose, enabled: !_busy, decoration: const InputDecoration(labelText: 'Purpose (optional)')),
+                            controller: _purpose,
+                            enabled: !_busy,
+                            textInputAction: TextInputAction.done,
+                            onFieldSubmitted: (_) => _next(),
+                            decoration: const InputDecoration(labelText: 'Purpose (optional)')),
                       ] else ...[
                         TextFormField(
                             controller: _target,
                             enabled: !_busy,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            textInputAction: TextInputAction.done,
+                            onFieldSubmitted: (_) => _submit(),
                             decoration: const InputDecoration(labelText: 'Overall target (TZS, optional)'),
                             validator: (v) {
                               if (v == null || v.trim().isEmpty) return null;
@@ -323,12 +330,15 @@ class _CreateCircleScreenState extends State<CreateCircleScreen> {
                       ],
                     ]),
                   )),
-            ])),
-            Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-                child: Row(children: [
-                  if (_step > 0) ...[
-                    OutlinedButton(
+              // Right under the fields, not pinned to the screen's bottom edge: on some phones the
+              // page stays taller than the screen after the keyboard closes, and a pinned button
+              // ends up out of sight.
+              const SizedBox(height: 24),
+              Row(children: [
+                if (_step > 0) ...[
+                  // Buttons are full width in the theme, so each needs its share of the row.
+                  Expanded(
+                    child: OutlinedButton(
                         onPressed: _busy
                             ? null
                             : () {
@@ -336,14 +346,17 @@ class _CreateCircleScreenState extends State<CreateCircleScreen> {
                                 setState(() => _step--);
                               },
                         child: const Text('Back')),
-                    const SizedBox(width: 10)
-                  ],
-                  Expanded(
-                      child: BusyButton(
-                          label: _step == 2 ? 'Create my Circle' : 'Continue',
-                          busy: _busy,
-                          onPressed: _busy ? null : (_step == 2 ? _submit : _next))),
-                ])),
+                  ),
+                  const SizedBox(width: 10)
+                ],
+                Expanded(
+                    flex: 2,
+                    child: BusyButton(
+                        label: _step == 2 ? 'Create my Circle' : 'Continue',
+                        busy: _busy,
+                        onPressed: _busy ? null : (_step == 2 ? _submit : _next))),
+              ]),
+            ])),
           ])),
         ));
   }
