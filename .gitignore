@@ -34,3 +34,7 @@ Thumbs.db
 
 # Vendored tools (cloned external repos)
 tools/unslop/
+
+# Understand Anything knowledge graph (local, regenerate with /understand)
+.ua/
+.understand-anything/
