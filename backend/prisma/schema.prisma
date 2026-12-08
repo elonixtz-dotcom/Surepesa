@@ -144,6 +144,7 @@ enum WalletKind {
   CARD // prepaid balance of one virtual card
   ESCROW_HOLDING // dedicated per-deal escrow holding wallet; only the Escrow service may post to it
   CIRCLE_GOAL // simulated funded Circle goal; only the Circles service may post to it
+  CIRCLE_ROTATION // simulated rotating-savings pot (vikoba); only the rotation engine may post to it
 }
 
 enum WalletStatus {
@@ -280,6 +281,10 @@ model User {
   circleGoalAcceptances CircleGoalPolicyAcceptance[]
   circleWithdrawals     CircleWithdrawal[]
   circleWithdrawalVotes CircleWithdrawalApproval[]
+  circleRotationSlots   CircleRotationSlot[]
+  circleRotationsMade   CircleRotation[]          @relation("CircleRotationCreator")
+  circleRoundsReceived  CircleRotationRound[]
+  circleRotationPays    CircleRotationPayment[]
   merchantMemberships   MerchantMember[]
   paymentAttempts       PaymentAttempt[]
   approvalRequests      ApprovalRequest[]            @relation("ApprovalSubjectUser")
@@ -581,6 +586,7 @@ model Wallet {
   currency   Currency     @relation(fields: [currencyCode], references: [code])
   escrowCase EscrowCase?
   circleGoal CircleGoal?  @relation("CircleGoalWallet")
+  circleRotation CircleRotation? @relation("CircleRotationWallet")
 
   ledgerEntries        LedgerEntry[]
   outgoingTransactions Transaction[] @relation("SourceWallet")
@@ -657,6 +663,8 @@ model Transaction {
   approvals           ApprovalRequest[]
   pushBillSession     PushBillSession?
   contributionRecords ContributionRecord[]
+  circleRotationPayment CircleRotationPayment?
+  circleRotationPayout  CircleRotationRound?
   escrowFundingCases  EscrowCase[]
   escrowPayouts       EscrowPayout[]
   billPayment         BillPayment?
@@ -1197,6 +1205,7 @@ model Circle {
   contributions ContributionRecord[]
   events        CircleEvent[]
   exitRequests  CircleExitRequest[]
+  rotations     CircleRotation[]
 
   @@index([ownerId, createdAt])
   @@index([status])
@@ -2025,6 +2034,104 @@ model CircleWithdrawalApproval {
 
   @@unique([withdrawalId, approverId])
   @@map("circle_withdrawal_approvals")
+}
+
+// ──────────────────────────── Circles: rotating savings (vikoba / merry-go-round) ────────────────────────────
+//
+// Every member pays the same amount into the rotation's own pot each round (its pay number is the
+// Circle's "lipa namba"). When everyone has paid a round, the engine pays the whole pot to that
+// round's recipient, in the order the organiser set and every member accepted, and opens the next
+// round. SIMULATED custody, like funded goals: the pot is a CIRCLE_ROTATION wallet in the ledger.
+
+enum CircleRotationStatus {
+  PENDING_ACCEPTANCE // waiting for every member in the order to accept the rules
+  ACTIVE
+  COMPLETED // every member has received one payout
+  CANCELLED // only before it started; no money was ever held
+}
+
+enum CircleRoundStatus {
+  UPCOMING
+  COLLECTING
+  PAID_OUT
+}
+
+model CircleRotation {
+  id                 String                @id @default(uuid()) @db.Uuid
+  circleId           String                @map("circle_id") @db.Uuid
+  payNumber          String                @unique @map("pay_number") // the pot's lipa namba, 8 digits
+  createdById        String                @map("created_by_id") @db.Uuid
+  contributionAmount BigInt                @map("contribution_amount") // per member, per round
+  currencyCode       String                @default("TZS") @map("currency_code")
+  frequency          ContributionFrequency // WEEKLY or MONTHLY
+  startDate          DateTime              @map("start_date") @db.Date // round 1 due date
+  status             CircleRotationStatus  @default(PENDING_ACCEPTANCE)
+  currentRound       Int                   @default(0) @map("current_round") // 0 until it starts
+  walletId           String?               @unique @map("wallet_id") @db.Uuid
+  createdAt          DateTime              @default(now()) @map("created_at")
+  startedAt          DateTime?             @map("started_at")
+  completedAt        DateTime?             @map("completed_at")
+
+  circle    Circle                @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  createdBy User                  @relation("CircleRotationCreator", fields: [createdById], references: [id])
+  wallet    Wallet?               @relation("CircleRotationWallet", fields: [walletId], references: [id])
+  slots     CircleRotationSlot[]
+  rounds    CircleRotationRound[]
+
+  @@index([circleId, status])
+  @@map("circle_rotations")
+}
+
+// One member's place in the payout order, and their acceptance of the rules.
+model CircleRotationSlot {
+  id         String    @id @default(uuid()) @db.Uuid
+  rotationId String    @map("rotation_id") @db.Uuid
+  position   Int // 1 = first to receive
+  userId     String    @map("user_id") @db.Uuid
+  acceptedAt DateTime? @map("accepted_at")
+
+  rotation CircleRotation @relation(fields: [rotationId], references: [id], onDelete: Cascade)
+  user     User           @relation(fields: [userId], references: [id])
+
+  @@unique([rotationId, position])
+  @@unique([rotationId, userId])
+  @@map("circle_rotation_slots")
+}
+
+model CircleRotationRound {
+  id                  String            @id @default(uuid()) @db.Uuid
+  rotationId          String            @map("rotation_id") @db.Uuid
+  number              Int
+  recipientUserId     String            @map("recipient_user_id") @db.Uuid
+  dueDate             DateTime          @map("due_date") @db.Date
+  status              CircleRoundStatus @default(UPCOMING)
+  payoutTransactionId String?           @unique @map("payout_transaction_id") @db.Uuid
+  paidOutAt           DateTime?         @map("paid_out_at")
+
+  rotation          CircleRotation          @relation(fields: [rotationId], references: [id], onDelete: Cascade)
+  recipient         User                    @relation(fields: [recipientUserId], references: [id])
+  payoutTransaction Transaction?            @relation(fields: [payoutTransactionId], references: [id])
+  payments          CircleRotationPayment[]
+
+  @@unique([rotationId, number])
+  @@map("circle_rotation_rounds")
+}
+
+// One member's payment into one round; always backed by a SUCCESS ledger transaction.
+model CircleRotationPayment {
+  id            String   @id @default(uuid()) @db.Uuid
+  roundId       String   @map("round_id") @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  amount        BigInt
+  transactionId String   @unique @map("transaction_id") @db.Uuid
+  paidAt        DateTime @default(now()) @map("paid_at")
+
+  round       CircleRotationRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  user        User                @relation(fields: [userId], references: [id])
+  transaction Transaction         @relation(fields: [transactionId], references: [id])
+
+  @@unique([roundId, userId])
+  @@map("circle_rotation_payments")
 }
 
 // ──────────────────────────── Merchant workspace: team, outlets, POS ────────────────────────────

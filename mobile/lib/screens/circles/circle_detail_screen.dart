@@ -12,6 +12,10 @@ import '../pay/pay_form_screen.dart';
 import 'goal_planner_screen.dart';
 import 'funded_goal_screen.dart';
 import 'exit_settlement_screen.dart';
+import 'rotation_screen.dart';
+import 'rotation_setup_screen.dart';
+import '../../state/rotation_models.dart';
+import '../../widgets/contacts_access.dart';
 
 /// Circle dashboard with separate funded wallet balances and contribution records.
 class CircleDetailScreen extends StatefulWidget {
@@ -26,6 +30,7 @@ class CircleDetailScreen extends StatefulWidget {
 class _CircleDetailScreenState extends State<CircleDetailScreen> {
   CircleDetail? _detail;
   CircleProgress? _progress;
+  List<RotationSummary> _rotations = const [];
   Object? _error;
 
   @override
@@ -47,6 +52,14 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
       }
     } catch (e) {
       if (mounted) setState(() => _error = e);
+    }
+    if (!mounted) return;
+    final circles = AppScope.read(context).circles;
+    try {
+      final rotations = await circles.rotations(widget.circleId);
+      if (mounted) setState(() => _rotations = rotations);
+    } catch (_) {
+      // Rotations are optional on this screen; the rest still works without them.
     }
   }
 
@@ -99,7 +112,58 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
     if (mounted) await _load();
   }
 
+  Future<void> _openRotation(String id) async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => RotationScreen(rotationId: id)));
+    if (mounted) await _load();
+  }
+
+  Future<void> _startRotation() async {
+    final detail = _detail;
+    if (detail == null) return;
+    final id = await Navigator.of(context).push<String>(MaterialPageRoute(builder: (_) => RotationSetupScreen(circle: detail)));
+    if (!mounted) return;
+    await _load();
+    if (id != null && mounted) await _openRotation(id);
+  }
+
   Future<void> _invite() async {
+    final how = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ListTile(title: Text('Invite to this Circle', style: TextStyle(fontWeight: FontWeight.w800))),
+          ListTile(
+            leading: const Icon(Icons.contacts_rounded),
+            title: const Text('Choose from contacts'),
+            subtitle: const Text('Pick friends or family from your phone'),
+            onTap: () => Navigator.pop(ctx, 'CONTACTS'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.dialpad_rounded),
+            title: const Text('Type a number'),
+            onTap: () => Navigator.pop(ctx, 'TYPE'),
+          ),
+        ]),
+      ),
+    );
+    if (!mounted || how == null) return;
+    if (how == 'CONTACTS') {
+      final picked = await chooseFromContacts(context);
+      if (picked == null || !mounted) return;
+      try {
+        await AppScope.read(context).circles.invite(widget.circleId, picked.phone);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Invited ${picked.name}'),
+          persist: false,
+          action: SnackBarAction(label: 'Add another', onPressed: _invite),
+        ));
+        _load();
+      } catch (e) {
+        if (mounted) showError(context, e);
+      }
+      return;
+    }
     final phoneCtl = TextEditingController();
     final phone = await showDialog<String>(
       context: context,
@@ -275,6 +339,15 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
                                   ));
                             },
                           )),
+                      const SizedBox(height: 8),
+                      _RotationCard(
+                        rotations: _rotations,
+                        canStart: detail.summary.isOrganiser && detail.summary.status == 'ACTIVE',
+                        currency: detail.summary.currencyCode,
+                        onOpen: _openRotation,
+                        onStart: _startRotation,
+                      ),
+                      const SizedBox(height: 12),
                       if (detail.summary.isOrganiser && detail.summary.status == 'ACTIVE')
                         OutlinedButton.icon(onPressed: _addGoal, icon: const Icon(Icons.flag_outlined), label: const Text('New goal')),
                       const SizedBox(height: 12),
@@ -438,5 +511,78 @@ class _CircleDetailScreenState extends State<CircleDetailScreen> {
             ),
           ),
         ));
+  }
+}
+
+/// Rotating savings (vikoba) on the Circle screen: the open rotation at a glance, or a way to start one.
+class _RotationCard extends StatelessWidget {
+  const _RotationCard({
+    required this.rotations,
+    required this.canStart,
+    required this.currency,
+    required this.onOpen,
+    required this.onStart,
+  });
+
+  final List<RotationSummary> rotations;
+  final bool canStart;
+  final String currency;
+  final void Function(String id) onOpen;
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final open = rotations.where((r) => r.isOpen).firstOrNull;
+    final past = rotations.where((r) => !r.isOpen && r.status == 'COMPLETED').toList();
+    if (open == null && !canStart && past.isEmpty) return const SizedBox.shrink();
+    Widget icon() => Container(
+          width: 46,
+          height: 46,
+          decoration: BoxDecoration(gradient: SpColors.brandGradient, borderRadius: BorderRadius.circular(SpRadii.control)),
+          child: const Icon(Icons.autorenew_rounded, color: Colors.white),
+        );
+    if (open != null) {
+      final per = open.frequency == 'WEEKLY' ? 'week' : 'month';
+      return SpCard(
+        onTap: () => onOpen(open.id),
+        child: Row(children: [
+          icon(),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Rotating savings', style: TextStyle(fontWeight: FontWeight.w800)),
+              Text(
+                open.status == 'ACTIVE'
+                    ? 'Round ${open.currentRound} of ${open.members} · ${formatMinorUnits(open.heldMinor, currency)} in the pot'
+                    : 'Waiting for members to agree',
+                style: const TextStyle(color: SpColors.ink2, fontSize: 13),
+              ),
+              Text('${formatMinorUnits(open.contributionMinor, currency)} each $per · pay no. ${open.payNumber}',
+                  style: const TextStyle(color: SpColors.inkMuted, fontSize: 12)),
+            ]),
+          ),
+          const Icon(Icons.chevron_right_rounded),
+        ]),
+      );
+    }
+    return SpCard(
+      onTap: canStart ? onStart : (past.isEmpty ? null : () => onOpen(past.first.id)),
+      child: Row(children: [
+        icon(),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(canStart ? 'Start rotating savings' : 'Last rotation', style: const TextStyle(fontWeight: FontWeight.w800)),
+            Text(
+              canStart
+                  ? 'Vikoba: everyone pays in each round, one member takes the pot, in turns.'
+                  : 'Completed. Every member received their turn.',
+              style: const TextStyle(color: SpColors.ink2, fontSize: 13),
+            ),
+          ]),
+        ),
+        Icon(canStart ? Icons.add_circle_outline_rounded : Icons.chevron_right_rounded, color: SpColors.teal),
+      ]),
+    );
   }
 }
