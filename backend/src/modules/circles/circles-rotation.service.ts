@@ -3,6 +3,7 @@ import { CircleRotation, Prisma, Transaction } from '@prisma/client';
 import { prisma, TX_OPTIONS } from '../../lib/prisma';
 import { AppError } from '../../lib/errors';
 import { newTransactionReference } from '../../lib/reference';
+import { formatMoney } from '../../lib/money';
 import { assertWithinKycLimits } from '../kyc/kyc-limits';
 import { postLedgerLines } from '../../services/ledger.service';
 import { verifyPin } from '../../services/pin.service';
@@ -54,6 +55,41 @@ export function roundDueDate(start: Date, frequency: RotationFrequency, n: numbe
 /** What one round pays out: every member's contribution, the recipient's own included. */
 export const potFor = (contribution: bigint, members: number): bigint => contribution * BigInt(members);
 
+/** How long members have to agree before an unstarted rotation is called off automatically. */
+export const ACCEPT_WINDOW_DAYS = 7;
+/** The organiser can nudge members at most once in this window. */
+export const REMIND_COOLDOWN_HOURS = 24;
+/** Days after the due date on which a late member is reminded again (1 = the day after). */
+export const OVERDUE_REMINDER_DAYS = [1, 3, 7] as const;
+
+const DAY_MS = 86_400_000;
+const utcDay = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+/** The last moment members can agree to a rotation proposed at [createdAt]. */
+export const acceptDeadline = (createdAt: Date): Date => new Date(createdAt.getTime() + ACCEPT_WINDOW_DAYS * DAY_MS);
+
+/**
+ * When a rotation starts after its proposed first due date (members took a while to agree), the
+ * schedule moves so round 1 is due today and later rounds keep their spacing. Returns the new
+ * start date, or null when the proposed one is still today or later.
+ */
+export function rescheduledStart(startDate: Date, now: Date): Date | null {
+  const today = utcDay(now);
+  return utcDay(startDate) < today ? today : null;
+}
+
+export type ReminderKind = 'DUE_TOMORROW' | 'DUE_TODAY' | 'OVERDUE';
+
+/** Which reminder, if any, an unpaid member gets today for a round due on [dueDate]. */
+export function reminderFor(dueDate: Date, now: Date): ReminderKind | null {
+  const days = Math.round((utcDay(dueDate).getTime() - utcDay(now).getTime()) / DAY_MS);
+  if (days === 1) return 'DUE_TOMORROW';
+  if (days === 0) return 'DUE_TODAY';
+  if (days < 0 && (OVERDUE_REMINDER_DAYS as readonly number[]).includes(-days)) return 'OVERDUE';
+  return null;
+}
+
 /** Validates the payout order the organiser proposed. Returns it de-duplicated or throws. */
 export function validateOrder(order: string[], activeMemberIds: Set<string>): string[] {
   if (new Set(order).size !== order.length) throw new AppError('INVALID_ORDER', 'Each member can appear only once in the order', 400);
@@ -67,6 +103,43 @@ export function validateOrder(order: string[], activeMemberIds: Set<string>): st
 
 async function event(db: Db, circleId: string, action: string, actorId: string | null, data?: Prisma.InputJsonValue) {
   await db.circleEvent.create({ data: { circleId, action, actorType: actorId ? 'USER' : 'SYSTEM', actorId, data } });
+}
+
+const money = (minor: bigint, currency: string) => formatMoney(minor, currency, 2);
+const every = (f: string) => (f === 'WEEKLY' ? 'every week' : 'every month');
+
+interface RotationNotice {
+  title: string;
+  body: string;
+  data: Record<string, string | number>;
+}
+
+/**
+ * In-app notification per user, plus a push job for each of their active devices, written in the
+ * caller's transaction (same outbox pattern as PushBill). The cron /deliver job sends the pushes.
+ */
+async function notify(db: Db, userIds: string[], notice: RotationNotice): Promise<number> {
+  const unique = [...new Set(userIds)];
+  if (!unique.length) return 0;
+  // Three round trips whatever the member count (up to 30): these run inside money transactions
+  // with a fixed timeout, so a query per member is too slow over a remote database link.
+  const created = await db.notification.createManyAndReturn({
+    data: unique.map(userId => ({ userId, channel: 'IN_APP' as const, title: notice.title, body: notice.body, data: notice.data })),
+    select: { id: true, userId: true },
+  });
+  const devices = await db.pushDevice.findMany({ where: { userId: { in: unique }, active: true }, select: { id: true, userId: true } });
+  if (devices.length) {
+    const byUser = new Map(created.map(n => [n.userId, n.id]));
+    await db.pushNotificationDelivery.createMany({
+      data: devices.map(d => ({ notificationId: byUser.get(d.userId)!, deviceId: d.id })), skipDuplicates: true,
+    });
+  }
+  return unique.length;
+}
+
+async function displayName(db: Db, userId: string): Promise<string> {
+  const u = await db.user.findUnique({ where: { id: userId }, select: { phoneNumber: true, profile: { select: { firstName: true, lastName: true } } } });
+  return u?.profile ? `${u.profile.firstName} ${u.profile.lastName}` : u?.phoneNumber ?? 'A member';
 }
 
 // Same lock order as the rest of Circles: circle first, then the rotation.
@@ -168,16 +241,52 @@ export async function createRotation(userId: string, circleId: string, input: Cr
       rotationId: rotation.id, members: order.length, contributionMinor: input.contributionAmount.toString(), frequency: input.frequency,
     });
     const updated = await tx.circleRotation.update({ where: { id: rotation.id }, data: { walletId: wallet.id } });
+    const others = order.filter(id => id !== userId);
+    if (others.length) {
+      await notify(tx, others, {
+        title: 'Rotating savings: please agree',
+        body: `${await displayName(tx, userId)} set up rotating savings in "${circle.name}": `
+          + `${money(input.contributionAmount, circle.currencyCode)} ${every(input.frequency)}, ${order.length} members. `
+          + `Open SurePesa to see your turn and agree by ${isoDay(acceptDeadline(rotation.createdAt))}.`,
+        data: { kind: 'ROTATION_PROPOSED', circleId, rotationId: rotation.id },
+      });
+    }
     return startIfEveryoneAccepted(tx, updated.id, userId);
   }, TX_OPTIONS);
 }
 
-async function startIfEveryoneAccepted(tx: Prisma.TransactionClient, rotationId: string, actorId: string): Promise<CircleRotation> {
-  const r = await tx.circleRotation.findUniqueOrThrow({ where: { id: rotationId }, include: { slots: true } });
+async function startIfEveryoneAccepted(tx: Prisma.TransactionClient, rotationId: string, actorId: string, now = new Date()): Promise<CircleRotation> {
+  const r = await tx.circleRotation.findUniqueOrThrow({ where: { id: rotationId }, include: { slots: true, circle: { select: { name: true } } } });
   if (r.status !== 'PENDING_ACCEPTANCE' || r.slots.some(s => !s.acceptedAt)) return r;
+
+  // Agreeing took longer than planned: round 1 is due today and the others keep their spacing,
+  // so nobody opens the app to find a round already overdue.
+  const newStart = rescheduledStart(r.startDate, now);
+  if (newStart) {
+    // One statement for all rounds (up to 30): this runs inside the start transaction.
+    const numbers = r.slots.map((_, i) => i + 1);
+    const dates = numbers.map(n => isoDay(roundDueDate(newStart, r.frequency as RotationFrequency, n)));
+    await tx.$executeRaw`
+      UPDATE circle_rotation_rounds AS c SET due_date = v.due_date
+      FROM unnest(${numbers}::int[], ${dates}::date[]) AS v(number, due_date)
+      WHERE c.rotation_id = ${rotationId}::uuid AND c.number = v.number`;
+    await event(tx, r.circleId, 'ROTATION_RESCHEDULED', null, { rotationId, from: isoDay(r.startDate), to: isoDay(newStart) });
+  }
+  const start = newStart ?? r.startDate;
+
   await tx.circleRotationRound.update({ where: { rotationId_number: { rotationId, number: 1 } }, data: { status: 'COLLECTING' } });
   await event(tx, r.circleId, 'ROTATION_STARTED', actorId, { rotationId });
-  return tx.circleRotation.update({ where: { id: rotationId }, data: { status: 'ACTIVE', currentRound: 1, startedAt: new Date() } });
+  const first = r.slots.find(s => s.position === 1)!;
+  await notify(tx, r.slots.map(s => s.userId), {
+    title: 'Rotating savings has started',
+    body: `Everyone agreed in "${r.circle.name}". Round 1 is due ${isoDay(start)}: pay `
+      + `${money(r.contributionAmount, r.currencyCode)}. ${await displayName(tx, first.userId)} receives first.`,
+    data: { kind: 'ROTATION_STARTED', circleId: r.circleId, rotationId },
+  });
+  return tx.circleRotation.update({
+    where: { id: rotationId },
+    data: { status: 'ACTIVE', currentRound: 1, startedAt: now, ...(newStart ? { startDate: newStart } : {}) },
+  });
 }
 
 /** A member in the order accepts the rules. The rotation starts once everyone has. */
@@ -191,6 +300,10 @@ export async function acceptRotation(userId: string, rotationId: string): Promis
     if (current.status !== 'PENDING_ACCEPTANCE') {
       if (slot.acceptedAt) return current;
       throw new AppError('ROTATION_CLOSED', 'This rotation is no longer waiting for members', 409);
+    }
+    if (!slot.acceptedAt && new Date() > acceptDeadline(current.createdAt)) {
+      // The expiry sweep cancels it; until then nobody can tip it into starting late.
+      throw new AppError('ROTATION_EXPIRED', 'The time to agree to this rotation has passed. Ask the organiser to set it up again.', 409);
     }
     if (!slot.acceptedAt) {
       await tx.circleRotationSlot.update({ where: { id: slot.id }, data: { acceptedAt: new Date() } });
@@ -215,6 +328,151 @@ export async function cancelRotation(userId: string, rotationId: string): Promis
     await event(tx, r.circleId, 'ROTATION_CANCELLED', userId, { rotationId });
     return tx.circleRotation.update({ where: { id: rotationId }, data: { status: 'CANCELLED' } });
   }, TX_OPTIONS);
+}
+
+/**
+ * The organiser nudges the members holding things up: before the start, those who have not agreed;
+ * once running, those who have not paid the current round. At most once per REMIND_COOLDOWN_HOURS.
+ */
+export async function remindRotation(userId: string, rotationId: string, now = new Date()): Promise<{ reminded: number; nextAllowedAt: string }> {
+  const r = await loadRotation(rotationId);
+  return prisma.$transaction(async (tx) => {
+    const current = await lockCircleAndRotation(tx, r.circleId, rotationId);
+    const actor = await activeMember(r.circleId, userId, tx);
+    if (actor.role === 'MEMBER' && current.createdById !== userId) {
+      throw new AppError('CIRCLE_FORBIDDEN', 'Only the organiser can send reminders', 403);
+    }
+    const since = new Date(now.getTime() - REMIND_COOLDOWN_HOURS * 3_600_000);
+    const last = await tx.circleEvent.findFirst({
+      where: { circleId: r.circleId, action: 'ROTATION_REMINDED', createdAt: { gte: since }, data: { path: ['rotationId'], equals: rotationId } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (last) {
+      const nextAllowedAt = new Date(last.createdAt.getTime() + REMIND_COOLDOWN_HOURS * 3_600_000).toISOString();
+      throw new AppError('REMINDER_TOO_SOON', `You can remind members again after ${nextAllowedAt.slice(0, 16).replace('T', ' ')} UTC`, 429);
+    }
+    const circle = await tx.circle.findUniqueOrThrow({ where: { id: r.circleId }, select: { name: true } });
+    const organiser = await displayName(tx, userId);
+    let targets: string[] = [];
+    let notice: RotationNotice;
+    if (current.status === 'PENDING_ACCEPTANCE') {
+      targets = current.slots.filter(s => !s.acceptedAt).map(s => s.userId);
+      notice = {
+        title: 'Reminder: agree to rotating savings',
+        body: `${organiser} is waiting for you to agree to rotating savings in "${circle.name}". `
+          + `Agree by ${isoDay(acceptDeadline(current.createdAt))} or it is called off.`,
+        data: { kind: 'ROTATION_REMINDER', circleId: r.circleId, rotationId },
+      };
+    } else if (current.status === 'ACTIVE') {
+      const round = await tx.circleRotationRound.findUniqueOrThrow({
+        where: { rotationId_number: { rotationId, number: current.currentRound } }, include: { payments: true },
+      });
+      const paid = new Set(round.payments.map(p => p.userId));
+      targets = current.slots.filter(s => !paid.has(s.userId)).map(s => s.userId);
+      notice = {
+        title: `Reminder: round ${round.number} contribution`,
+        body: `${organiser} reminds you to pay ${money(current.contributionAmount, current.currencyCode)} for round ${round.number} `
+          + `of "${circle.name}", due ${isoDay(round.dueDate)}. The pot goes out once everyone has paid.`,
+        data: { kind: 'ROTATION_REMINDER', circleId: r.circleId, rotationId, round: round.number },
+      };
+    } else {
+      throw new AppError('ROTATION_CLOSED', 'This rotation has finished', 409);
+    }
+    targets = targets.filter(id => id !== userId);
+    if (!targets.length) throw new AppError('NOTHING_TO_REMIND', 'Nobody is holding this rotation up right now', 409);
+    const reminded = await notify(tx, targets, notice);
+    await event(tx, r.circleId, 'ROTATION_REMINDED', userId, { rotationId, members: reminded });
+    return { reminded, nextAllowedAt: new Date(now.getTime() + REMIND_COOLDOWN_HOURS * 3_600_000).toISOString() };
+  }, TX_OPTIONS);
+}
+
+// ─────────────────────── scheduled jobs (cron) ───────────────────────
+
+/** Calls off rotations still waiting for agreement after ACCEPT_WINDOW_DAYS. No money is held yet. */
+export async function expireStaleRotations(now = new Date()): Promise<number> {
+  const cutoff = new Date(now.getTime() - ACCEPT_WINDOW_DAYS * DAY_MS);
+  const stale = await prisma.circleRotation.findMany({
+    where: { status: 'PENDING_ACCEPTANCE', createdAt: { lt: cutoff } }, select: { id: true, circleId: true }, take: 200,
+  });
+  let expired = 0;
+  for (const s of stale) {
+    try {
+      const done = await prisma.$transaction(async (tx) => {
+        await tx.$queryRawUnsafe('SELECT id FROM circles WHERE id = $1::uuid FOR UPDATE', s.circleId);
+        await tx.$queryRawUnsafe('SELECT id FROM circle_rotations WHERE id = $1::uuid FOR UPDATE', s.id);
+        const r = await tx.circleRotation.findUniqueOrThrow({ where: { id: s.id }, include: { slots: true, circle: { select: { name: true } } } });
+        if (r.status !== 'PENDING_ACCEPTANCE') return false; // started or cancelled meanwhile
+        await tx.circleRotation.update({ where: { id: r.id }, data: { status: 'CANCELLED' } });
+        const waiting = r.slots.filter(x => !x.acceptedAt).length;
+        await event(tx, r.circleId, 'ROTATION_EXPIRED', null, { rotationId: r.id, notAgreed: waiting });
+        await notify(tx, [r.createdById, ...r.slots.map(x => x.userId)], {
+          title: 'Rotating savings called off',
+          body: `The rotating savings in "${r.circle.name}" did not start: ${waiting} member${waiting === 1 ? '' : 's'} `
+            + `had not agreed within ${ACCEPT_WINDOW_DAYS} days. No money was collected. The organiser can set it up again.`,
+          data: { kind: 'ROTATION_EXPIRED', circleId: r.circleId, rotationId: r.id },
+        });
+        return true;
+      }, TX_OPTIONS);
+      if (done) expired++;
+    } catch (err) {
+      console.error('[rotations] expiry failed', s.id, err);
+    }
+  }
+  return expired;
+}
+
+/**
+ * Daily contribution reminders for the open round of every active rotation: the day before, on the
+ * due date, and on OVERDUE_REMINDER_DAYS after it. Organisers hear about late members the day after
+ * the due date. Safe to run more than once a day: each reminder is sent once per member per day.
+ */
+export async function sendRotationReminders(now = new Date()): Promise<number> {
+  const startOfDay = utcDay(now);
+  const rounds = await prisma.circleRotationRound.findMany({
+    where: { status: 'COLLECTING', rotation: { status: 'ACTIVE' } },
+    include: {
+      payments: { select: { userId: true } },
+      rotation: { include: { slots: { select: { userId: true } }, circle: { select: { name: true } } } },
+    },
+    take: 500,
+  });
+  let sent = 0;
+  for (const round of rounds) {
+    const kind = reminderFor(round.dueDate, now);
+    if (!kind) continue;
+    const r = round.rotation;
+    const paid = new Set(round.payments.map(p => p.userId));
+    const late = r.slots.map(s => s.userId).filter(id => !paid.has(id));
+    if (!late.length) continue;
+    const already = await prisma.notification.findMany({
+      where: { userId: { in: [...late, r.createdById] }, createdAt: { gte: startOfDay }, data: { path: ['roundId'], equals: round.id } },
+      select: { userId: true },
+    });
+    const done = new Set(already.map(n => n.userId));
+    const due = isoDay(round.dueDate);
+    const amount = money(r.contributionAmount, r.currencyCode);
+    const text: Record<ReminderKind, { title: string; body: string }> = {
+      DUE_TOMORROW: { title: `Round ${round.number} is due tomorrow`, body: `Pay ${amount} into "${r.circle.name}" by ${due}.` },
+      DUE_TODAY: { title: `Round ${round.number} is due today`, body: `Pay ${amount} into "${r.circle.name}" today. The pot goes out once everyone has paid.` },
+      OVERDUE: { title: `Round ${round.number} is overdue`, body: `Your ${amount} for "${r.circle.name}" was due ${due}. The others are waiting for the payout.` },
+    };
+    const toRemind = late.filter(id => !done.has(id));
+    if (toRemind.length) {
+      sent += await notify(prisma, toRemind, {
+        ...text[kind], data: { kind: `ROTATION_${kind}`, circleId: r.circleId, rotationId: r.id, roundId: round.id, round: round.number },
+      });
+    }
+    const daysLate = Math.round((startOfDay.getTime() - utcDay(round.dueDate).getTime()) / DAY_MS);
+    if (daysLate === 1 && !done.has(r.createdById)) {
+      sent += await notify(prisma, [r.createdById], {
+        title: `Round ${round.number}: ${late.length} member${late.length === 1 ? '' : 's'} late`,
+        body: `${late.length} of ${r.slots.length} members have not paid round ${round.number} of "${r.circle.name}" (due ${due}). `
+          + 'They have been reminded. You can remind them again from the rotation screen.',
+        data: { kind: 'ROTATION_LATE_SUMMARY', circleId: r.circleId, rotationId: r.id, roundId: round.id, round: round.number },
+      });
+    }
+  }
+  return sent;
 }
 
 // ─────────────────────── pay in, and the auto payout ───────────────────────
@@ -325,6 +583,12 @@ async function payOutRound(
     rotationId: rotation.id, round: round.number, recipientUserId: round.recipientUserId, amountMinor: pot.toString(), transactionId: txn.id,
   });
 
+  await notify(tx, [round.recipientUserId], {
+    title: 'Your turn: pot received',
+    body: `You received ${money(pot, rotation.currencyCode)} from "${circleName}", round ${round.number}. It is in your SurePesa wallet.`,
+    data: { kind: 'ROTATION_PAYOUT', circleId: rotation.circleId, rotationId: rotation.id, round: round.number },
+  });
+
   const next = round.number + 1;
   if (next > rotation.slots.length) {
     await tx.circleRotation.update({ where: { id: rotation.id }, data: { status: 'COMPLETED', completedAt: new Date() } });
@@ -363,7 +627,16 @@ export async function getRotation(userId: string, rotationId: string, now = new 
   const today = now.toISOString().slice(0, 10);
   const people = new Map(full.slots.map(s => [s.userId, { name: name(s.user), phone: s.user.phoneNumber }]));
   const pot = potFor(full.contributionAmount, full.slots.length);
+  const lastReminder = await prisma.circleEvent.findFirst({
+    where: { circleId: full.circleId, action: 'ROTATION_REMINDED', data: { path: ['rotationId'], equals: full.id } },
+    orderBy: { createdAt: 'desc' }, select: { createdAt: true },
+  });
+  const remindAgainAt = lastReminder ? new Date(lastReminder.createdAt.getTime() + REMIND_COOLDOWN_HOURS * 3_600_000) : null;
   return {
+    /** Last moment to agree, while it is still waiting for members. */
+    acceptBy: full.status === 'PENDING_ACCEPTANCE' ? acceptDeadline(full.createdAt).toISOString() : null,
+    /** When the organiser can send the next reminder; null = now. */
+    remindAgainAt: remindAgainAt && remindAgainAt > now ? remindAgainAt.toISOString() : null,
     id: full.id,
     circle: full.circle,
     payNumber: full.payNumber,

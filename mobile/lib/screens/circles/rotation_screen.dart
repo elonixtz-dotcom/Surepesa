@@ -86,6 +86,36 @@ class _RotationScreenState extends State<RotationScreen> {
     }
   }
 
+  Future<void> _remind() async {
+    setState(() => _busy = true);
+    try {
+      final result = await AppScope.read(context).circles.remindRotation(widget.rotationId);
+      final n = result['reminded'] as int? ?? 0;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Reminded $n ${n == 1 ? 'member' : 'members'}.')));
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// The organiser's nudge, once a day: who it goes to depends on whether the rotation has started.
+  Widget _remindButton(RotationDetail r, int waiting) {
+    final me = AppScope.read(context).me?.id;
+    if (r.createdById != me || waiting == 0) return const SizedBox.shrink();
+    final again = r.remindAgainAt;
+    return OutlinedButton.icon(
+      onPressed: _busy || again != null ? null : _remind,
+      icon: const Icon(Icons.notifications_active_outlined),
+      label: Text(again != null
+          ? 'Reminded · again ${shortDate(again)} ${again.hour.toString().padLeft(2, '0')}:${again.minute.toString().padLeft(2, '0')}'
+          : 'Remind ${waiting == 1 ? 'them' : 'all $waiting'}'),
+    );
+  }
+
   Future<void> _pay() async {
     final r = _r!;
     final round = r.current!;
@@ -164,9 +194,11 @@ class _RotationScreenState extends State<RotationScreen> {
         icon: Icons.how_to_reg_rounded,
         tone: PillTone.warning,
         text: 'Starts when everyone has agreed. Waiting for ${waiting.length}: '
-            '${waiting.map((m) => _nameOf(m.userId, m.name)).join(', ')}.',
+            '${waiting.map((m) => _nameOf(m.userId, m.name)).join(', ')}.'
+            '${r.acceptBy == null ? '' : ' If not everyone agrees by ${shortDate(r.acceptBy!)}, it is called off and nothing is collected.'}',
       ),
       const SizedBox(height: 12),
+      _remindButton(r, waiting.where((m) => m.userId != me).length),
       if (r.amIn && !r.iAccepted)
         FilledButton.icon(
           onPressed: _busy ? null : _accept,
@@ -219,6 +251,8 @@ class _RotationScreenState extends State<RotationScreen> {
         )
       else if (r.iPaidThisRound)
         const InfoNotice(tone: PillTone.positive, icon: Icons.check_circle_rounded, text: 'You have paid this round.'),
+      const SizedBox(height: 8),
+      _remindButton(r, round.outstanding.where((o) => o.userId != AppScope.read(context).me?.id).length),
     ];
   }
 }

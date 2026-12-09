@@ -24,6 +24,14 @@
     {
       "path": "/api/cron/rail-sync",
       "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/cron/sweep-expiry",
+      "schedule": "30 4 * * *"
+    },
+    {
+      "path": "/api/cron/deliver",
+      "schedule": "0 5 * * *"
     }
   ]
 }
