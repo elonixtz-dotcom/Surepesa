@@ -9,9 +9,12 @@ import {
   acceptRotation,
   cancelRotation,
   createRotation,
+  expireStaleRotations,
   findRotationByPayNumber,
   getRotation,
   payRotation,
+  remindRotation,
+  sendRotationReminders,
 } from '../src/modules/circles/circles-rotation.service';
 
 /**
@@ -147,5 +150,103 @@ describe.skipIf(!hasDb)('circle rotations (database)', () => {
     const view = await getRotation(owner.id, rotation.id);
     expect(view.heldMinor).toBe('0');
     expect(view.rounds[0]!.payments).toHaveLength(0);
+  });
+});
+
+describe.skipIf(!hasDb)('circle rotations: notifications, deadlines, reminders (database)', () => {
+  afterAll(async () => {
+    await prisma.$disconnect();
+  });
+
+  const DAY = 86_400_000;
+  const notices = async (userId: string, rotationId: string, kind?: string) => (await prisma.notification.findMany({
+    where: { userId, data: { path: ['rotationId'], equals: rotationId } }, orderBy: { createdAt: 'asc' },
+  })).filter(n => !kind || (n.data as { kind?: string }).kind === kind);
+
+  async function circleOf3() {
+    const owner = await user(100_000);
+    const a = await user(100_000);
+    const b = await user(100_000);
+    const circle = await createCircle({ ownerId: owner.id, name: 'Vikoba ya Ijumaa', type: 'VIKOBA' });
+    for (const m of [a, b]) {
+      await prisma.circleMember.create({ data: { circleId: circle.id, userId: m.id, role: 'MEMBER', status: 'ACTIVE' } });
+    }
+    return { owner, a, b, circle };
+  }
+
+  it('tells members, lets the organiser nudge once a day, and calls it off after the window', { timeout: 300_000 }, async () => {
+    const { owner, a, b, circle } = await circleOf3();
+    const rotation = await createRotation(owner.id, circle.id, {
+      contributionAmount: TZS(10_000), frequency: 'WEEKLY', startDate: today(), order: [a.id, owner.id, b.id],
+    });
+
+    // Everyone asked to agree hears about it; the organiser, who proposed it, does not.
+    expect(await notices(a.id, rotation.id, 'ROTATION_PROPOSED')).toHaveLength(1);
+    expect(await notices(b.id, rotation.id, 'ROTATION_PROPOSED')).toHaveLength(1);
+    expect(await notices(owner.id, rotation.id, 'ROTATION_PROPOSED')).toHaveLength(0);
+    expect((await getRotation(owner.id, rotation.id)).acceptBy).not.toBeNull();
+
+    // Only the organiser nudges, and only those who have not agreed, once a day.
+    await acceptRotation(a.id, rotation.id);
+    await expect(remindRotation(a.id, rotation.id)).rejects.toMatchObject({ code: 'CIRCLE_FORBIDDEN' });
+    expect((await remindRotation(owner.id, rotation.id)).reminded).toBe(1);
+    expect(await notices(b.id, rotation.id, 'ROTATION_REMINDER')).toHaveLength(1);
+    expect(await notices(a.id, rotation.id, 'ROTATION_REMINDER')).toHaveLength(0);
+    await expect(remindRotation(owner.id, rotation.id)).rejects.toMatchObject({ code: 'REMINDER_TOO_SOON' });
+    expect((await getRotation(owner.id, rotation.id)).remindAgainAt).not.toBeNull();
+
+    // Past the window: agreeing is refused and the sweep calls it off, telling everyone.
+    await prisma.circleRotation.update({ where: { id: rotation.id }, data: { createdAt: new Date(Date.now() - 8 * DAY) } });
+    await expect(acceptRotation(b.id, rotation.id)).rejects.toMatchObject({ code: 'ROTATION_EXPIRED' });
+    expect(await expireStaleRotations()).toBeGreaterThanOrEqual(1);
+    expect((await getRotation(owner.id, rotation.id)).status).toBe('CANCELLED');
+    for (const m of [owner, a, b]) expect(await notices(m.id, rotation.id, 'ROTATION_EXPIRED')).toHaveLength(1);
+
+    // The Circle is free for a new rotation.
+    await createRotation(owner.id, circle.id, { contributionAmount: TZS(1_000), frequency: 'WEEKLY', startDate: today(), order: [owner.id, a.id] });
+  });
+
+  it('moves a schedule that slipped while members agreed, and reminds unpaid members', { timeout: 300_000 }, async () => {
+    const { owner, a, b, circle } = await circleOf3();
+    const rotation = await createRotation(owner.id, circle.id, {
+      contributionAmount: TZS(10_000), frequency: 'WEEKLY', startDate: today(), order: [a.id, owner.id, b.id],
+    });
+    // Pretend it was proposed for three days ago and members only agree now.
+    const slipped = new Date(today().getTime() - 3 * DAY);
+    await prisma.circleRotation.update({ where: { id: rotation.id }, data: { startDate: slipped } });
+    for (let n = 1; n <= 3; n++) {
+      await prisma.circleRotationRound.update({
+        where: { rotationId_number: { rotationId: rotation.id, number: n } }, data: { dueDate: new Date(slipped.getTime() + 7 * (n - 1) * DAY) },
+      });
+    }
+    await acceptRotation(a.id, rotation.id);
+    expect((await acceptRotation(b.id, rotation.id)).status).toBe('ACTIVE');
+
+    let view = await getRotation(owner.id, rotation.id);
+    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    expect(view.startDate).toBe(iso(today()));
+    expect(view.rounds.map(r => r.dueDate)).toEqual([0, 7, 14].map(d => iso(new Date(today().getTime() + d * DAY))));
+    for (const m of [owner, a, b]) expect(await notices(m.id, rotation.id, 'ROTATION_STARTED')).toHaveLength(1);
+
+    // A pays; the other two are reminded on the due date, once however often the job runs.
+    await payRotation(a.id, rotation.id, PIN, randomUUID());
+    const now = new Date(today().getTime() + 8 * 3_600_000);
+    await sendRotationReminders(now);
+    await sendRotationReminders(now);
+    expect(await notices(owner.id, rotation.id, 'ROTATION_DUE_TODAY')).toHaveLength(1);
+    expect(await notices(b.id, rotation.id, 'ROTATION_DUE_TODAY')).toHaveLength(1);
+    expect(await notices(a.id, rotation.id, 'ROTATION_DUE_TODAY')).toHaveLength(0);
+
+    // The day after: late members get an overdue notice and the organiser a summary.
+    await sendRotationReminders(new Date(now.getTime() + DAY));
+    expect(await notices(b.id, rotation.id, 'ROTATION_OVERDUE')).toHaveLength(1);
+    expect(await notices(owner.id, rotation.id, 'ROTATION_LATE_SUMMARY')).toHaveLength(1);
+
+    // Once the round completes, the recipient is told the pot arrived.
+    await payRotation(owner.id, rotation.id, PIN, randomUUID());
+    await payRotation(b.id, rotation.id, PIN, randomUUID());
+    expect(await notices(a.id, rotation.id, 'ROTATION_PAYOUT')).toHaveLength(1);
+    view = await getRotation(owner.id, rotation.id);
+    expect(view.currentRound).toBe(2);
   });
 });

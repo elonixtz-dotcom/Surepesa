@@ -10,6 +10,7 @@ import {
   getRotation,
   listRotations,
   payRotation,
+  remindRotation,
 } from './circles-rotation.service';
 
 /**
@@ -22,6 +23,7 @@ import {
  *   GET  /rotations/by-number/:payNumber   find the pot by its lipa namba (members only)
  *   POST /rotations/:rid/accept            a member in the order accepts the rules
  *   POST /rotations/:rid/cancel            organiser, only before it starts
+ *   POST /rotations/:rid/remind            organiser nudges members who have not agreed / paid (once a day)
  *   POST /rotations/:rid/pay               PIN + Idempotency-Key; pays this round, may trigger the payout
  */
 export const circlesRotationRouter = Router();
@@ -91,6 +93,10 @@ circlesRotationRouter.post('/rotations/:rid/accept', async (req, res) => {
 
 circlesRotationRouter.post('/rotations/:rid/cancel', async (req, res) => {
   res.json(presentRotation(await cancelRotation(req.user!.id, uuid.parse(req.params.rid))));
+});
+
+circlesRotationRouter.post('/rotations/:rid/remind', async (req, res) => {
+  res.json(await remindRotation(req.user!.id, uuid.parse(req.params.rid)));
 });
 
 circlesRotationRouter.post('/rotations/:rid/pay', async (req, res) => {

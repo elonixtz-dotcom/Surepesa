@@ -149,6 +149,8 @@ class RotationDetail {
     required this.iPaidThisRound,
     required this.order,
     required this.rounds,
+    this.acceptBy,
+    this.remindAgainAt,
   });
 
   final String id;
@@ -168,6 +170,12 @@ class RotationDetail {
   final bool iPaidThisRound;
   final List<RotationMember> order;
   final List<RotationRound> rounds;
+
+  /// Last moment to agree, while the rotation is waiting for members; it is called off after.
+  final DateTime? acceptBy;
+
+  /// When the organiser can send the next reminder; null means now.
+  final DateTime? remindAgainAt;
 
   bool get isPending => status == 'PENDING_ACCEPTANCE';
   bool get isActive => status == 'ACTIVE';
@@ -197,6 +205,8 @@ class RotationDetail {
       iPaidThisRound: me['paidCurrentRound'] as bool,
       order: (j['order'] as List<dynamic>).map((e) => RotationMember.fromJson(e as Map<String, dynamic>)).toList(),
       rounds: (j['rounds'] as List<dynamic>).map((e) => RotationRound.fromJson(e as Map<String, dynamic>)).toList(),
+      acceptBy: j['acceptBy'] == null ? null : DateTime.parse(j['acceptBy'] as String).toLocal(),
+      remindAgainAt: j['remindAgainAt'] == null ? null : DateTime.parse(j['remindAgainAt'] as String).toLocal(),
     );
   }
 }

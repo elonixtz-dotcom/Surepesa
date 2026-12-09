@@ -237,6 +237,11 @@ class CirclesApi {
   Future<void> cancelRotation(String rotationId) =>
       _api.post('/v1/circles/rotations/${Uri.encodeComponent(rotationId)}/cancel', const {});
 
+  /// Organiser only: nudges members who have not agreed (before the start) or not paid this
+  /// round. Allowed once a day. Returns `{reminded, nextAllowedAt}`.
+  Future<Map<String, dynamic>> remindRotation(String rotationId) =>
+      _api.post('/v1/circles/rotations/${Uri.encodeComponent(rotationId)}/remind', const {});
+
   /// Pays this round's contribution into the pot. The response's `payout` is set when this
   /// payment completed the round and the pot went to the member whose turn it is.
   Future<Map<String, dynamic>> payRotation(String rotationId, {required String pin, required String idempotencyKey}) =>
