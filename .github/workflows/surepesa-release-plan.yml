@@ -1,0 +1,107 @@
+name: SUREPESA change-aware release plan
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: 'Last verified release commit (full Git SHA)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Determine affected projects (no deployments)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          MANUAL_BASE: ${{ inputs.base_sha }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, json
+          from pathlib import Path
+
+          projects = {'mobile': 'surepesa-app', 'merchant': 'surepesa-merchant',
+                      'admin': 'surepesa-admin', 'backend': 'surepesa-api'}
+          all_projects = set(projects.values())
+
+          def classify(paths):
+              affected = set()
+              for path in paths:
+                  root = path.split('/', 1)[0]
+                  if root in projects:
+                      affected.add(projects[root])
+                  elif path == 'vercel.json':
+                      affected.add(projects['mobile'])
+                  elif root in ('docs', 'evidence') or path in ('README.md', 'LICENSE', 'CHANGELOG.md'):
+                      continue
+                  elif root == '.github':
+                      continue  # CI/control-plane changes require review, not runtime redeployment
+                  else:
+                      affected.update(all_projects)  # unknown or shared path: fail open
+              return affected
+
+          # Test the routing policy on every run, including mixed and shared changes.
+          assert classify(['mobile/lib/main.dart']) == {'surepesa-app'}
+          assert classify(['merchant/src/App.tsx']) == {'surepesa-merchant'}
+          assert classify(['admin/vercel.json']) == {'surepesa-admin'}
+          assert classify(['backend/prisma/schema.prisma']) == {'surepesa-api'}
+          assert classify(['mobile/lib/a.dart', 'backend/src/app.ts']) == {'surepesa-app', 'surepesa-api'}
+          assert classify(['docs/guide.md', 'README.md']) == set()
+          assert classify(['.vercelignore', 'shared/config.ts']) == all_projects
+          assert classify(['vercel.json']) == {'surepesa-app'}
+
+          event = os.environ['EVENT']
+          if event == 'pull_request':
+              base, head = os.environ['PR_BASE'], os.environ['PR_HEAD']
+          else:
+              base = os.environ['MANUAL_BASE'] if event == 'workflow_dispatch' else os.environ['PUSH_BASE']
+              head = os.environ['HEAD_SHA']
+
+          def valid_sha(value):
+              return bool(re.fullmatch(r'[0-9a-f]{40}', value)) and value != '0' * 40
+
+          paths = []
+          reason = 'Changed paths classified successfully.'
+          if not valid_sha(base) or not valid_sha(head):
+              affected = all_projects
+              reason = 'Missing comparison baseline; review all projects.'
+          else:
+              try:
+                  if event == 'pull_request':
+                      base = subprocess.check_output(['git', 'merge-base', base, head], text=True).strip()
+                  raw = subprocess.check_output(['git', 'diff', '--name-only', '-z', '--no-renames', base, head, '--'])
+                  paths = [os.fsdecode(p) for p in raw.split(b'\0') if p]
+                  affected = classify(paths)
+              except subprocess.CalledProcessError:
+                  affected = all_projects
+                  reason = 'Comparison unavailable; review all projects.'
+
+          plan = {'base': base, 'head': head, 'affected': sorted(affected),
+                  'unchanged': sorted(all_projects - affected), 'reason': reason,
+                  'mode': 'plan-only', 'paths_changed': len(paths)}
+          print(json.dumps(plan, indent=2))
+          with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
+              summary.write('## SUREPESA deployment plan\n\n')
+              summary.write('Planning only — no Vercel request, credentials or runtime changes.\n\n')
+              summary.write(f'Comparison: `{base}` → `{head}`\n\n')
+              summary.write('| Project | Decision |\n|---|---|\n')
+              for project in sorted(all_projects):
+                  decision = 'Review for deployment' if project in affected else 'No source changes detected'
+                  summary.write(f'| {project} | {decision} |\n')
+              summary.write(f'\n{reason}\n\nFor production, compare against each project’s last successful deployed commit, not only the latest push. Review API compatibility, migrations and shared dependencies before release.\n')
+          PY
