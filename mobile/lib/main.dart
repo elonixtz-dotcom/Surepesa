@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'core/theme.dart';
 import 'screens/auth_screen.dart';
+import 'screens/device_blocked_screen.dart';
 // Everything after sign-in (home, payments, cards, profile) is a separate download on the web,
 // so the sign-in screen appears sooner. It starts downloading as soon as the first frame shows.
 import 'screens/home_shell.dart' deferred as shell;
@@ -13,6 +14,7 @@ import 'screens/onboarding_screen.dart';
 import 'screens/pushbill/pushbill_detail_screen.dart';
 import 'screens/pay/set_pin_screen.dart';
 import 'screens/unlock_screen.dart';
+import 'services/device_integrity.dart';
 import 'state/app_state.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
@@ -40,12 +42,30 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
   AppState get state => widget.state;
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
+  List<DeviceRisk> _risks = const [];
+  bool _checkingDevice = false;
+
+  /// Release builds refuse to run while Developer options, USB debugging, a jailbreak or a
+  /// debugger is detected. Checked at launch and every time the app comes back to the front,
+  /// so switching Developer options on while SurePesa is in the background is caught too.
+  Future<void> _checkDevice() async {
+    if (!DeviceIntegrity.enforced || _checkingDevice) return;
+    setState(() => _checkingDevice = true);
+    final risks = await DeviceIntegrity.risks();
+    if (!mounted) return;
+    setState(() {
+      _risks = risks;
+      _checkingDevice = false;
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     state.addListener(_onStage);
+    // After initState: the check calls setState.
+    Future.microtask(_checkDevice);
     if (kIsWeb) {
       final requestId = Uri.base.queryParameters['pushbill'];
       if (requestId != null &&
@@ -100,7 +120,10 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
     if (s == AppLifecycleState.paused || s == AppLifecycleState.hidden) state.backgrounded();
-    if (s == AppLifecycleState.resumed) state.resumed();
+    if (s == AppLifecycleState.resumed) {
+      state.resumed();
+      _checkDevice();
+    }
   }
 
   @override
@@ -113,6 +136,14 @@ class _SurePesaAppState extends State<SurePesaApp> with WidgetsBindingObserver {
         scaffoldMessengerKey: _messenger,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
+        // The block screen covers the whole navigator, so no open screen (payments, cards) stays
+        // usable or visible behind it.
+        builder: (context, child) => _risks.isEmpty
+            ? child!
+            : Stack(children: [
+                Offstage(child: child),
+                DeviceBlockedScreen(risks: _risks, checking: _checkingDevice, onCheckAgain: _checkDevice),
+              ]),
         home: const _Root(),
       ),
     );

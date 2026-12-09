@@ -2,18 +2,41 @@
 
 The teal/mint wallet app. Sign-in uses Neon Auth, and account data comes from the SurePesa API.
 
-## First run
+## Native apps (Android and iOS)
 
-This folder holds `lib/` and `test/` only. Generate the platform folders once:
+The `android/` and `ios/` folders are committed (app ID `tz.surepesa.surepesa`). The web build
+(`vercel-build.sh`) still ships from the same `lib/`.
 
 ```bash
 cd mobile
-flutter create --org tz.surepesa --project-name surepesa --platforms android,ios .
 flutter pub get
 flutter test
+# Release APK against the live API:
+flutter build apk --release --dart-define=API_BASE_URL=https://surepesa-api.vercel.app
+# iOS needs a Mac with Xcode:
+flutter build ipa --release --dart-define=API_BASE_URL=https://surepesa-api.vercel.app
 ```
 
-`flutter create` keeps the existing `lib/` and `test/` files.
+Before publishing:
+- **Signing:** `android/app/build.gradle.kts` still signs release builds with the debug key. Add an
+  upload keystore (kept out of git) before uploading to Google Play; set the iOS team in Xcode.
+- **Push:** download `google-services.json` (Android) and `GoogleService-Info.plist` (iOS) for the
+  `surepesa` Firebase project, registered with app ID `tz.surepesa.surepesa`. Until then push is
+  off on native and everything else works.
+
+### Developer mode blocks the app (release builds)
+
+Release builds refuse to run while the phone is not safe for payments, and show a block screen
+with how to fix it. The check runs at launch and every time the app returns to the foreground.
+
+| Platform | Blocks when | Native code |
+|---|---|---|
+| Android | Developer options on, or USB debugging on | `android/app/src/main/kotlin/tz/surepesa/surepesa/MainActivity.kt` |
+| iOS | Jailbroken device, or a debugger attached (iOS does not let apps read Developer Mode) | `ios/Runner/AppDelegate.swift` |
+
+Debug and profile builds skip the check so you can develop with Developer options on. To see the
+block screen while developing: `flutter run --dart-define=ENFORCE_DEVICE_INTEGRITY=true`.
+The web app is not affected.
 
 ### Android: allow the local HTTP API (development only)
 
