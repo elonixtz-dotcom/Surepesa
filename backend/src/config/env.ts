@@ -52,6 +52,16 @@ const schema = z.object({
   SNIPPE_BASE_URL: z.string().url().default('https://api.snippe.sh'), SNIPPE_API_KEY: z.string().optional(), SNIPPE_API_SECRET: z.string().optional(), SNIPPE_WEBHOOK_SECRET: z.string().optional(),
   SWALASMS_BASE_URL: z.string().url().optional(), SWALASMS_API_KEY: z.string().optional(), SWALASMS_SENDER_ID: z.string().optional(),
   FIREBASE_PROJECT_ID: z.string().optional(), FIREBASE_CLIENT_EMAIL: z.string().optional(), FIREBASE_PRIVATE_KEY: z.string().optional(),
+  // Play Integrity (docs/play-integrity-design.md). Inert unless ENFORCED is 'true' AND the
+  // service-account credentials are set; then login and payments require a passing device verdict.
+  PLAY_INTEGRITY_ENFORCED: z.enum(['true', 'false']).default('false'),
+  PLAY_INTEGRITY_PACKAGE_NAME: z.string().default('tz.surepesa.surepesa'),
+  // Google Cloud project number linked to Play (used by the app; kept here for reference/parity).
+  PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: z.string().optional(),
+  // Service account with Play Integrity access, used to call decodeIntegrityToken. Never commit.
+  PLAY_INTEGRITY_CLIENT_EMAIL: z.string().optional(), PLAY_INTEGRITY_PRIVATE_KEY: z.string().optional(),
+  // How long a passing device verdict lets a user's login calls through before re-checking.
+  PLAY_INTEGRITY_PASS_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
   KYC_ENV: z.enum(['mock', 'sandbox', 'production']).default('mock'), KYC_PROVIDER: z.string().default('MOCK'),
   // Automatic KYC approval: 'true' approves a case only when NIDA, liveness and face match all
   // clearly pass; anything else goes to a compliance officer. 'false' sends every case to a person.

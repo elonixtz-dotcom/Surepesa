@@ -22,6 +22,10 @@
 # --- Biometric unlock (local_auth) ----------------------------------------------------------
 -keep class androidx.biometric.** { *; }
 
+# --- Play Integrity (device attestation) ----------------------------------------------------
+-keep class com.google.android.play.core.integrity.** { *; }
+-dontwarn com.google.android.play.core.integrity.**
+
 # --- Keep annotations and Flutter plugin registration ---------------------------------------
 -keep class io.flutter.plugins.** { *; }
 -keep class io.flutter.plugin.** { *; }

@@ -5,6 +5,7 @@ import { prisma } from '../lib/prisma';
 import { AppError } from '../lib/errors';
 import { toMinorUnits } from '../lib/money';
 import { requireAuth } from '../middleware/auth';
+import { requireDeviceIntegrity } from '../middleware/device-integrity';
 import { getAirtimeProvider, getProvider } from '../providers';
 import { quoteFee } from '../services/fee.service';
 import { deposit, payMerchant, purchaseAirtime, sendMobileMoney, sendMoney, withdraw } from '../services/payment.service';
@@ -27,6 +28,8 @@ import { payIntentWithWallet } from '../modules/gateway/gateway.service';
  */
 export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth);
+// Money only moves from a device that passes Play Integrity (no-op until configured).
+paymentsRouter.use(requireDeviceIntegrity('payment'));
 
 const phone = z.string().regex(/^\+255[67]\d{8}$/, 'Use the format +2557XXXXXXXX');
 const decimalAmount = z.string().trim().min(1).max(20);

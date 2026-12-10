@@ -15,6 +15,7 @@ import 'screens/pushbill/pushbill_detail_screen.dart';
 import 'screens/pay/set_pin_screen.dart';
 import 'screens/unlock_screen.dart';
 import 'services/device_integrity.dart';
+import 'services/integrity_service.dart';
 import 'state/app_state.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
@@ -25,6 +26,9 @@ void main() {
   SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.dark.copyWith(
     statusBarColor: Colors.transparent,
   ));
+  // Warm up Play Integrity on Android (no-op unless a Cloud project number is configured) so the
+  // first attestation is fast when the API starts requiring it.
+  IntegrityService.instance.prepare();
   final state = AppState()..start();
   runApp(SurePesaApp(state: state));
 }

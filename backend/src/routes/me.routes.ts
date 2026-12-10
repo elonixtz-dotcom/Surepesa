@@ -7,11 +7,15 @@ import { prisma } from '../lib/prisma';
 import { AppError } from '../lib/errors';
 import { fromMinorUnits } from '../lib/money';
 import { requireAuth } from '../middleware/auth';
+import { requireDeviceIntegrity } from '../middleware/device-integrity';
 import { getOrCreateUserWallet } from '../services/wallet.service';
 import { setPin, verifyPin } from '../services/pin.service';
 
 export const meRouter = Router();
 meRouter.use(requireAuth);
+// First authenticated call of a session is the login gate for Play Integrity (no-op until
+// configured). A short-lived pass is cached so routine /v1/me polls are not re-checked each time.
+meRouter.use(requireDeviceIntegrity('login'));
 
 /** Public view of the current user. Never includes password/PIN hashes or auth internals. */
 async function loadMe(userId: string) {

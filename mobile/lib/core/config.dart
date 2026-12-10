@@ -29,6 +29,12 @@ class AppConfig {
   static const escrowEnabled = bool.fromEnvironment('FEATURE_ESCROW');
   static const borderlessEnabled = bool.fromEnvironment('FEATURE_BORDERLESS');
 
+  /// Google Cloud project number linked to Play, for Play Integrity (Android).
+  /// 0 (the default) leaves integrity off, so the app sends no attestation header.
+  /// Build with --dart-define=INTEGRITY_CLOUD_PROJECT_NUMBER=123456789012 to enable it.
+  static const integrityProjectNumber =
+      int.fromEnvironment('INTEGRITY_CLOUD_PROJECT_NUMBER', defaultValue: 0);
+
 
   /// Public Firebase Web configuration. These identifiers are not service-account credentials.
   static const firebaseWebApiKey = 'AIzaSyDALojVC5bFGU4q9ey5ArTLjJvd9LpvzN0';

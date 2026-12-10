@@ -69,6 +69,12 @@ android {
     }
 }
 
+dependencies {
+    // Play Integrity (Standard API): device attestation for login and payments. See
+    // lib/services/integrity_service.dart and docs/play-integrity-design.md.
+    implementation("com.google.android.play:integrity:1.4.0")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

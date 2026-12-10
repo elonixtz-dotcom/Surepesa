@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
 import '../core/config.dart';
 import 'auth_service.dart';
+import 'integrity_service.dart';
 
 class ApiException implements Exception {
   ApiException(this.status, this.code, this.message);
@@ -24,6 +26,42 @@ class ApiClient {
 
   final AuthService _auth;
   final http.Client _http;
+
+  /// A per-launch request hash that binds this session's login attestation (see _integrityHeaders).
+  final String _loginRequestHash = _randomHash();
+
+  static String _randomHash() {
+    final r = Random.secure();
+    return List<int>.generate(16, (_) => r.nextInt(256))
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
+
+  /// Play Integrity (Android, when configured): bind a payment's attestation to its Idempotency-Key
+  /// and the login call (/v1/me) to this session's hash. No-op when integrity is not configured, so
+  /// no header is added and the server stays in its pass-through mode.
+  Future<Map<String, String>> _integrityHeaders(String method, String path, Map<String, String>? headers) async {
+    if (!IntegrityService.instance.configured) return const {};
+    String? idempotencyKey;
+    if (headers != null) {
+      for (final e in headers.entries) {
+        if (e.key.toLowerCase() == 'idempotency-key') idempotencyKey = e.value;
+      }
+    }
+    final out = <String, String>{};
+    final String requestHash;
+    if (idempotencyKey != null) {
+      requestHash = idempotencyKey; // payment: bound to the idempotency key
+    } else if (method == 'GET' && (path == '/v1/me' || path.startsWith('/v1/me?') || path.startsWith('/v1/me/'))) {
+      requestHash = _loginRequestHash; // login gate
+      out['X-Integrity-Request-Hash'] = requestHash;
+    } else {
+      return const {}; // not a gated call
+    }
+    final token = await IntegrityService.instance.token(requestHash);
+    if (token != null) out['X-Integrity-Token'] = token;
+    return out;
+  }
 
   /// Called when the API says the account is suspended (code ACCOUNT_SUSPENDED), so the app
   /// can replace everything with the suspension notice.
@@ -86,12 +124,14 @@ class ApiClient {
     Set<int> acceptStatuses = const {},
   ]) async {
     final token = await _auth.accessToken();
+    final integrity = await _integrityHeaders(method, path, headers);
     final request = http.Request(method, Uri.parse('${AppConfig.apiBaseUrl}$path'))
       ..headers.addAll({
         'Authorization': 'Bearer $token',
         'Accept': 'application/json',
         if (body != null) 'Content-Type': 'application/json',
         ...?headers,
+        ...integrity,
       });
     if (body != null) request.body = jsonEncode(body);
 
