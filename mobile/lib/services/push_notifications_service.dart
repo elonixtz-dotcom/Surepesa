@@ -67,7 +67,9 @@ class PushNotificationsService {
       final settings = await messaging.requestPermission(alert: true, badge: true, sound: true);
       if (generation != _generation ||
           settings.authorizationStatus != AuthorizationStatus.authorized &&
-          settings.authorizationStatus != AuthorizationStatus.provisional) return;
+              settings.authorizationStatus != AuthorizationStatus.provisional) {
+        return;
+      }
       final token = await messaging.getToken(
         vapidKey: kIsWeb ? AppConfig.firebaseVapidKey : null,
       );
@@ -105,7 +107,9 @@ class PushNotificationsService {
     try {
       final settings = await FirebaseMessaging.instance.getNotificationSettings();
       if (generation != _generation ||
-          settings.authorizationStatus == AuthorizationStatus.denied) return;
+          settings.authorizationStatus == AuthorizationStatus.denied) {
+        return;
+      }
       final token = await FirebaseMessaging.instance.getToken(
         vapidKey: kIsWeb ? AppConfig.firebaseVapidKey : null,
       );
