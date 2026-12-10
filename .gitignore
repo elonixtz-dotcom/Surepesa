@@ -22,6 +22,8 @@ build/
 Thumbs.db
 .vscode/*
 !.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
 
 # Local-only notes (e.g. dev staff passwords)
 *.local.md

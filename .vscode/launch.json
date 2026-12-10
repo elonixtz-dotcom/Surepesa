@@ -1,0 +1,37 @@
+{
+  // SurePesa native apps (Android and iOS). Pick a phone or emulator in the status bar,
+  // then choose a configuration in Run and Debug (F5). These never target web.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "SurePesa app (debug)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "mobile",
+      "program": "lib/main.dart",
+      "flutterMode": "debug",
+      "args": ["--dart-define=API_BASE_URL=https://surepesa-api.vercel.app"]
+    },
+    {
+      "name": "SurePesa app (debug, developer-mode block on)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "mobile",
+      "program": "lib/main.dart",
+      "flutterMode": "debug",
+      "args": [
+        "--dart-define=API_BASE_URL=https://surepesa-api.vercel.app",
+        "--dart-define=ENFORCE_DEVICE_INTEGRITY=true"
+      ]
+    },
+    {
+      "name": "SurePesa app (release)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "mobile",
+      "program": "lib/main.dart",
+      "flutterMode": "release",
+      "args": ["--dart-define=API_BASE_URL=https://surepesa-api.vercel.app"]
+    }
+  ]
+}

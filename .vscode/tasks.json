@@ -1,0 +1,42 @@
+{
+  // Terminal > Run Task... (or Ctrl+Shift+B for the default build).
+  // iOS tasks only work on a Mac with Xcode.
+  "version": "2.0.0",
+  "options": { "cwd": "${workspaceFolder}/mobile" },
+  "tasks": [
+    {
+      "label": "SurePesa: build Android APK (release)",
+      "type": "shell",
+      "command": "flutter build apk --release --dart-define=API_BASE_URL=https://surepesa-api.vercel.app",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "SurePesa: build Android App Bundle (Play Store)",
+      "type": "shell",
+      "command": "flutter build appbundle --release --dart-define=API_BASE_URL=https://surepesa-api.vercel.app",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "SurePesa: install release APK on connected phone",
+      "type": "shell",
+      "command": "flutter install --release",
+      "problemMatcher": []
+    },
+    {
+      "label": "SurePesa: build iOS (Mac only)",
+      "type": "shell",
+      "command": "flutter build ipa --release --dart-define=API_BASE_URL=https://surepesa-api.vercel.app",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "SurePesa: test app",
+      "type": "shell",
+      "command": "flutter test",
+      "group": "test",
+      "problemMatcher": []
+    }
+  ]
+}
