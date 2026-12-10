@@ -99,6 +99,20 @@ def write_all():
     (ROOT / "tools" / "brand" / "surepesa-icon.svg").write_text(mark_svg(tile=True), encoding="utf-8")
 
 
+def write_mobile():
+    """Source art for the native app's launcher icon and splash (flutter_launcher_icons and
+    flutter_native_splash render the per-density assets from these). One mark, every surface."""
+    out = ROOT / "mobile" / "assets" / "branding"
+    out.mkdir(parents=True, exist_ok=True)
+    # Full-bleed square on the dark tile: iOS app icon and the legacy Android launcher icon.
+    render(1024, TILE, 0.16, radius=0).convert("RGB").save(out / "icon.png")
+    # Android adaptive foreground: the bare mark on transparency. The launcher-icons plugin adds
+    # a further 16% inset, so a small inset here lands the mark in the adaptive safe zone.
+    render(1024, None, 0.10).save(out / "icon_foreground.png")
+    # Native splash logo: the bare mark, centred on the splash colour by the plugin.
+    render(1024, None, 0.32).save(out / "splash.png")
+
+
 def preview():
     sheet = Image.new("RGBA", (900, 320), "#ffffff")
     sheet.paste(render(256), (20, 30), render(256))
@@ -112,4 +126,11 @@ def preview():
 
 
 if __name__ == "__main__":
-    preview() if sys.argv[1:] == ["preview"] else write_all()
+    arg = sys.argv[1:]
+    if arg == ["preview"]:
+        preview()
+    elif arg == ["mobile"]:
+        write_mobile()
+    else:
+        write_all()
+        write_mobile()
