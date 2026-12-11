@@ -1,0 +1,122 @@
+import http from 'node:http';
+import {createRemoteJWKSet,jwtVerify} from 'jose';
+import pg from 'pg';
+import {methods,providers,uuidPattern,sandboxSubject,signLink,verifyLink,parseMinor} from './security.mjs';
+
+const required=(key)=>{const value=process.env[key];if(!value)throw new Error('Missing '+key);return value;};
+if(required('OPS_MODE')!=='sandbox')throw new Error('Sandbox only');
+const dbUrl=new URL(required('OPS_DATABASE_URL'));
+if(!['postgres:','postgresql:'].includes(dbUrl.protocol)||decodeURIComponent(dbUrl.pathname)!=='/operations_mobile_sandbox'||dbUrl.searchParams.get('sslmode')!=='verify-full')
+  throw new Error('Use the isolated sandbox database with sslmode=verify-full');
+const issuer=required('OPS_AUTH_ISSUER'), audience=required('OPS_AUTH_AUDIENCE');
+const jwksUrl=new URL(required('OPS_AUTH_JWKS_URL'));
+if(new URL(issuer).protocol!=='https:'||jwksUrl.protocol!=='https:')throw new Error('HTTPS identity configuration required');
+const jwks=createRemoteJWKSet(jwksUrl);
+const allowed=new Set(required('OPS_TEST_SUBJECTS').split(',').map(s=>s.trim()).filter(Boolean));
+const secret=required('OPS_LINK_SECRET');
+if(Buffer.byteLength(secret)<32||!allowed.size)throw new Error('Strong secret and approved test subjects required');
+const origin=new URL(required('OPS_PUBLIC_ORIGIN'));
+if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw new Error('Use a dedicated HTTPS sandbox origin');
+const pool=new pg.Pool({connectionString:dbUrl.toString(),max:3,connectionTimeoutMillis:5000,statement_timeout:5000});
+const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema");
+if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema)throw new Error('Sandbox migration not found');
+class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}
+const bad=(message)=>new ApiError(400,message);
+const notFound=()=>new ApiError(404,'Not found');
+const text=(value,min,max)=>{if(typeof value!=='string'||value.trim().length<min||value.trim().length>max)throw bad('Invalid text field');return value.trim();};
+const uuid=(value)=>{if(!uuidPattern.test(value))throw notFound();return value;};
+const respond=(res,status,body)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});res.end(JSON.stringify(body));};
+const query=async(sql,params=[])=>(await pool.query(sql,params)).rows;
+async function body(req){
+  if(!String(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw new ApiError(415,'JSON required');
+  let size=0;const chunks=[];
+  for await(const chunk of req){size+=chunk.length;if(size>8192)throw new ApiError(413,'Body too large');chunks.push(chunk);}
+  try{const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!parsed||Array.isArray(parsed)||typeof parsed!=='object')throw Error();return parsed;}catch{throw bad('Invalid JSON');}
+}
+async function auth(req){
+  const h=req.headers.authorization;
+  if(!h||!/^Bearer [^ ]+$/.test(h)||h.length>12000)throw new ApiError(401,'Sign in required');
+  try{
+    const {payload}=await jwtVerify(h.slice(7),jwks,{issuer,audience,algorithms:['EdDSA'],requiredClaims:['sub','exp','iat']});
+    return sandboxSubject(payload,allowed);
+  }catch{throw new ApiError(401,'Invalid or unapproved sandbox identity');}
+}
+async function workspace(owner,id){
+  const [w]=await query('SELECT id,kind,display_name FROM ops.workspaces WHERE id=$1 AND owner_sub=$2',[uuid(id),owner]);
+  if(!w)throw notFound();
+  return w;
+}
+const state=(r)=>r.expires_at<=new Date()&&['CREATED','AWAITING_PROVIDER'].includes(r.state)?'EXPIRED':r.state;
+const record=(r)=>({id:r.id,kind:r.kind,amountMinor:r.amount_minor,currency:r.currency,description:r.description,state:state(r),payerMethod:r.payer_method,expiresAt:r.expires_at,sandbox:true});
+const share=(r)=>({...record(r),checkoutUrl:origin.origin+'/checkout/'+signLink(r.id,secret)});
+async function route(req,res){
+  const url=new URL(req.url,'http://localhost');const p=url.pathname.split('/').filter(Boolean), method=req.method;
+  if(url.pathname==='/health'&&method==='GET')return respond(res,200,{sandbox:true,status:'ready'});
+  if(p[0]==='checkout'&&p.length===2){
+    const id=verifyLink(p[1],secret);if(!id)throw notFound();
+    if(method==='GET'){
+      const [r]=await query('SELECT pr.*,w.display_name FROM ops.payment_requests pr JOIN ops.workspaces w ON w.id=pr.workspace_id WHERE pr.id=$1',[id]);
+      if(!r)throw notFound();
+      return respond(res,200,{...record(r),merchant:r.display_name,methods,notice:'SANDBOX ONLY - no money moves.'});
+    }
+    if(method==='POST'){
+      const b=await body(req);
+      if(!methods.includes(b.method))throw bad('Unsupported sample payment method');
+      const [r]=await query('SELECT * FROM ops.choose_method($1,$2)',[id,b.method]);
+      return respond(res,200,record(r));
+    }
+    throw notFound();
+  }
+  if(p[0]!=='v1'||p[1]!=='workspaces')throw notFound();
+  const owner=await auth(req);
+  if(p.length===2&&method==='GET')return respond(res,200,{workspaces:await query('SELECT id,kind,display_name,created_at FROM ops.workspaces WHERE owner_sub=$1 ORDER BY created_at',[owner]),sandbox:true});
+  if(p.length===2&&method==='POST'){
+    const b=await body(req);
+    if(!['BUSINESS','WAKALA'].includes(b.kind))throw bad('Invalid workspace kind');
+    const name=text(b.displayName,2,80);
+    const [w]=await query('INSERT INTO ops.workspaces(owner_sub,kind,display_name) VALUES($1,$2,$3) ON CONFLICT(owner_sub,kind) DO UPDATE SET owner_sub=EXCLUDED.owner_sub RETURNING id,kind,display_name',[owner,b.kind,name]);
+    return respond(res,201,{workspace:w,sandbox:true});
+  }
+  if(p.length<4)throw notFound();
+  const w=await workspace(owner,p[2]);
+  if(p[3]==='accounts'&&p.length===4){
+    if(method==='GET')return respond(res,200,{accounts:await query('SELECT id,provider,sample_ref,state FROM ops.accounts WHERE workspace_id=$1 ORDER BY created_at',[w.id]),sandbox:true});
+    if(method==='POST'){
+      const b=await body(req);
+      if(!providers.includes(b.provider)||(w.kind==='WAKALA'&&b.provider==='Selcom')||typeof b.sampleRef!=='string'||!/^SAMPLE-[A-Za-z0-9-]{1,30}$/.test(b.sampleRef))throw bad('Select a synthetic sample account');
+      const [a]=await query('INSERT INTO ops.accounts(workspace_id,provider,sample_ref) VALUES($1,$2,$3) ON CONFLICT(workspace_id,provider,sample_ref) DO UPDATE SET sample_ref=EXCLUDED.sample_ref RETURNING id,provider,sample_ref,state',[w.id,b.provider,b.sampleRef]);
+      return respond(res,201,{account:a,sandbox:true});
+    }
+  }
+  if(p[3]==='requests'&&w.kind==='BUSINESS'){
+    if(p.length===4&&method==='GET'){
+      const rows=await query('SELECT * FROM ops.payment_requests WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 100',[w.id]);
+      return respond(res,200,{requests:rows.map(share),sandbox:true});
+    }
+    if(p.length===4&&method==='POST'){
+      const b=await body(req),key=text(req.headers['idempotency-key'],16,128);
+      if(!['LINK','PUSHBILL'].includes(b.kind))throw bad('Unsupported request type');
+      let amount;try{amount=parseMinor(b.amountMinor);}catch{throw bad('Invalid amount in TZS minor units');}
+      const [r]=await query('SELECT * FROM ops.create_request($1,$2,$3,$4,$5,$6,$7)',[owner,w.id,uuid(b.accountId),b.kind,amount,text(b.description,1,120),key]);
+      return respond(res,201,share(r));
+    }
+    if(p.length===6&&p[5]==='simulate'&&method==='POST'){
+      const b=await body(req);
+      if(typeof b.success!=='boolean')throw bad('Explicit sample outcome required');
+      const [r]=await query('SELECT * FROM ops.simulate_result($1,$2,$3,$4)',[owner,w.id,uuid(p[4]),b.success]);
+      return respond(res,200,record(r));
+    }
+  }
+  throw notFound();
+}
+const server=http.createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
+  try{await route(req,res);}catch(e){
+    if(res.headersSent){res.destroy();return;}
+    if(e instanceof ApiError)return respond(res,e.status,{error:e.message,sandbox:true});
+    if(e.code==='P0002')return respond(res,404,{error:'Not found',sandbox:true});
+    if(e.code==='P0003'||e.code==='23505')return respond(res,409,{error:'Request conflict',sandbox:true});
+    if(e.code==='23514'||e.code==='22P02'||e.code==='23502')return respond(res,400,{error:'Invalid request',sandbox:true});
+    return respond(res,500,{error:'Sandbox service unavailable',sandbox:true});
+  }
+});
+server.listen(Number(process.env.PORT||8080),'127.0.0.1');
