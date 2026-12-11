@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'core/theme.dart';
 import 'operations/workspace.dart';
+import 'operations/preview.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
 
@@ -17,7 +18,7 @@ class OperationsPreviewApp extends StatefulWidget {
 
 class _OperationsPreviewAppState extends State<OperationsPreviewApp> {
   bool _introFinished = false;
-  bool? _wakala;
+  WorkspaceType? _workspace;
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'SurePesa',
@@ -27,15 +28,15 @@ class _OperationsPreviewAppState extends State<OperationsPreviewApp> {
       ? IntroSplash(onFinished: () {
           if (mounted) setState(() => _introFinished = true);
         })
-      : _wakala == null
-        ? _Welcome(onChoose: (value) => setState(() => _wakala = value))
-        : OperationsWorkspace(initialWakala: _wakala!),
+      : _workspace == null
+        ? _Welcome(onChoose: (value) => setState(() => _workspace = value))
+        : OperationsWorkspace(workspace: _workspace!),
   );
 }
 
 class _Welcome extends StatelessWidget {
   const _Welcome({required this.onChoose});
-  final ValueChanged<bool> onChoose;
+  final ValueChanged<WorkspaceType> onChoose;
   @override
   Widget build(BuildContext context) => GradientBackground(child: Scaffold(
     body: SafeArea(child: Center(child: ConstrainedBox(
@@ -47,15 +48,21 @@ class _Welcome extends StatelessWidget {
         const SizedBox(height: 12),
         const Text('All your business payments and agency operations in one place.', style: TextStyle(color: SpColors.ink2, fontSize: 16, height: 1.5)),
         const SizedBox(height: 32),
-        SpCard(onTap: () => onChoose(false), child: const ListTile(
+        SpCard(onTap: () => onChoose(WorkspaceType.business), child: const ListTile(
           leading: Icon(Icons.storefront_rounded), title: Text('I run a business'),
           subtitle: Text('Payment requests, collections and connected financial services'),
           trailing: Icon(Icons.chevron_right_rounded),
         )),
         const SizedBox(height: 14),
-        SpCard(onTap: () => onChoose(true), child: const ListTile(
+        SpCard(onTap: () => onChoose(WorkspaceType.wakala), child: const ListTile(
           leading: Icon(Icons.point_of_sale_rounded), title: Text('I am a Wakala'),
           subtitle: Text('Cash services, float, bills and agency operations'),
+          trailing: Icon(Icons.chevron_right_rounded),
+        )),
+        const SizedBox(height: 14),
+        SpCard(onTap: () => onChoose(WorkspaceType.both), child: const ListTile(
+          leading: Icon(Icons.dashboard_rounded), title: Text('I do both'),
+          subtitle: Text('Separate Business and Wakala workspaces in one app'),
           trailing: Icon(Icons.chevron_right_rounded),
         )),
         const SizedBox(height: 24),

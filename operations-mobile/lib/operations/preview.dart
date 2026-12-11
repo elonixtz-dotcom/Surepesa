@@ -1,94 +1,157 @@
-/// In-memory fixtures only. No network calls, credentials, live authorizations or ledger posting.
+/// In-memory, synthetic operations only. No provider calls or actual financial ledger.
 enum Service {
   cashIn('Cash in'), cashOut('Cash out'), send('Send money'),
   electricity('Electricity'), school('School fees'), bill('Bill payment'),
   airtime('Airtime'), refill('Get float'), collection('Payment request'),
-  pushBill('PushBill'), link('Payment link');
-
+  pushBill('PushBill'), link('Payment link'), qr('QR payment'),
+  external('External collection');
   const Service(this.label);
   final String label;
-  bool get business => this == collection || this == pushBill || this == link;
+  bool get business => [collection,pushBill,link,qr,external].contains(this);
+  bool get checkout => [collection,link,qr].contains(this);
 }
 
-enum PreviewStatus { pending, confirmed, completed, failed }
+enum PreviewStatus { created, pending, confirmed, completed, failed }
+enum WorkspaceType { business, wakala, both }
+
+class SampleAccount {
+  SampleAccount(this.id,this.provider,this.label,this.balance,{this.connected=true});
+  final String id, provider, label;
+  int balance;
+  bool connected;
+}
 
 class PreviewEntry {
-  PreviewEntry(this.id, this.service, this.provider, this.amount, this.reference);
-  final String id;
+  PreviewEntry(this.id,this.service,this.accountId,this.provider,this.amount,this.reference,
+    {required this.status,this.payerMethod});
+  final String id, accountId, provider, reference;
   final Service service;
-  final String provider;
   final int amount;
-  final String reference;
-  PreviewStatus status = PreviewStatus.pending;
+  final DateTime createdAt = DateTime.now();
+  PreviewStatus status;
+  String? payerMethod;
+  bool get open => status == PreviewStatus.created || status == PreviewStatus.pending || status == PreviewStatus.confirmed;
 }
 
+/// Each instance belongs to exactly one workspace; balances and records never cross scopes.
 class OperationsPreview {
-  static const providers = ['M-Pesa', 'Mixx by Yas', 'Airtel Money', 'HaloPesa', 'CRDB', 'NBC'];
-  final Map<String, int> float = {
-    'M-Pesa': 950000, 'Mixx by Yas': 80000, 'Airtel Money': 620000,
-    'HaloPesa': 350000, 'CRDB': 450000, 'NBC': 0,
-  };
-  final Set<String> connected = {'M-Pesa', 'Mixx by Yas', 'Airtel Money', 'HaloPesa', 'CRDB'};
+  OperationsPreview({this.wakala=true}) : accounts = wakala ? [
+    SampleAccount('WK-01','M-Pesa','Agency line •4521',950000),
+    SampleAccount('WK-02','Mixx by Yas','Agency line •6102',80000),
+    SampleAccount('WK-03','Airtel Money','Agency line •7814',620000),
+    SampleAccount('WK-04','HaloPesa','Agency line •9012',350000),
+    SampleAccount('WK-05','CRDB','Agency terminal •3815',450000),
+    SampleAccount('WK-06','NBC','Agency terminal •2841',0,connected:false),
+    SampleAccount('WK-07','M-Pesa','Second agency line •9032',0,connected:false),
+  ] : [
+    SampleAccount('BZ-01','M-Pesa','Collection account •1248',0),
+    SampleAccount('BZ-02','Mixx by Yas','Collection account •1824',0),
+    SampleAccount('BZ-03','Airtel Money','Collection account •7741',0),
+    SampleAccount('BZ-04','CRDB','Settlement account •5102',0),
+    SampleAccount('BZ-05','Selcom','Gateway merchant •4208',0),
+    SampleAccount('BZ-06','NBC','Settlement account •8743',0,connected:false),
+    SampleAccount('BZ-07','HaloPesa','Collection account •7825',0,connected:false),
+  ];
+  final bool wakala;
+  final List<SampleAccount> accounts;
+  static const providers = ['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','CRDB','NBC','Selcom'];
+  static const paymentMethods = ['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','Bank payment','Card payment'];
+  static const refillSources = ['Sample super-agent','Sample bank funding','Sample float supplier'];
   int cash = 1200000;
-  // A fictional separate funding reserve. Replenishment is not a free credit.
   int refillReserve = 1000000;
-  int collected = 0;
   final List<PreviewEntry> entries = [];
+  final Set<String> _externalRefs = {};
   int _next = 1;
-  int get totalFloat => float.entries.where((e) => connected.contains(e.key)).fold(0, (sum, e) => sum + e.value);
-  bool get unresolved => entries.any((e) => e.status == PreviewStatus.pending || e.status == PreviewStatus.confirmed);
+  int _nextAccount = 8;
+  Iterable<SampleAccount> get connected => accounts.where((a)=>a.connected);
+  SampleAccount account(String id) => accounts.firstWhere((a)=>a.id==id);
+  int get totalFloat => wakala ? connected.fold(0,(sum,a)=>sum+a.balance) : 0;
+  int get collected => entries.where((e)=>e.service.business && e.status==PreviewStatus.completed).fold(0,(sum,e)=>sum+e.amount);
+  int get pendingCount => entries.where((e)=>e.open).length;
+  int get completedCount => entries.where((e)=>e.status==PreviewStatus.completed).length;
+  int get failedCount => entries.where((e)=>e.status==PreviewStatus.failed).length;
+  bool get unresolved => pendingCount > 0;
+  int collectionFor(String accountId) => entries.where((e)=>e.accountId==accountId && e.service.business && e.status==PreviewStatus.completed).fold(0,(sum,e)=>sum+e.amount);
+  int get agencyVolume => entries.where((e)=>!e.service.business && e.service!=Service.refill && e.status==PreviewStatus.completed).fold(0,(sum,e)=>sum+e.amount);
 
-  void setConnected(String provider, bool value) {
-    if (!providers.contains(provider)) throw StateError('Unknown provider');
-    if (unresolved) throw StateError('Resolve the pending operation before changing connections.');
-    if (value) {
-      connected.add(provider);
-    } else {
-      connected.remove(provider);
-    }
+  void setConnected(String id,bool value) {
+    final a=account(id);
+    if (entries.any((e)=>e.accountId==id && e.open)) throw StateError('Resolve pending activity for this account first.');
+    a.connected=value;
   }
 
-  PreviewEntry start(Service service, String provider, int amount, String reference) {
-    if (!connected.contains(provider)) throw StateError('Choose a sample connected account.');
-    if (unresolved) throw StateError('Resolve the current operation first.');
-    if (amount < 100 || amount > 10000000) throw StateError('Enter a whole TZS amount from 100 to 10,000,000.');
-    if (reference.trim().isEmpty || reference.length > 40) throw StateError('Enter a sample reference.');
-    if (service == Service.cashOut && cash < amount) throw StateError('Not enough physical cash.');
-    if (service == Service.refill && refillReserve < amount) throw StateError('Sample funding reserve is insufficient.');
-    if (!service.business && service != Service.cashOut && service != Service.refill && float[provider]! < amount) {
-      throw StateError('Not enough electronic float.');
-    }
-    final e = PreviewEntry('TEST-${_next++}', service, provider, amount, reference.trim());
-    entries.insert(0, e);
+  SampleAccount addSampleAccount(String provider) {
+    if (!providers.contains(provider) || (wakala && provider=='Selcom')) throw StateError('Unsupported sample provider for this workspace.');
+    final n=_nextAccount++;
+    final a=SampleAccount('${wakala?'WK':'BZ'}-$n',provider,'Sample account $n',0);
+    accounts.add(a);
+    return a;
+  }
+
+  PreviewEntry start(Service service,String accountId,int amount,String reference,{String? payerMethod}) {
+    if (service.business==wakala) throw StateError('Service belongs to a different workspace.');
+    final a=account(accountId);
+    if (!a.connected) throw StateError('Select a connected sample account.');
+    if (wakala && unresolved) throw StateError('Resolve the current agency operation first.');
+    if (amount<100 || amount>10000000) throw StateError('Enter TZS 100 to 10,000,000.');
+    if (reference.trim().isEmpty || reference.length>40) throw StateError('Enter a sample reference.');
+    if (service==Service.cashOut && cash<amount) throw StateError('Insufficient physical cash.');
+    if (service==Service.refill && (refillReserve<amount || !refillSources.contains(payerMethod))) throw StateError('Select a sample supplier and available funding reserve.');
+    if (service==Service.pushBill && !paymentMethods.contains(payerMethod)) throw StateError('Choose a sample customer payment method.');
+    if (wakala && service!=Service.cashOut && service!=Service.refill && a.balance<amount) throw StateError('Insufficient electronic float.');
+    if (service==Service.external) throw StateError('External collections require a distinct sample provider event.');
+    final e=PreviewEntry('TEST-${wakala?'WK':'BZ'}-${_next++}',service,accountId,a.provider,amount,reference.trim(),
+      status:service.checkout?PreviewStatus.created:PreviewStatus.pending,payerMethod:payerMethod);
+    entries.insert(0,e);
     return e;
   }
 
-  void resolve(PreviewEntry e, bool success) {
-    if (!entries.contains(e) || e.status != PreviewStatus.pending) return;
-    if (!success) {
-      e.status = PreviewStatus.failed;
-      return;
-    }
+  void beginCheckout(PreviewEntry e,String method) {
+    if (!entries.contains(e) || !e.service.checkout || e.status!=PreviewStatus.created) throw StateError('Checkout is no longer available.');
+    if (!paymentMethods.contains(method)) throw StateError('Unsupported customer payment method.');
+    if (!account(e.accountId).connected) throw StateError('Receiving account is not connected.');
+    e.payerMethod=method;
+    e.status=PreviewStatus.pending;
+  }
+
+  /// Explicit simulated event; replay of a provider-scoped reference never adds revenue twice.
+  bool recordExternalSample(String accountId,int amount,String reference) {
+    if (wakala) throw StateError('This is a business collection sample.');
+    final a=account(accountId);
+    if (!a.connected || amount<100 || amount>10000000 || reference.trim().isEmpty || reference.length>40) throw StateError('Invalid sample event.');
+    final key='${a.provider}:${reference.trim()}';
+    if (!_externalRefs.add(key)) return false;
+    entries.insert(0,PreviewEntry('TEST-BZ-${_next++}',Service.external,accountId,a.provider,amount,reference.trim(),status:PreviewStatus.completed,payerMethod:a.provider));
+    return true;
+  }
+
+  void resolve(PreviewEntry e,bool success) {
+    if (!entries.contains(e) || e.status!=PreviewStatus.pending) return;
+    if (!success) { e.status=PreviewStatus.failed; return; }
+    final a=account(e.accountId);
+    if (!a.connected) throw StateError('Account disconnected.');
     if (e.service.business) {
-      collected += e.amount;
-    } else if (e.service == Service.cashOut) {
-      float[e.provider] = float[e.provider]! + e.amount;
-      e.status = PreviewStatus.confirmed;
+      // Collection reporting only: never increases an internal wallet or agent float.
+    } else if (e.service==Service.cashOut) {
+      a.balance+=e.amount;
+      e.status=PreviewStatus.confirmed;
       return;
-    } else if (e.service == Service.refill) {
-      refillReserve -= e.amount;
-      float[e.provider] = float[e.provider]! + e.amount;
+    } else if (e.service==Service.refill) {
+      if(refillReserve<e.amount) throw StateError('Insufficient sample reserve.');
+      refillReserve-=e.amount;
+      a.balance+=e.amount;
     } else {
-      cash += e.amount;
-      float[e.provider] = float[e.provider]! - e.amount;
+      if(a.balance<e.amount) throw StateError('Insufficient sample float.');
+      a.balance-=e.amount;
+      cash+=e.amount;
     }
-    e.status = PreviewStatus.completed;
+    e.status=PreviewStatus.completed;
   }
 
   void recordCash(PreviewEntry e) {
-    if (!entries.contains(e) || e.service != Service.cashOut || e.status != PreviewStatus.confirmed) return;
-    if (cash < e.amount) throw StateError('Insufficient physical cash.');
-    cash -= e.amount;
-    e.status = PreviewStatus.completed;
+    if (!entries.contains(e) || e.service!=Service.cashOut || e.status!=PreviewStatus.confirmed) return;
+    if (cash<e.amount) throw StateError('Cash shortage.');
+    cash-=e.amount;
+    e.status=PreviewStatus.completed;
   }
 }
