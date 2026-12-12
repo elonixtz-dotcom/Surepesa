@@ -7,13 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>SurePesa Operations</string>
-	<key>NSCameraUsageDescription</key>
-	<string>SurePesa uses the camera to scan payment QR codes and take your verification selfie.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>SurePesa lets you choose an ID document photo for verification.</string>
-	<key>NSFaceIDUsageDescription</key>
-	<string>SurePesa uses Face ID to unlock the app instead of your PIN.</string>
+	<string>SurePesa V2</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

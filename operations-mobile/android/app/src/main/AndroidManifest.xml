@@ -1,11 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Calls the SurePesa API. The Flutter template only grants this to debug builds. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- QR payments and KYC selfies. -->
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
-        android:label="SurePesa Operations"
+        android:label="SurePesa V2"
         android:allowBackup="false"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

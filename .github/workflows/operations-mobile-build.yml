@@ -1,0 +1,58 @@
+name: SurePesa Mobile V2 checks
+on:
+  push:
+    branches: [feature/operations-mobile]
+    paths: ["operations-mobile/**", ".github/workflows/operations-mobile-build.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: operations-mobile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  backend-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check API syntax and security unit tests
+        run: |
+          node --check operations-mobile/server/src/server.mjs
+          node --test operations-mobile/server/test/security.test.mjs
+  android-development:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: operations-mobile
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Flutter SDK matching the original native scaffold
+        run: |
+          git init "$RUNNER_TEMP/operations-flutter"
+          git -C "$RUNNER_TEMP/operations-flutter" remote add origin https://github.com/flutter/flutter.git
+          git -C "$RUNNER_TEMP/operations-flutter" fetch --depth 1 origin abaf9c523780a608bd46686fd5e53740a07077f8
+          git -C "$RUNNER_TEMP/operations-flutter" checkout --detach FETCH_HEAD
+          echo "$RUNNER_TEMP/operations-flutter/bin" >> "$GITHUB_PATH"
+      - name: Prepare dependencies
+        run: |
+          flutter --version
+          flutter pub get
+      - name: Static checks and Flutter tests
+        run: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+      - name: Build native Android development APK
+        run: |
+          flutter build apk --debug
+          test -f build/app/outputs/flutter-apk/app-debug.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: surepesa-mobile-v2-android-development
+          path: operations-mobile/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
