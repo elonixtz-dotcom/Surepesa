@@ -21,38 +21,24 @@ jobs:
         run: |
           node --check operations-mobile/server/src/server.mjs
           node --test operations-mobile/server/test/security.test.mjs
-  android-development:
+  flutter-web:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-    defaults:
-      run:
-        working-directory: operations-mobile
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Install Flutter SDK matching the original native scaffold
-        run: |
-          git init "$RUNNER_TEMP/operations-flutter"
-          git -C "$RUNNER_TEMP/operations-flutter" remote add origin https://github.com/flutter/flutter.git
-          git -C "$RUNNER_TEMP/operations-flutter" fetch --depth 1 origin abaf9c523780a608bd46686fd5e53740a07077f8
-          git -C "$RUNNER_TEMP/operations-flutter" checkout --detach FETCH_HEAD
-          echo "$RUNNER_TEMP/operations-flutter/bin" >> "$GITHUB_PATH"
-      - name: Prepare dependencies
-        run: |
-          flutter --version
-          flutter pub get
+      - name: Build Flutter Web using the Vercel build script
+        run: bash operations-mobile/vercel-build.sh
       - name: Static checks and Flutter tests
+        working-directory: operations-mobile
         run: |
+          export PATH="${TMPDIR:-/tmp}/flutter-sdk/bin:$PATH"
           flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter test
-      - name: Build native Android development APK
-        run: |
-          flutter build apk --debug
-          test -f build/app/outputs/flutter-apk/app-debug.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: surepesa-mobile-v2-android-development
-          path: operations-mobile/build/app/outputs/flutter-apk/app-debug.apk
+          name: surepesa-mobile-v2-flutter-web
+          path: operations-mobile/build/web/
           if-no-files-found: error
           retention-days: 7

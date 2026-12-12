@@ -1,6 +1,6 @@
 # SUREPESA Mobile V2 (development)
 
-Independent, installable Flutter mobile application for Business and Wakala. V2 is a candidate successor to the original Personal Mobile V1, pending team approval and market validation. The operations-mobile folder and native identifiers are retained for stable builds; final product naming is not decided. The existing mobile/, merchant/, pos/, backend/ and admin/ trees are unchanged.
+Independent Flutter application for Business and Wakala. V2 is a candidate successor to the original Personal Mobile V1, pending team approval and market validation. The operations-mobile folder and native identifiers are retained for stable builds; final product naming is not decided. The existing mobile/, merchant/, pos/, backend/ and admin/ trees are unchanged.
 
 ## UI-only inheritance
 Original Personal app commit cfad79bd59f3a40bccf62817f62c4a34266434cc supplies the Ledger/Solara theme, Inter and Bricolage Grotesque fonts, mark, glass panels, splash, reusable visual widgets, formatters and platform scaffolding. No old Personal screens, AppState, wallet, authentication, API clients, payment services, or financial engines in this app. New feature logic is isolated in lib/operations. Native IDs are separate.
@@ -11,12 +11,18 @@ Business, Wakala or both, with separate in-memory workspace state and multiple s
 ## Locked next scope
 New merchant/agent onboarding and authentication, access controls, multiple accounts per provider, verified balances and provider events, service-specific flows, authorization, reports, commissions, receipts, float supply/rebalancing and Assistant. Use the existing backend/Neon infrastructure only through approved sandbox resources and new scoped APIs. No mandatory personal wallet. Never collect provider PINs; do not infer permissions from phone numbers. Preserve original PushBill/Circles/Combine Pay; adapt only approved features; ClaimPay deferred. Personal app remains paused. Merchant and POS team work is independent.
 
-## Verification
-flutter pub get
-flutter analyze
-flutter test
-flutter build apk --debug
+## Preview deployment and verification
+The current target is the actual Flutter Web application deployed to its own Vercel project, not an APK or a separate mockup. Native Android/iOS scaffolding is retained for later phases; do not build APKs in the current review pipeline.
 
-The dedicated GitHub Actions workflow builds the native Android development APK and runs Flutter tests plus the standalone sandbox API security tests. It uses no database credentials or real payment-provider secrets. The APK is for internal testing only. iOS release signing and native build verification remain outstanding. Vercel can host the Flutter web build of this same application when the separate surepesa-mobile-v2 project is authorized; there is no alternative browser-only product.
+Vercel project: surepesa-mobile-v2
+Git repository: elonixtz-dotcom/Surepesa
+Source branch: feature/operations-mobile
+Root directory: operations-mobile
+Framework: Other
+Install command: echo 'Flutter preview'
+Build command: bash vercel-build.sh
+Output directory: build/web
+
+Use the same stable-channel Flutter build approach as the original mobile project. GitHub Actions runs the web build, Flutter analysis/tests and API unit tests without database or provider secrets. The new Vercel project must be authorized and linked to the correct branch before deployment. Never overwrite surepesa-app, surepesa-merchant, surepesa-admin or POS.
 
 No production DB changes or real credentials. Native signing, platform security and provider authorization remain prerequisites. Keep test disclosures visible.
