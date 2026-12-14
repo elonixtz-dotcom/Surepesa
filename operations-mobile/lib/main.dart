@@ -11,6 +11,7 @@ import 'operations/provider_connection_ui.dart';
 import 'operations/provider_mark.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
+import 'widgets/prism_journey.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -69,6 +70,8 @@ class _Welcome extends StatefulWidget {
 
 class _WelcomeState extends State<_Welcome> {
   int step=0;
+  bool backwards=false;
+  bool connecting=false;
   WorkspaceType? selected;
   final agency=OperationsPreview();
   final business=OperationsPreview(wakala:false);
@@ -79,7 +82,7 @@ class _WelcomeState extends State<_Welcome> {
   bool get useBusiness=>selected==WorkspaceType.business||selected==WorkspaceType.both;
   bool get canContinue=>selected!=null&&(!useAgency||agencyLinks.isNotEmpty)&&(!useBusiness||businessLinks.isNotEmpty);
   void _next(){
-    if(step==0&&selected!=null){setState(()=>step=1);return;}
+    if(step==0&&selected!=null){setState((){backwards=false;step=1;});return;}
     if(step==1&&canContinue){
       debugPrint('SUREPESA sample setup seconds: '+DateTime.now().difference(startedAt).inSeconds.toString());
       widget.onComplete(_SampleSetup(selected!,useAgency?agencyLinks:<String,SampleProviderSnapshot>{},
@@ -96,11 +99,14 @@ class _WelcomeState extends State<_Welcome> {
     )),
   );
   Future<void> _connect(OperationsPreview scope,SampleAccount account,Map<String,SampleProviderSnapshot> links)async{
-    final result=await showSampleProviderConnection(context,fixture:scope.providerFixture(account),channel:()=>environment.channel);
-    if(mounted&&result!=null){
+    if(connecting)return;
+    setState(()=>connecting=true);
+    try{
+      final result=await showSampleProviderConnection(context,fixture:scope.providerFixture(account),channel:()=>environment.channel);
+      if(!mounted||result==null)return;
       setState(()=>links[account.id]=result);
       if(canContinue)_next();
-    }
+    }finally{if(mounted)setState(()=>connecting=false);}
   }
   List<Widget> _accounts(OperationsPreview scope,Map<String,SampleProviderSnapshot> links,String heading)=>[
     const SizedBox(height:14),
@@ -121,22 +127,22 @@ class _WelcomeState extends State<_Welcome> {
         onTap:links.containsKey(a.id)?null:(environment.channel?.carriesHttps??false)?()=>_connect(scope,a,links):null)]),
   ];
   @override
-  Widget build(BuildContext context)=>GradientBackground(child:Scaffold(
-    body:SafeArea(child:Center(child:ConstrainedBox(
+  Widget build(BuildContext context)=>Scaffold(backgroundColor:SpColors.ground,
+    body:PrismScene(stage:step,child:SafeArea(child:Center(child:ConstrainedBox(
       constraints:const BoxConstraints(maxWidth:480),
       child:ListView(padding:const EdgeInsets.fromLTRB(24,32,24,24),children:[
         const SurePesaLogo(size:30),
         const SizedBox(height:24),
         Row(children:[
-          if(step>0)IconButton(tooltip:'Previous step',onPressed:()=>setState(()=>step--),icon:const Icon(Icons.arrow_back_rounded)),
+          if(step>0)IconButton(tooltip:'Previous step',onPressed:connecting?null:()=>setState((){backwards=true;step--;}),icon:const Icon(Icons.arrow_back_rounded)),
           Text('Step ${step+1} of 2',style:const TextStyle(color:SpColors.ink2,fontWeight:FontWeight.w600)),
           const Spacer(),
           if(step==0)const Text('Preview',style:TextStyle(color:SpColors.warning)),
         ]),
         const SizedBox(height:8),
-        LinearProgressIndicator(value:(step+1)/2,borderRadius:BorderRadius.circular(8)),
+        JourneyStations(labels:const ['Workspace','Connect'],active:step),
         const SizedBox(height:28),
-        AnimatedSwitcher(duration:const Duration(milliseconds:220),child:Column(
+        JourneyTransition(backwards:backwards,child:Column(
           key:ValueKey(step),crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             if(step==0)...[
               Text('Welcome to SurePesa',style:Theme.of(context).textTheme.headlineMedium),
@@ -169,6 +175,6 @@ class _WelcomeState extends State<_Welcome> {
         if(step==0)FilledButton(onPressed:selected!=null?_next:null,child:const Text('Continue')),
         if(step==1&&canContinue)FilledButton(onPressed:_next,child:const Text('Open workspace')),
       ]),
-    ))),
-  ));
+    )))),
+  );
 }

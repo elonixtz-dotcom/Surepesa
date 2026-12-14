@@ -4,11 +4,13 @@ import '../core/theme.dart';
 import 'connectivity.dart';
 import 'provider_connection.dart';
 import 'provider_mark.dart';
+import '../widgets/prism_journey.dart';
+import 'workspace_insights.dart';
 
 Future<SampleProviderSnapshot?> showSampleProviderConnection(BuildContext context,{
   required SampleProviderFixture fixture,required TransactionChannel? Function() channel,
-})=>showDialog<SampleProviderSnapshot>(context:context,barrierDismissible:false,builder:(_)=>
-  _ProviderConnectDialog(fixture:fixture,channel:channel));
+})=>Navigator.of(context).push<SampleProviderSnapshot>(MaterialPageRoute(builder:(_)=>
+  _ProviderConnectDialog(fixture:fixture,channel:channel)));
 
 class _ProviderConnectDialog extends StatefulWidget{
   const _ProviderConnectDialog({required this.fixture,required this.channel});
@@ -25,68 +27,87 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
     if(!_flow.canAuthorize)return;
     setState(()=>_flow.authorize(widget.channel()));
     if(_flow.stage!=ProviderLinkStage.verifying)return;
-    await Future<void>.delayed(const Duration(milliseconds:450));
+    final reduced=MediaQuery.of(context).disableAnimations;
+    // Only the local fixture has simulated response latency. Real adapters
+    // must await their authoritative response rather than use timers.
+    await Future<void>.delayed(reduced?Duration.zero:const Duration(milliseconds:1050));
     if(!mounted)return;
     setState(()=>_flow.receive(_outcome,widget.channel()));
     if(_flow.stage!=ProviderLinkStage.synchronizing)return;
-    await Future<void>.delayed(const Duration(milliseconds:450));
+    await Future<void>.delayed(reduced?Duration.zero:const Duration(milliseconds:1250));
     if(!mounted)return;
     setState(()=>_flow.synchronize(widget.channel()));
   }
-  String get _message=>switch(_flow.stage){
-    ProviderLinkStage.authorization=>'Authorize access to this existing synthetic provider account. A real partner would handle authorization through its approved channel.',
-    ProviderLinkStage.verifying=>'Checking sample account ownership and permissions…',
-    ProviderLinkStage.synchronizing=>'Loading sample profile, float and permitted historical records…',
-    ProviderLinkStage.ready=>'Sample verification and synchronization complete.',
-    ProviderLinkStage.pending=>'Provider review pending. This account is not connected. Retry or choose another.',
-    ProviderLinkStage.denied=>'Provider authorization denied. No account has been connected.',
-    ProviderLinkStage.unavailable=>'Provider or data route unavailable. Normal or zero-rated HTTPS is required for sample enrollment.',
+  String get _title=>switch(_flow.stage){
+    ProviderLinkStage.authorization=>'Connect your account',
+    ProviderLinkStage.verifying=>'Verifying account',
+    ProviderLinkStage.synchronizing=>'Synchronizing your workspace',
+    ProviderLinkStage.ready=>'You’re connected',
+    ProviderLinkStage.pending=>'Verification pending',
+    ProviderLinkStage.denied=>'Authorization denied',
+    ProviderLinkStage.unavailable=>'Connection unavailable',
   };
-  double get _progress=>switch(_flow.stage){
-    ProviderLinkStage.authorization=>0.2,ProviderLinkStage.verifying=>0.45,
-    ProviderLinkStage.synchronizing=>0.8,ProviderLinkStage.ready=>1.0,_=>0.35,
+  String get _message=>switch(_flow.stage){
+    ProviderLinkStage.authorization=>'Authorize access to your existing test account. Your provider handles real authorization.',
+    ProviderLinkStage.verifying=>'Checking account ownership and permissions.',
+    ProviderLinkStage.synchronizing=>'Preparing account profile, float and history.',
+    ProviderLinkStage.ready=>'Your sample account is ready. Add more providers later.',
+    ProviderLinkStage.pending=>'The sample provider has not approved this account. Retry or choose another provider.',
+    ProviderLinkStage.denied=>'No account was connected. You can retry authorization or go back.',
+    ProviderLinkStage.unavailable=>'A normal or zero-rated data route is required for linking. Retry when available.',
+  };
+  int get _stage=>switch(_flow.stage){
+    ProviderLinkStage.verifying=>1,ProviderLinkStage.synchronizing=>2,
+    ProviderLinkStage.ready=>3,_=>0,
   };
   @override
   Widget build(BuildContext context){
     final snapshot=_flow.snapshot;
-    return AlertDialog(
-      title:Row(children:[ProviderMark(widget.fixture.provider,width:62,height:42),const SizedBox(width:10),Expanded(child:Text('Connect '+widget.fixture.provider))]),
-      content:SizedBox(width:400,child:SingleChildScrollView(child:Column(
-        crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
-          const Text('Test authorization · never enter provider credentials',style:TextStyle(color:SpColors.warning,fontSize:11)),
-          const SizedBox(height:12),
-          Text(widget.fixture.label,style:Theme.of(context).textTheme.titleMedium),
-          Text(widget.fixture.wakala?'Wakala workspace':'Business workspace'),
-          const SizedBox(height:14),
-          LinearProgressIndicator(value:_progress,borderRadius:BorderRadius.circular(8)),
-          const SizedBox(height:16),
-          AnimatedSwitcher(duration:const Duration(milliseconds:220),child:Column(
-            key:ValueKey(_flow.stage),crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-              Icon(snapshot!=null?Icons.check_circle_outline:_busy?Icons.sync_rounded:Icons.verified_user_outlined,
-                size:40,color:snapshot!=null?SpColors.positive:SpColors.teal),
-              const SizedBox(height:10),Text(_message),
+    return PopScope(canPop:!_busy,child:Scaffold(backgroundColor:SpColors.ground,
+      appBar:AppBar(title:Text(widget.fixture.provider),leading:IconButton(
+        tooltip:'Back',onPressed:_busy?null:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_back_rounded))),
+      body:PrismScene(stage:_stage,accent:providerAccent(widget.fixture.provider),
+        child:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:460),
+          child:Column(children:[
+            Padding(padding:const EdgeInsets.fromLTRB(18,18,18,6),
+              child:JourneyStations(labels:const ['Authorize','Verify','Sync','Ready'],active:_stage)),
+            Expanded(child:ListView(padding:const EdgeInsets.fromLTRB(22,18,22,12),children:[
+              JourneyTransition(child:Column(key:ValueKey(_flow.stage),crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+                Align(alignment:Alignment.centerLeft,child:ProviderMark(widget.fixture.provider,width:94,height:60)),
+                const SizedBox(height:22),
+                if(snapshot!=null)const Center(child:CompletionCue(success:true,pending:false))
+                else if(_busy)const Center(child:Padding(padding:EdgeInsets.all(12),child:CircularProgressIndicator())),
+                const SizedBox(height:14),
+                Text(_title,style:Theme.of(context).textTheme.headlineMedium),
+                const SizedBox(height:9),Text(_message,style:const TextStyle(color:SpColors.ink2,height:1.4)),
+                const SizedBox(height:20),
+                Container(padding:const EdgeInsets.all(14),decoration:BoxDecoration(color:Colors.white,
+                  borderRadius:BorderRadius.circular(14),border:Border.all(color:SpColors.border)),
+                  child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                    Text(widget.fixture.provider,style:const TextStyle(fontWeight:FontWeight.w800)),
+                    const SizedBox(height:5),Text(widget.fixture.label),
+                    Text(widget.fixture.wakala?'Wakala account':'Business account',style:const TextStyle(fontSize:12,color:SpColors.ink2)),
+                    if(snapshot?.fixture.floatTzs!=null)...[const Divider(height:22),
+                      const Text('Opening test float',style:TextStyle(fontSize:12,color:SpColors.ink2)),
+                      Text(_tzs(snapshot!.fixture.floatTzs!),style:moneyStyle(size:24))],
+                  ])),
+                if(snapshot==null&&!_busy)...[
+                  const SizedBox(height:10),
+                  ExpansionTile(tilePadding:EdgeInsets.zero,title:const Text('Test provider response',style:TextStyle(fontSize:12)),
+                    children:[DropdownButton<SampleProviderOutcome>(value:_outcome,isExpanded:true,
+                      items:SampleProviderOutcome.values.map((v)=>DropdownMenuItem(value:v,child:Text(v.label))).toList(),
+                      onChanged:(v){if(v!=null)setState(()=>_outcome=v);})]),
+                ],
+                if(snapshot==null)const Padding(padding:EdgeInsets.only(top:10),child:Text('Test account only. Never enter a provider PIN.',style:TextStyle(color:SpColors.inkMuted,fontSize:12))),
+              ])),
             ])),
-          if(snapshot!=null)...[
-            const SizedBox(height:12),
-            Text('Account connected',style:Theme.of(context).textTheme.titleMedium),
-            if(snapshot.fixture.floatTzs!=null)Text('Opening test float: '+_tzs(snapshot.fixture.floatTzs!)),
-            Text('Profile and history available in Accounts.',style:const TextStyle(color:SpColors.ink2,fontSize:12)),
-          ]else if(!_busy)...[
-            const SizedBox(height:12),
-            ExpansionTile(tilePadding:EdgeInsets.zero,title:const Text('Test provider response',style:TextStyle(fontSize:13)),
-              children:[DropdownButton<SampleProviderOutcome>(value:_outcome,isExpanded:true,
-                items:SampleProviderOutcome.values.map((v)=>DropdownMenuItem(value:v,child:Text(v.label))).toList(),
-                onChanged:(v){if(v!=null)setState(()=>_outcome=v);})]),
-          ],
-        ],
-      ))),
-      actions:[
-        TextButton(onPressed:_busy?null:()=>Navigator.pop(context),child:const Text('Cancel')),
-        if(snapshot!=null)FilledButton(onPressed:()=>Navigator.pop(context,snapshot),child:const Text('Continue to workspace'))
-        else FilledButton(onPressed:_flow.canAuthorize?_connect:null,
-          child:Text(_flow.stage==ProviderLinkStage.authorization?'Authorize sample account':'Retry sample verification')),
-      ],
-    );
+            Padding(padding:const EdgeInsets.fromLTRB(18,8,18,14),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              FilledButton(onPressed:snapshot!=null?()=>Navigator.pop(context,snapshot):_flow.canAuthorize?_connect:null,
+                child:Text(snapshot!=null?'Open workspace':_busy?'Connecting…':_flow.stage==ProviderLinkStage.authorization?'Authorize test account':'Retry verification')),
+              if(!_busy&&snapshot==null)TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Choose another provider')),
+            ])),
+          ]))))),
+    ));
   }
 }
 
