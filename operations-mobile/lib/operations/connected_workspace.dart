@@ -10,9 +10,9 @@ import 'device_sessions.dart';
 /// Only constructed with an API from a trusted, identity-bound sandbox session.
 /// The default app remains the local sample preview until identity is configured.
 class ConnectedOperationsDashboard extends StatefulWidget {
-  const ConnectedOperationsDashboard({super.key,required this.api,this.onSessionEnded});
+  const ConnectedOperationsDashboard({super.key,required this.api,this.onSessionEnded,this.onSignOut});
   final OperationsApi api;
-  final VoidCallback? onSessionEnded;
+  final VoidCallback? onSessionEnded,onSignOut;
   @override
   State<ConnectedOperationsDashboard> createState()=>_ConnectedOperationsDashboardState();
 }
@@ -265,6 +265,10 @@ class _ConnectedOperationsDashboardState extends State<ConnectedOperationsDashbo
     final s=_controller.snapshot;
     return GradientBackground(child:Scaffold(
       appBar:AppBar(title:const SurePesaLogo(onDark:true,size:24),actions:[
+        if(widget.onSignOut!=null)IconButton(tooltip:'Sign out',onPressed:_controller.submitting?null:()async{
+          final confirm=await _confirm('Sign out?','End this sample session. Any unresolved action must be reconciled after signing in again.');
+          if(confirm&&mounted)widget.onSignOut!();
+        },icon:const Icon(Icons.logout)),
         IconButton(tooltip:'Account & sessions',onPressed:_controller.loading||_controller.submitting?null:_devices,icon:const Icon(Icons.shield_outlined)),
         IconButton(tooltip:'Refresh server data',onPressed:_controller.loading||_controller.submitting?null:()=>_controller.load(),icon:const Icon(Icons.refresh)),
       ]),

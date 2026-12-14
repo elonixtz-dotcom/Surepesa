@@ -1,9 +1,10 @@
 import http from 'node:http';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import pg from 'pg';
-import {methods,providers,uuidPattern,sandboxSessionIdentity,signLink,verifyLink,parseMinor,parseCashCountMinor} from './security.mjs';
+import {methods,providers,uuidPattern,signLink,verifyLink,parseMinor,parseCashCountMinor} from './security.mjs';
 
 import {validateElonixSandbox} from './elonix-sandbox.mjs';
+import {createNeonProvider,ProviderAuthError,readBrowserCookie,browserCookie,clearBrowserCookie} from './neon-session.mjs';
 
 const required=(key)=>{const value=process.env[key];if(!value)throw new Error('Missing '+key);return value;};
 if(required('OPS_MODE')!=='sandbox')throw new Error('Sandbox only');
@@ -16,6 +17,12 @@ const secret=required('OPS_LINK_SECRET');
 if(Buffer.byteLength(secret)<32||!allowed.size)throw new Error('Strong secret and approved test subjects required');
 const origin=new URL(required('OPS_PUBLIC_ORIGIN'));
 if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw new Error('Use a dedicated HTTPS sandbox origin');
+// Browser login is explicit opt-in. Deploy only behind the dedicated
+// HTTPS same-origin gateway with external login abuse controls.
+const browserAuthEnabled=process.env.OPS_BROWSER_AUTH_ENABLED==='true';
+const verifyJwt=async token=>(await jwtVerify(token,jwks,{issuer,audience,algorithms:['EdDSA'],
+  requiredClaims:['sub','exp','iat'],maxTokenAge:'15m',clockTolerance:30})).payload;
+const neonProvider=createNeonProvider({origin:origin.origin,allowed,verifyJwt});
 const pool=new pg.Pool({connectionString:dbUrl.toString(),max:3,connectionTimeoutMillis:5000,statement_timeout:5000});
 const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency, to_regclass('ops.device_sessions') AS devices");
 if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency||!check.rows[0]?.devices)throw new Error('Sandbox migration not found');
@@ -35,10 +42,8 @@ async function body(req){
 async function verifiedIdentity(req){
   const h=req.headers.authorization;
   if(!h||!/^Bearer [^ ]+$/.test(h)||h.length>12000)throw new ApiError(401,'Sign in required');
-  try{
-    const {payload}=await jwtVerify(h.slice(7),jwks,{issuer,audience,algorithms:['EdDSA'],requiredClaims:['sub','exp','iat','sid','auth_time'],maxTokenAge:'15m',clockTolerance:30});
-    return sandboxSessionIdentity(payload,allowed);
-  }catch{throw new ApiError(401,'Invalid or unapproved sandbox identity');}
+  const cookie=readBrowserCookie(req.headers.cookie);
+  return neonProvider.verify(cookie,h.slice(7));
 }
 async function activeSession(identity){
   const [s]=await query('SELECT * FROM ops.active_device_session($1,$2,$3)',[identity.owner,identity.hash,identity.authAt]);
@@ -60,6 +65,34 @@ const agencyCount=c=>({id:c.id,countedMinor:c.counted_minor,expectedMinor:c.expe
 async function route(req,res){
   const url=new URL(req.url,'http://localhost');const p=url.pathname.split('/').filter(Boolean), method=req.method;
   if(url.pathname==='/health'&&method==='GET')return respond(res,200,{sandbox:true,status:'ready'});
+  if(p[0]==='auth'){
+    if(!browserAuthEnabled)throw notFound();
+    if(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')
+      throw new ApiError(403,'Same-origin sandbox access required');
+    if(method==='POST'&&req.headers.origin!==origin.origin)
+      throw new ApiError(403,'Same-origin sandbox access required');
+    if(p.length===3&&p[1]==='sign-in'&&p[2]==='email'&&method==='POST'){
+      const b=await body(req);
+      const email=text(b.email,3,254);
+      if(typeof b.password!=='string'||b.password.length<1||b.password.length>1024)throw bad('Invalid sign-in');
+      const result=await neonProvider.signIn(email,b.password);
+      res.setHeader('Set-Cookie',browserCookie(result.cookie));
+      return respond(res,200,{sandbox:true,token:result.jwt});
+    }
+    if(p.length===2&&p[1]==='token'&&method==='GET'){
+      const token=await neonProvider.token(readBrowserCookie(req.headers.cookie));
+      return respond(res,200,{sandbox:true,token});
+    }
+    if(p.length===2&&p[1]==='sign-out'&&method==='POST'){
+      await body(req);
+      res.setHeader('Set-Cookie',clearBrowserCookie);
+      if(!req.headers.cookie)return respond(res,200,{sandbox:true,status:'local-session-cleared'});
+      const cookie=readBrowserCookie(req.headers.cookie);
+      await neonProvider.signOut(cookie);
+      return respond(res,200,{sandbox:true,status:'signed-out'});
+    }
+    throw notFound();
+  }
   if(p[0]==='checkout'&&p.length===2){
     const id=verifyLink(p[1],secret);if(!id)throw notFound();
     if(method==='GET'){
@@ -195,6 +228,7 @@ async function route(req,res){
 const server=http.createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
   try{await route(req,res);}catch(e){
     if(res.headersSent){res.destroy();return;}
+    if(e instanceof ProviderAuthError)return respond(res,e.status,{error:e.status===401?'Verified sandbox session required':'Sandbox identity service unavailable',sandbox:true});
     if(e instanceof ApiError)return respond(res,e.status,{error:e.message,sandbox:true});
     if(e.code==='P0004')return respond(res,401,{error:'Active session and fresh sign-in required',sandbox:true});
     if(e.code==='P0002')return respond(res,404,{error:'Not found',sandbox:true});

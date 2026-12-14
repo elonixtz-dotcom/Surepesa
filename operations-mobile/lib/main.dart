@@ -3,6 +3,7 @@ import 'core/theme.dart';
 import 'operations/workspace.dart';
 import 'operations/api.dart';
 import 'operations/device_sessions.dart';
+import 'operations/browser_auth.dart';
 import 'operations/preview.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
@@ -35,6 +36,8 @@ class _OperationsPreviewAppState extends State<OperationsPreviewApp> {
         })
       : widget.connectedApi != null
         ? ConnectedSessionGate(key:ObjectKey(widget.connectedApi),api:widget.connectedApi!)
+        : const String.fromEnvironment('OPS_CONNECTED_ORIGIN')!=''
+        ? const ConnectedBrowserAuth(originSetting:String.fromEnvironment('OPS_CONNECTED_ORIGIN'))
         : _setup == null
         ? _Welcome(onComplete: (value) => setState(() => _setup = value))
         : OperationsWorkspace(workspace: _setup!.workspace,

@@ -43,8 +43,9 @@ SamplePlatform _platform(){
 /// Entry gate for an externally verified sandbox login. This never captures
 /// a password or OTP, and never treats a local role toggle as authentication.
 class ConnectedSessionGate extends StatefulWidget {
-  const ConnectedSessionGate({super.key,required this.api});
+  const ConnectedSessionGate({super.key,required this.api,this.onSignOut});
   final OperationsApi api;
+  final VoidCallback? onSignOut;
   @override
   State<ConnectedSessionGate> createState()=>_ConnectedSessionGateState();
 }
@@ -73,7 +74,7 @@ class _ConnectedSessionGateState extends State<ConnectedSessionGate>{
   }
   @override
   Widget build(BuildContext context){
-    if(_active)return ConnectedOperationsDashboard(api:widget.api,onSessionEnded:()=>_check());
+    if(_active)return ConnectedOperationsDashboard(api:widget.api,onSessionEnded:widget.onSignOut??()=>_check(),onSignOut:widget.onSignOut);
     return GradientBackground(child:Scaffold(
       appBar:AppBar(title:const SurePesaLogo(onDark:true,size:24)),
       body:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:480),
@@ -92,6 +93,7 @@ class _ConnectedSessionGateState extends State<ConnectedSessionGate>{
               const SizedBox(height:8),
             ],
             OutlinedButton(onPressed:()=>_check(),child:const Text('Refresh session status')),
+            if(widget.onSignOut!=null)TextButton(onPressed:widget.onSignOut,child:const Text('Back to sign in')),
           ],
         ]),
       ))),
