@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'core/theme.dart';
 import 'operations/workspace.dart';
+import 'operations/api.dart';
+import 'operations/connected_workspace.dart';
 import 'operations/preview.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
@@ -11,7 +13,10 @@ void main() {
 }
 
 class OperationsPreviewApp extends StatefulWidget {
-  const OperationsPreviewApp({super.key});
+  const OperationsPreviewApp({super.key,this.connectedApi});
+  /// An approved identity integration must create a new API per session and
+  /// clear this value when signing out. Never obtain tokens from UI text fields.
+  final OperationsApi? connectedApi;
   @override
   State<OperationsPreviewApp> createState() => _OperationsPreviewAppState();
 }
@@ -28,7 +33,9 @@ class _OperationsPreviewAppState extends State<OperationsPreviewApp> {
       ? IntroSplash(onFinished: () {
           if (mounted) setState(() => _introFinished = true);
         })
-      : _setup == null
+      : widget.connectedApi != null
+        ? ConnectedOperationsDashboard(key:ObjectKey(widget.connectedApi),api:widget.connectedApi!)
+        : _setup == null
         ? _Welcome(onComplete: (value) => setState(() => _setup = value))
         : OperationsWorkspace(workspace: _setup!.workspace,
           initialAgencyAccounts: _setup!.agency,

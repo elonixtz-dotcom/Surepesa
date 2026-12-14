@@ -37,3 +37,5 @@ One unresolved operation per agency workspace; retries are scoped and idempotent
 
 ## Mobile transport foundation
 The Flutter OperationsApi client defines authenticated scoped requests and same-origin public sample checkout. It requires HTTPS and explicit sandbox responses; mutations are never automatically retried. An uncertain outcome must be reconciled against the server before reuse of the original idempotency key. This client is not yet wired into sample dashboards. Verified sandbox identity, deployed HTTPS API, CORS or same-origin routing and least-privilege runtime DB role are required for connected testing. Cash-count minor-unit parsing has dedicated unit tests.
+
+The mobile app now includes a read-only connected workspace screen, gated on injection of an approved session-bound OperationsApi. It fetches authorized workspace IDs and scoped server records. It does not perform financial mutations or silently fall back to local data. Default main() remains the local synthetic preview. Deployment, session provisioning, real authentication, persistent offline access and remote action integration remain pending.
