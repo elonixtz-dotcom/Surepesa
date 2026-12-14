@@ -281,6 +281,26 @@ class _ConnectedOperationsDashboardState extends State<ConnectedOperationsDashbo
             SpCard(child:Text(_controller.notice!,style:TextStyle(color:_controller.outcomeUncertain?SpColors.warning:SpColors.ink2))),
             const SizedBox(height:12),
           ],
+          if(_controller.recovery!=null)...[
+            SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              const Text('Review recovered sample action',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),
+              const SizedBox(height:8),
+              const Text('Saved on the server. This receipt records the accepted instruction, not real provider confirmation. Review the current workspace below before continuing.'),
+              const SizedBox(height:12),
+              Text(_controller.recovery!.action.replaceAll('_',' ')),
+              Text('Recorded state: '+_status(_controller.recovery!.state)),
+              if(_controller.recovery!.amountMinor!=null)Text(displayTzs(_controller.recovery!.amountMinor!)),
+              Text('Record: '+_controller.recovery!.recordId),
+              Text('Recorded: '+DateFormat('dd MMM yyyy HH:mm:ss').format(_controller.recovery!.committedAt.toLocal())),
+              const SizedBox(height:12),
+              FilledButton(onPressed:_controller.canAcknowledge?()async{
+                if(await _confirm('Review sample receipt','I have checked the recorded instruction and the current server activity. This does not confirm or send real money.')&&mounted){
+                  await _run(_controller.acknowledgeReceipt);
+                }
+              }:null,child:const Text('Reviewed — continue')),
+            ])),
+            const SizedBox(height:12),
+          ],
           if(_controller.outcomeUncertain)...[
             SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
               const Text('Original sample action unresolved. New actions and workspace switching are blocked for this session.'),
@@ -289,7 +309,7 @@ class _ConnectedOperationsDashboardState extends State<ConnectedOperationsDashbo
               const SizedBox(height:8),
               FilledButton(onPressed:_controller.canRetry?()=>_run(_controller.retryOriginal):null,child:const Text('Retry original sample action')),
               const SizedBox(height:8),
-              const Text('This retry state is session-only; it does not survive app closure or sign-out.'),
+              const Text('Uncommitted request details are session-only. Committed financial actions are recovered from the server after sign-in.'),
             ])),
             const SizedBox(height:12),
           ],
@@ -315,7 +335,7 @@ class _ConnectedOperationsDashboardState extends State<ConnectedOperationsDashbo
                 for(final scope in _controller.scopes)ChoiceChip(
                   label:Text(_kind(scope.kind)),
                   selected:scope.id==s.scope.id,
-                  onSelected:_controller.outcomeUncertain?null:(value){if(value&&scope.id!=s.scope.id)_controller.load(workspaceId:scope.id);},
+                  onSelected:_controller.outcomeUncertain||_controller.recovery!=null?null:(value){if(value&&scope.id!=s.scope.id)_controller.load(workspaceId:scope.id);},
                 ),
               ]),
               const SizedBox(height:16),

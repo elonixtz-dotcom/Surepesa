@@ -16,6 +16,7 @@ http.Response workspaces()=>response({'workspaces':[
 ]});
 http.Response sample(String path) {
   if(path=='/v1/workspaces')return workspaces();
+  if(path=='/v1/recovery')return response({'receipt':null});
   if(path=='/v1/workspaces/$wk/agency/position')return response({'currency':'TZS','cashMinor':'120000000','reserveMinor':'100000000','accounts':[
     {'id':acct,'provider':'M-Pesa','sample_ref':'SAMPLE-A','state':'SAMPLE_ACTIVE','floatMinor':'90000000'},
   ],'lastCashCount':null});
@@ -77,8 +78,8 @@ void main(){
   });
   test('unknown workspace cannot request an unauthorized scoped endpoint',()async{
     final c=controller((r)async{
-      expect(r.url.path,'/v1/workspaces');
-      return workspaces();
+      expect(['/v1/workspaces','/v1/recovery'],contains(r.url.path));
+      return sample(r.url.path);
     });
     addTearDown(c.dispose);
     await c.load(workspaceId:acct);
@@ -214,6 +215,64 @@ void main(){
     expect(c.canRetry,false);
     expect(c.snapshot,isNull);
     expect(c.failure,ApiFailure.sessionRequired);
+  });
+
+  test('new controller after lost response restores committed receipt across sessions and blocks new actions',()async{
+    const receiptId='f596d700-5430-42a4-8e21-94de3ebd7248';
+    final receipt={'id':receiptId,'workspaceId':wk,'recordId':acct,'requestKey':'sample-request-key-0001',
+      'action':'AGENCY_CREATE','state':'AWAITING_PROVIDER','amountMinor':'5000000',
+      'committedAt':'2026-12-14T18:00:00Z','acknowledged':false};
+    var reviewed=false;
+    var financialWrites=0;
+    final c=controller((r)async{
+      if(r.url.path=='/v1/recovery')return response({'receipt':reviewed?null:receipt});
+      if(r.url.path=='/v1/recovery/$receiptId/acknowledge'){
+        expect(r.method,'POST');
+        expect(jsonDecode(r.body),{'confirmed':true});
+        reviewed=true;
+        return response({'receipt':{...receipt,'acknowledged':true}});
+      }
+      if(r.method=='POST')financialWrites++;
+      return sample(r.url.path);
+    });
+    addTearDown(c.dispose);
+    await c.load(workspaceId:bz);
+    expect(c.snapshot!.scope.id,wk);
+    expect(c.recovery!.id,receiptId);
+    expect(c.canWrite,false);
+    expect(c.canAcknowledge,true);
+    expect(()=>c.startAgency(c.snapshot!,acct,AgencyService.cashOut,50000),throwsStateError);
+    await c.load(workspaceId:bz);
+    expect(c.snapshot!.scope.id,wk);
+    await c.acknowledgeReceipt();
+    expect(c.recovery,isNull);
+    expect(c.canWrite,true);
+    expect(financialWrites,0);
+  });
+  test('unknown write recovered from matching server receipt does not replay',()async{
+    String? key;
+    var writes=0;
+    final c=controller((r)async{
+      if(r.url.path=='/v1/recovery'){
+        return response({'receipt':key==null?null:{
+          'id':'f596d700-5430-42a4-8e21-94de3ebd7248','workspaceId':wk,'recordId':acct,
+          'requestKey':key,'action':'AGENCY_CREATE','state':'AWAITING_PROVIDER','amountMinor':'5000000',
+          'committedAt':'2026-12-14T18:00:00Z','acknowledged':false,
+        }});
+      }
+      if(r.method=='POST'){writes++;key=r.headers['idempotency-key'];return http.Response('{}',503);}
+      return sample(r.url.path);
+    });
+    addTearDown(c.dispose);
+    await c.load();
+    await c.startAgency(c.snapshot!,acct,AgencyService.cashOut,50000);
+    expect(c.outcomeUncertain,true);
+    await c.load();
+    expect(c.recovery,isNotNull);
+    expect(c.outcomeUncertain,false);
+    expect(c.canRetry,false);
+    expect(c.canWrite,false);
+    expect(writes,1);
   });
 
 }

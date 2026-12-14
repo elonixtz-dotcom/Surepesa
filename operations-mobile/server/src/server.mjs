@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {createHash} from 'node:crypto';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import pg from 'pg';
 import {methods,providers,uuidPattern,signLink,verifyLink,parseMinor,parseCashCountMinor} from './security.mjs';
@@ -24,8 +25,8 @@ const verifyJwt=async token=>(await jwtVerify(token,jwks,{issuer,audience,algori
   requiredClaims:['sub','exp','iat'],maxTokenAge:'15m',clockTolerance:30})).payload;
 const neonProvider=createNeonProvider({origin:origin.origin,allowed,verifyJwt});
 const pool=new pg.Pool({connectionString:dbUrl.toString(),max:3,connectionTimeoutMillis:5000,statement_timeout:5000});
-const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency, to_regclass('ops.device_sessions') AS devices");
-if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency||!check.rows[0]?.devices)throw new Error('Sandbox migration not found');
+const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency, to_regclass('ops.device_sessions') AS devices, to_regclass('ops.recovery_receipts') AS recovery");
+if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency||!check.rows[0]?.devices||!check.rows[0]?.recovery)throw new Error('Sandbox migration not found');
 class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}
 const bad=(message)=>new ApiError(400,message);
 const notFound=()=>new ApiError(404,'Not found');
@@ -52,6 +53,46 @@ async function activeSession(identity){
 const deviceRecord=(r,currentId)=>({id:r.id,platform:r.platform,current:r.id===currentId,
   enrolledAt:r.enrolled_at,expiresAt:r.expires_at,revokedAt:r.revoked_at,
   state:r.revoked_at?'REVOKED':r.expires_at<=new Date()?'EXPIRED':'ACTIVE'});
+const recoveryRecord=r=>({id:r.id,workspaceId:r.workspace_id,requestKey:r.request_key,action:r.action_name,
+  recordId:r.record_id,state:r.record_state,amountMinor:r.amount_minor,committedAt:r.committed_at,acknowledged:r.acknowledged_at!==null});
+// Same owner lock as device revocation. The existing scoped SQL financial
+// functions and the receipt execute on ONE connection in ONE transaction.
+async function ownerTransaction(identity,run){
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const q=async(sql,params=[])=>(await client.query(sql,params)).rows;
+    await q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[identity.owner]);
+    await q('SELECT * FROM ops.active_device_session($1,$2,$3)',[identity.owner,identity.hash,identity.authAt]);
+    const result=await run(q);
+    await client.query('COMMIT');
+    return result;
+  }catch(e){
+    try{await client.query('ROLLBACK');}catch{}
+    throw e;
+  }finally{client.release();}
+}
+function recoveryKey(req){
+  const key=req.headers['idempotency-key'];
+  if(typeof key!=='string'||!/^[A-Za-z0-9_-]{16,128}$/.test(key))throw bad('Original sample request key required');
+  return key;
+}
+async function financialWrite(res,identity,w,key,action,args,status,perform){
+  const fingerprint=createHash('sha256').update(JSON.stringify(args)).digest('hex');
+  const result=await ownerTransaction(identity,async q=>{
+    const [existing]=await q('SELECT * FROM ops.lookup_recovery($1,$2,$3,$4,$5)',[identity.owner,w.id,key,fingerprint,action]);
+    if(existing)return {sandbox:true,replayed:true,recovery:recoveryRecord(existing)};
+    const body=await perform(q);
+    const recordId=uuid(body.id??body.requestId);
+    const recordState=body.financialOutcome==='SIMULATED_SETTLED'||body.financialOutcome==='SIMULATED_REFUNDED'
+      ?body.financialOutcome:body.state??'COUNT_RECORDED';
+    const amount=body.amountMinor??body.countedMinor??null;
+    const [receipt]=await q('SELECT * FROM ops.record_recovery($1,$2,$3,$4,$5,$6,$7,$8)',
+      [identity.owner,w.id,key,fingerprint,action,recordId,recordState,amount]);
+    return {...body,sandbox:true,recovery:recoveryRecord(receipt)};
+  });
+  return respond(res,result.replayed?200:status,result);
+}
 async function workspace(owner,id){
   const [w]=await query('SELECT id,kind,display_name FROM ops.workspaces WHERE id=$1 AND owner_sub=$2',[uuid(id),owner]);
   if(!w)throw notFound();
@@ -108,7 +149,7 @@ async function route(req,res){
     }
     throw notFound();
   }
-  if(p[0]!=='v1'||!['workspaces','session','sessions'].includes(p[1]))throw notFound();
+  if(p[0]!=='v1'||!['workspaces','session','sessions','recovery'].includes(p[1]))throw notFound();
   const identity=await verifiedIdentity(req);
   const owner=identity.owner;
   if(p[1]==='session'&&p.length===3&&p[2]==='enroll'&&method==='POST'){
@@ -131,6 +172,26 @@ async function route(req,res){
       const [s]=await query('SELECT * FROM ops.revoke_device_session($1,$2,$3,$4)',[owner,identity.hash,identity.authAt,uuid(p[2])]);
       return respond(res,200,{session:deviceRecord(s,current.id),sandbox:true});
     }
+  }
+  if(p[1]==='recovery'){
+    if(p.length===2&&method==='GET'){
+      const receipt=await ownerTransaction(identity,async q=>{
+        const [r]=await q('SELECT * FROM ops.recovery_receipts WHERE owner_sub=$1 AND acknowledged_at IS NULL',[owner]);
+        return r?recoveryRecord(r):null;
+      });
+      return respond(res,200,{receipt,sandbox:true});
+    }
+    if(p.length===4&&p[3]==='acknowledge'&&method==='POST'){
+      const b=await body(req);
+      if(b.confirmed!==true)throw bad('Explicit receipt review required');
+      const id=uuid(p[2]);
+      const receipt=await ownerTransaction(identity,async q=>{
+        const [r]=await q('SELECT * FROM ops.acknowledge_recovery($1,$2)',[owner,id]);
+        return recoveryRecord(r);
+      });
+      return respond(res,200,{receipt,sandbox:true});
+    }
+    throw notFound();
   }
   if(p[1]!=='workspaces')throw notFound();
   if(p.length===2&&method==='GET')return respond(res,200,{workspaces:await query('SELECT id,kind,display_name,created_at FROM ops.workspaces WHERE owner_sub=$1 ORDER BY created_at',[owner]),sandbox:true});
@@ -164,27 +225,38 @@ async function route(req,res){
       return respond(res,200,{operations:rows.map(agencyRecord),sandbox:true});
     }
     if(p.length===5&&p[4]==='operations'&&method==='POST'){
-      const b=await body(req),key=text(req.headers['idempotency-key'],16,128);
+      const b=await body(req),key=recoveryKey(req);
       if(!['CASH_IN','CASH_OUT','SEND','ELECTRICITY','SCHOOL','BILL','AIRTIME','REFILL'].includes(b.service)||typeof b.reference!=='string'||!/^SAMPLE-[A-Za-z0-9-]{1,40}$/.test(b.reference))throw bad('Use a supported service and synthetic reference');
       let amount;try{amount=parseMinor(b.amountMinor);}catch{throw bad('Invalid amount in TZS minor units');}
-      const [r]=await query('SELECT * FROM ops.open_agency_operation($1,$2,$3,$4,$5,$6,$7)',[owner,w.id,uuid(b.accountId),b.service,amount,b.reference,key]);
-      return respond(res,201,agencyRecord(r));
+      const accountId=uuid(b.accountId);
+      return financialWrite(res,identity,w,key,'AGENCY_CREATE',[accountId,b.service,amount,b.reference],201,async q=>{
+        const [r]=await q('SELECT * FROM ops.open_agency_operation($1,$2,$3,$4,$5,$6,$7)',[owner,w.id,accountId,b.service,amount,b.reference,key]);
+        return agencyRecord(r);
+      });
     }
     if(p.length===7&&p[4]==='operations'&&method==='POST'&&p[6]==='simulate'){
       const b=await body(req);if(typeof b.success!=='boolean')throw bad('Explicit sample outcome required');
-      const [r]=await query('SELECT * FROM ops.resolve_agency_operation($1,$2,$3,$4)',[owner,w.id,uuid(p[5]),b.success]);
-      return respond(res,200,agencyRecord(r));
+      const id=uuid(p[5]);
+      return financialWrite(res,identity,w,recoveryKey(req),'AGENCY_SIMULATE',[id,b.success],200,async q=>{
+        const [r]=await q('SELECT * FROM ops.resolve_agency_operation($1,$2,$3,$4)',[owner,w.id,id,b.success]);
+        return agencyRecord(r);
+      });
     }
     if(p.length===7&&p[4]==='operations'&&method==='POST'&&p[6]==='handover'){
       const b=await body(req);if(b.confirmed!==true)throw bad('Explicit sample handover required');
-      const [r]=await query('SELECT * FROM ops.record_agency_handover($1,$2,$3)',[owner,w.id,uuid(p[5])]);
-      return respond(res,200,agencyRecord(r));
+      const id=uuid(p[5]);
+      return financialWrite(res,identity,w,recoveryKey(req),'AGENCY_HANDOVER',[id,true],200,async q=>{
+        const [r]=await q('SELECT * FROM ops.record_agency_handover($1,$2,$3)',[owner,w.id,id]);
+        return agencyRecord(r);
+      });
     }
     if(p.length===5&&p[4]==='cash-count'&&method==='POST'){
-      const b=await body(req),key=text(req.headers['idempotency-key'],16,128);
+      const b=await body(req),key=recoveryKey(req);
       let counted;try{counted=parseCashCountMinor(b.countedMinor);}catch{throw bad('Invalid sample cash count');}
-      const [c]=await query('SELECT * FROM ops.record_agency_count($1,$2,$3,$4)',[owner,w.id,counted,key]);
-      return respond(res,201,agencyCount(c));
+      return financialWrite(res,identity,w,key,'CASH_COUNT',[counted],201,async q=>{
+        const [c]=await q('SELECT * FROM ops.record_agency_count($1,$2,$3,$4)',[owner,w.id,counted,key]);
+        return agencyCount(c);
+      });
     }
   }
   if(p[3]==='reports'&&p.length===5&&p[4]==='summary'&&method==='GET'&&w.kind==='BUSINESS'){
@@ -204,23 +276,33 @@ async function route(req,res){
       return respond(res,200,{requests:rows.map(share),sandbox:true});
     }
     if(p.length===4&&method==='POST'){
-      const b=await body(req),key=text(req.headers['idempotency-key'],16,128);
+      const b=await body(req),key=recoveryKey(req);
       if(!['COLLECTION','QR'].includes(b.kind))throw bad('Unsupported request type');
       let amount;try{amount=parseMinor(b.amountMinor);}catch{throw bad('Invalid amount in TZS minor units');}
-      const [r]=await query('SELECT * FROM ops.create_request($1,$2,$3,$4,$5,$6,$7)',[owner,w.id,uuid(b.accountId),b.kind,amount,text(b.description,1,120),key]);
-      return respond(res,201,share(r));
+      const accountId=uuid(b.accountId),description=text(b.description,1,120);
+      return financialWrite(res,identity,w,key,'COLLECTION_CREATE',[accountId,b.kind,amount,description],201,async q=>{
+        const [r]=await q('SELECT * FROM ops.create_request($1,$2,$3,$4,$5,$6,$7)',[owner,w.id,accountId,b.kind,amount,description,key]);
+        return share(r);
+      });
     }
     if(p.length===6&&p[5]==='financial-outcome'&&method==='POST'){
       const b=await body(req);
       if(!['SIMULATED_SETTLED','SIMULATED_REFUNDED'].includes(b.outcome))throw bad('Explicit sample financial outcome required');
-      const [o]=await query('SELECT * FROM ops.record_collection_outcome($1,$2,$3,$4)',[owner,w.id,uuid(p[4]),b.outcome]);
-      return respond(res,200,{requestId:o.request_id,financialOutcome:o.outcome,occurredAt:o.occurred_at,sandbox:true});
+      const id=uuid(p[4]);
+      return financialWrite(res,identity,w,recoveryKey(req),'COLLECTION_OUTCOME',[id,b.outcome],200,async q=>{
+        const [o]=await q('SELECT * FROM ops.record_collection_outcome($1,$2,$3,$4)',[owner,w.id,id,b.outcome]);
+        const [r]=await q('SELECT amount_minor FROM ops.payment_requests WHERE workspace_id=$1 AND id=$2',[w.id,id]);
+        return {requestId:o.request_id,financialOutcome:o.outcome,amountMinor:r.amount_minor,occurredAt:o.occurred_at,sandbox:true};
+      });
     }
     if(p.length===6&&p[5]==='simulate'&&method==='POST'){
       const b=await body(req);
       if(typeof b.success!=='boolean')throw bad('Explicit sample outcome required');
-      const [r]=await query('SELECT * FROM ops.simulate_result($1,$2,$3,$4)',[owner,w.id,uuid(p[4]),b.success]);
-      return respond(res,200,record(r));
+      const id=uuid(p[4]);
+      return financialWrite(res,identity,w,recoveryKey(req),'COLLECTION_SIMULATE',[id,b.success],200,async q=>{
+        const [r]=await q('SELECT * FROM ops.simulate_result($1,$2,$3,$4)',[owner,w.id,id,b.success]);
+        return record(r);
+      });
     }
   }
   throw notFound();
@@ -232,6 +314,7 @@ const server=http.createServer({requestTimeout:10000,headersTimeout:5000},async(
     if(e instanceof ApiError)return respond(res,e.status,{error:e.message,sandbox:true});
     if(e.code==='P0004')return respond(res,401,{error:'Active session and fresh sign-in required',sandbox:true});
     if(e.code==='P0002')return respond(res,404,{error:'Not found',sandbox:true});
+    if(e.code==='P0005')return respond(res,409,{error:'Review previous committed sample action first',code:'RECOVERY_REQUIRED',sandbox:true});
     if(e.code==='P0003'||e.code==='23505')return respond(res,409,{error:'Request conflict',sandbox:true});
     if(e.code==='23514'||e.code==='22P02'||e.code==='23502')return respond(res,400,{error:'Invalid request',sandbox:true});
     return respond(res,500,{error:'Sandbox service unavailable',sandbox:true});

@@ -143,6 +143,10 @@ class OperationsApi {
   Future<Map<String,dynamic>> revokeSession(String id)=>
     _request('POST','/v1/sessions/'+requireUuid(id)+'/revoke',body:{'confirmed':true});
 
+  Future<Map<String,dynamic>> pendingRecovery()=>_request('GET','/v1/recovery');
+  Future<Map<String,dynamic>> acknowledgeRecovery(String id)=>
+    _request('POST','/v1/recovery/'+requireUuid(id)+'/acknowledge',body:{'confirmed':true});
+
   Future<List<OperationsScope>> workspaces() async {
     final response = await _request('GET', '/v1/workspaces');
     try {
@@ -177,10 +181,10 @@ class OperationsApi {
       'accountId':requireUuid(accountId),'service':code,'amountMinor':amountMinor(tzs),'reference':reference,
     });
   }
-  Future<Map<String,dynamic>> simulateAgency(OperationsScope scope,String id,bool success) =>
-    _request('POST',_agency(scope)+'/operations/'+requireUuid(id)+'/simulate',body:{'success':success});
-  Future<Map<String,dynamic>> confirmSampleHandover(OperationsScope scope,String id) =>
-    _request('POST',_agency(scope)+'/operations/'+requireUuid(id)+'/handover',body:{'confirmed':true});
+  Future<Map<String,dynamic>> simulateAgency(OperationsScope scope,String id,bool success,{String? key}) =>
+    _request('POST',_agency(scope)+'/operations/'+requireUuid(id)+'/simulate',key:key??'agency-simulate-$id-$success',body:{'success':success});
+  Future<Map<String,dynamic>> confirmSampleHandover(OperationsScope scope,String id,{String? key}) =>
+    _request('POST',_agency(scope)+'/operations/'+requireUuid(id)+'/handover',key:key??'agency-handover-$id',body:{'confirmed':true});
   Future<Map<String,dynamic>> cashCount(OperationsScope scope,int tzs,String key) =>
     _request('POST',_agency(scope)+'/cash-count',key:key,body:{'countedMinor':amountMinor(tzs,count:true)});
   Future<Map<String,dynamic>> businessCollections(OperationsScope scope) =>
@@ -203,9 +207,9 @@ class OperationsApi {
     requireUuid(checkout.pathSegments.last.split('.').first);
     return _request('POST',checkout.path,authenticated:false,body:{'method':method});
   }
-  Future<Map<String,dynamic>> simulateCollection(OperationsScope scope,String id,bool success) =>
-    _request('POST',_business(scope)+'/requests/'+requireUuid(id)+'/simulate',body:{'success':success});
-  Future<Map<String,dynamic>> financialOutcome(OperationsScope scope,String id,SampleFinancialOutcome outcome) =>
-    _request('POST',_business(scope)+'/requests/'+requireUuid(id)+'/financial-outcome',
+  Future<Map<String,dynamic>> simulateCollection(OperationsScope scope,String id,bool success,{String? key}) =>
+    _request('POST',_business(scope)+'/requests/'+requireUuid(id)+'/simulate',key:key??'collection-simulate-$id-$success',body:{'success':success});
+  Future<Map<String,dynamic>> financialOutcome(OperationsScope scope,String id,SampleFinancialOutcome outcome,{String? key}) =>
+    _request('POST',_business(scope)+'/requests/'+requireUuid(id)+'/financial-outcome',key:key??'collection-outcome-$id-${outcome.name}',
       body:{'outcome':outcome==SampleFinancialOutcome.settled?'SIMULATED_SETTLED':'SIMULATED_REFUNDED'});
 }
