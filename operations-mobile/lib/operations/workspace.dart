@@ -29,22 +29,50 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   OperationsPreview get data=>wakala?agency:business;
   int tab=0;
   bool onlyOpen=false;
+  bool get online=>agency.online && business.online;
+  void _setConnectivity(bool value)=>setState((){agency.online=value;business.online=value;});
+  Future<void> _safety() async {
+    await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Account & device safety'),
+      content:const SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+        Text('If your phone is lost, contact the authorized service support to revoke the lost device session, verify your identity on a replacement device and restore access to your verified workspace.'),
+        SizedBox(height:12),Text('Never share a provider PIN. Provider account access and device sessions must be revoked through their authorized processes.'),
+        SizedBox(height:12),Text('Preview only: real authentication, device revocation and account restoration are not connected. No live account can be recovered here.'),
+      ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))],
+    ));
+  }
+  Future<void> _cashCount() async {
+    final scope=data;
+    final form=GlobalKey<FormState>();
+    final controller=TextEditingController();
+    final amount=await showDialog<int>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Record sample cash count'),
+      content:Form(key:form,child:TextFormField(controller:controller,keyboardType:TextInputType.number,inputFormatters:[FilteringTextInputFormatter.digitsOnly],decoration:const InputDecoration(labelText:'Physical cash counted (TZS)'),validator:(v){final n=int.tryParse(v??'');return n==null||n<0||n>1000000000?'Enter a valid cash amount':null;})),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),FilledButton(onPressed:(){if(form.currentState!.validate())Navigator.pop(ctx,int.parse(controller.text));},child:const Text('Compare'))],
+    ));
+    controller.dispose();
+    if(mounted&&amount!=null)_mutate(()=>scope.recordCashCount(amount));
+  }
+  Future<void> _refund(PreviewEntry e) async {
+    final scope=data;
+    final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Simulate full refund?'),content:Text('Refund ${_money(e.amount)} for ${e.reference}. No money moves. Only unsettled sample payments are eligible.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Simulate refund'))]));
+    if(mounted&&approved==true)_mutate(()=>scope.refundSample(e));
+  }
   static const colors=<String,Color>{
     'M-Pesa':Color(0xFFC92439),'Mixx by Yas':Color(0xFF245DBD),
     'Airtel Money':Color(0xFFE22E35),'HaloPesa':Color(0xFFB27A00),
-    'CRDB':Color(0xFF14784A),'NBC':Color(0xFF2356A4),'Selcom':Color(0xFF8556C7),
+    'CRDB':Color(0xFF14784A),'NBC':Color(0xFF2356A4),'NMB':Color(0xFF1686C2),'Selcom':Color(0xFF8556C7),
   };
   static const icons=<Service,IconData>{
     Service.cashIn:Icons.south_west_rounded,Service.cashOut:Icons.north_east_rounded,
     Service.send:Icons.send_rounded,Service.electricity:Icons.bolt_rounded,
     Service.school:Icons.school_rounded,Service.bill:Icons.receipt_long_rounded,
     Service.airtime:Icons.phone_android_rounded,Service.refill:Icons.account_balance_wallet_rounded,
-    Service.collection:Icons.payments_rounded,Service.pushBill:Icons.notifications_active_rounded,
-    Service.link:Icons.link_rounded,Service.qr:Icons.qr_code_rounded,Service.external:Icons.call_received_rounded,
+    Service.collection:Icons.payments_rounded,Service.qr:Icons.qr_code_rounded,Service.external:Icons.call_received_rounded,
   };
   List<Service> get services=>wakala
     ? const [Service.cashIn,Service.cashOut,Service.send,Service.electricity,Service.school,Service.bill,Service.airtime,Service.refill]
-    : const [Service.collection,Service.link,Service.pushBill,Service.qr,Service.external];
+    : const [Service.collection,Service.qr,Service.external];
 
   void _message(String s)=>ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(s)));
   void _mutate(VoidCallback work) {
@@ -52,6 +80,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   }
   Future<void> _open(Service service,{String? preferred}) async {
     final scope=data;
+    if (!online) {_message('Offline preview: reconnect before starting a payment.');return;}
     if ((scope.wakala && scope.unresolved) || scope.connected.isEmpty) {
       _message('Resolve pending agency activity or connect a sample account first.');
       return;
@@ -94,7 +123,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
           Text(_money(e.amount),style:moneyStyle(size:30)),
           Text('Receiving account: ${scope.account(e.accountId).label} · ${e.provider}'),
           const SizedBox(height:12),
-          const Text('Select how the customer pays. No real link, QR or USSD request will be sent.'),
+          const Text('Select how the customer pays. No real QR or USSD request will be sent.'),
           ...OperationsPreview.paymentMethods.map((m)=>ListTile(title:Text(m),trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.pop(ctx,m))),
         ]))));
     if(mounted&&method!=null)_mutate(()=>scope.beginCheckout(e,method));
@@ -108,6 +137,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         const SizedBox(height:8),Text(_status(e)),Text(e.service.label),
         Text('Provider: ${e.provider}'),Text('Account: ${data.account(e.accountId).label}'),
         if(e.payerMethod!=null)Text('Method/source: ${e.payerMethod}'),
+        if(e.service.business)Text(e.refunded?'Refunded (sample)':e.settled?'Settled (sample)':'Not settled'),
         Text('Reference: ${e.reference}'),Text('Record: ${e.id}'),
         Text(DateFormat('dd MMM yyyy HH:mm').format(e.createdAt)),
         const SizedBox(height:12),
@@ -120,11 +150,13 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   @override
   Widget build(BuildContext context)=>GradientBackground(child:Scaffold(
     appBar:AppBar(title:const SurePesaLogo(onDark:true,size:24),actions:[
+      IconButton(tooltip:'Account & device safety',onPressed:_safety,icon:const Icon(Icons.shield_outlined)),
       IconButton(tooltip:'Activity inbox (${data.pendingCount} open)',onPressed:()=>setState(()=>tab=1),icon:const Icon(Icons.notifications_none_rounded))
     ]),
     body:SafeArea(top:false,child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:650),
       child:ListView(padding:const EdgeInsets.fromLTRB(16,16,16,24),children:[
         const Text('SANDBOX PREVIEW · Sample data only. No real payments or account connections.',style:TextStyle(color:SpColors.warning,fontWeight:FontWeight.w600,fontSize:12)),
+        SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(online?'Connection: online (sample)':'Connection: offline (sample)'),subtitle:Text(online?'Simulate a network interruption.':'Last known session records only. Reconnect before payments, cash handover or account changes.'),value:online,onChanged:_setConnectivity),
         const SizedBox(height:12),
         if(widget.workspace==WorkspaceType.both)
           SegmentedButton<bool>(segments:const [
@@ -155,7 +187,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     child:SpCard(padding:const EdgeInsets.all(4),child:ListTile(
       leading:CircleAvatar(backgroundColor:colors[a.provider],child:Text(a.provider[0],style:const TextStyle(color:Colors.white))),
       title:Text(a.provider),subtitle:Text('${a.label}${wakala&&a.balance<100000?' · Low float':''}'),
-      trailing:toggle?Switch(value:a.connected,onChanged:(v)=>_mutate(()=>data.setConnected(a.id,v))):
+      trailing:toggle?Switch(value:a.connected,onChanged:online?(v)=>_mutate(()=>data.setConnected(a.id,v)):null):
         Text(_money(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:13)),
     )));
 
@@ -198,17 +230,24 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       if(e.payerMethod!=null)Text('Method/source: ${e.payerMethod}'),
       const SizedBox(height:6),Text(_status(e),style:TextStyle(color:e.status==PreviewStatus.failed?SpColors.negative:e.open?SpColors.warning:SpColors.positive)),
       if(e.status==PreviewStatus.created)...[
-        const SizedBox(height:12),FilledButton(onPressed:()=>_checkout(e),child:const Text('Open sample customer checkout')),
+        const SizedBox(height:12),FilledButton(onPressed:online?()=>_checkout(e):null,child:const Text('Open sample customer checkout')),
       ],
       if(e.status==PreviewStatus.pending)...[
         const SizedBox(height:12),
-        if(e.service==Service.cashOut||e.service==Service.pushBill)
+        if(e.service==Service.cashOut)
           const Text('Simulated provider approval. Customer PIN stays with the official provider.'),
-        FilledButton(onPressed:()=>_mutate(()=>data.resolve(e,true)),child:const Text('Simulate provider confirmation')),
-        TextButton(onPressed:()=>_mutate(()=>data.resolve(e,false)),child:const Text('Simulate failure')),
+        FilledButton(onPressed:online?()=>_mutate(()=>data.resolve(e,true)):null,child:const Text('Simulate provider confirmation')),
+        TextButton(onPressed:online?()=>_mutate(()=>data.resolve(e,false)):null,child:const Text('Simulate failure')),
       ],
       if(e.status==PreviewStatus.confirmed)...[
-        const SizedBox(height:12),FilledButton(onPressed:()=>_mutate(()=>data.recordCash(e)),child:const Text('Record sample cash handover')),
+        const SizedBox(height:12),FilledButton(onPressed:online?()=>_mutate(()=>data.recordCash(e)):null,child:const Text('Record sample cash handover')),
+      ],
+      if(e.service.business&&e.status==PreviewStatus.completed)...[
+        Text(e.refunded?'Refunded (sample)':e.settled?'Settled (sample)':'Awaiting sample settlement'),
+        if(!e.settled&&!e.refunded)...[
+          TextButton(onPressed:online?()=>_mutate(()=>data.settleSample(e)):null,child:const Text('Simulate settlement')),
+          TextButton(onPressed:online?()=>_refund(e):null,child:const Text('Simulate full refund')),
+        ],
       ],
       if(e.status==PreviewStatus.completed||e.status==PreviewStatus.failed)
         TextButton(onPressed:()=>_receipt(e),child:const Text('View sample record')),
@@ -217,7 +256,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   List<Widget> _connections()=>[
     _heading('Connect financial services'),
     const Text('Synthetic accounts only. Each line or merchant account is tracked separately; no real credentials or SIM PINs.'),
-    const SizedBox(height:12),FilledButton(onPressed:_addAccount,child:const Text('Add sample account')),
+    const SizedBox(height:12),FilledButton(onPressed:online?_addAccount:null,child:const Text('Add sample account')),
     const SizedBox(height:12),...data.accounts.map((a)=>_accountTile(a,toggle:true)),
   ];
 
@@ -230,8 +269,19 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       Text(_money(wakala?data.agencyVolume:data.collected),style:moneyStyle(size:28)),
       const Divider(),Text('Completed: ${data.completedCount}'),Text('Open: ${data.pendingCount}'),Text('Failed: ${data.failedCount}'),
       if(wakala)const Text('Commissions: not available until a provider supplies actual commission data.'),
+      if(!wakala)...[const Divider(),Text('Gross collections: ${_money(data.collected)}'),Text('Refunds: ${_money(data.refundedTotal)}'),Text('Net collections: ${_money(data.netCollections)}'),Text('Awaiting settlement: ${_money(data.awaitingSettlement)}'),Text('Sample settled: ${_money(data.settledTotal)}')],
     ])),
-    _heading(wakala?'Electronic float by account':'Confirmed collections by receiving account'),
+    if(wakala)...[
+      _heading('Cash reconciliation'),
+      SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('Expected cash: ${_money(data.cash)}'),
+        if(data.countedCash!=null)...[Text('Counted cash: ${_money(data.countedCash!)}'),Text('Difference (counted minus expected): ${_money(data.cashDifference!)}')],
+        if(data.countedCash==null)const Text('Count cash after resolving all pending transactions.'),
+        FilledButton(onPressed:online&&!data.unresolved?_cashCount:null,child:const Text('Record cash count')),
+        const Text('Recording a count does not change the expected balance.'),
+      ])),
+    ],
+    _heading(wakala?'Electronic float by account':'Gross confirmed collections by receiving account'),
     ...data.accounts.map((a)=>_accountTile(a)),
   ];
 
@@ -284,7 +334,7 @@ class _OperationFormState extends State<_OperationForm>{
   final reference=TextEditingController(text:'SAMPLE-001');
   late String accountId=widget.data.connected.any((a)=>a.id==widget.preferred)?widget.preferred!:widget.data.connected.first.id;
   String? method;
-  List<String> get methods=>widget.service==Service.refill?OperationsPreview.refillSources:widget.service==Service.pushBill?OperationsPreview.paymentMethods:const [];
+  List<String> get methods=>widget.service==Service.refill?OperationsPreview.refillSources:const [];
   @override
   void dispose(){amount.dispose();reference.dispose();super.dispose();}
   @override
