@@ -3,14 +3,13 @@ import {createRemoteJWKSet,jwtVerify} from 'jose';
 import pg from 'pg';
 import {methods,providers,uuidPattern,sandboxSessionIdentity,signLink,verifyLink,parseMinor,parseCashCountMinor} from './security.mjs';
 
+import {validateElonixSandbox} from './elonix-sandbox.mjs';
+
 const required=(key)=>{const value=process.env[key];if(!value)throw new Error('Missing '+key);return value;};
 if(required('OPS_MODE')!=='sandbox')throw new Error('Sandbox only');
-const dbUrl=new URL(required('OPS_DATABASE_URL'));
-if(!['postgres:','postgresql:'].includes(dbUrl.protocol)||decodeURIComponent(dbUrl.pathname)!=='/operations_mobile_sandbox'||dbUrl.searchParams.get('sslmode')!=='verify-full')
-  throw new Error('Use the isolated sandbox database with sslmode=verify-full');
-const issuer=required('OPS_AUTH_ISSUER'), audience=required('OPS_AUTH_AUDIENCE');
-const jwksUrl=new URL(required('OPS_AUTH_JWKS_URL'));
-if(new URL(issuer).protocol!=='https:'||jwksUrl.protocol!=='https:')throw new Error('HTTPS identity configuration required');
+const {dbUrl,issuer,jwksUrl}=validateElonixSandbox(
+  required('OPS_DATABASE_URL'),required('OPS_AUTH_ISSUER'),required('OPS_AUTH_JWKS_URL'));
+const audience=required('OPS_AUTH_AUDIENCE');
 const jwks=createRemoteJWKSet(jwksUrl);
 const allowed=new Set(required('OPS_TEST_SUBJECTS').split(',').map(s=>s.trim()).filter(Boolean));
 const secret=required('OPS_LINK_SECRET');

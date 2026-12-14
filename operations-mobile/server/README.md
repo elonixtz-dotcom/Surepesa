@@ -2,6 +2,10 @@
 
 This is independent of Personal wallet, Merchant, POS and their API clients. No live financial rails or real account credentials. The service is a local development server, not yet deployed on Vercel or wired to Flutter.
 
+## Ownership and isolation
+
+Elonix Primary owns the approved SUREPESA Neon project super-king-25830398; development branch br-divine-frost-b5748zf2 (dev-mvp-v2). The financial sandbox database is operations_mobile_sandbox. Neon Auth resides in neondb on the same development branch, not in a different Neon account. Never use another business's Neon endpoints. The module src/elonix-sandbox.mjs pins the verified direct DB host, Auth origin and JWKS path before any connection. It rejects alternative hosts, database names, TLS modes and connection overrides. Actual JWT issuer, audience, sid and auth_time semantics remain to be validated with the approved development identity provider; no credentials are stored in the repository. Migrations 001–004 were verified in the isolated Elonix sandbox on 14 December 2026. No production changes.
+
 ## Database
 
 Neon project surepesa; dev-mvp-v2; database operations_mobile_sandbox. Apply sql/001_init.sql to a fresh sandbox only; then sql/002_collection_scope.sql. For a sandbox already on 001, apply only 002. Verification files run in order (001_verify before 002, then 002_verify); fixtures roll back. GitHub CI runs both on an ephemeral PostgreSQL database. Monetary values are integer minor-unit strings. Never use a production database. Schema owner is for migrations; configure a least-privilege runtime role before deploying.

@@ -2,6 +2,9 @@
 
 Independent Flutter application for Business and Wakala. V2 is a candidate successor to the original Personal Mobile V1, pending team approval and market validation. The operations-mobile folder and native identifiers are retained for stable builds; final product naming is not decided. The existing mobile/, merchant/, pos/, backend/ and admin/ trees are unchanged.
 
+## Infrastructure ownership — Elonix only
+SUREPESA V2 belongs to the Elonix infrastructure account. Approved Neon project surepesa (super-king-25830398), development branch dev-mvp-v2 (br-divine-frost-b5748zf2), database operations_mobile_sandbox and the same branch's managed Neon Auth are the only supported sandbox data and identity targets. Do not connect this product to personal or other-business Neon, GitHub or Vercel accounts. Never reuse credentials between products. A backend startup guard pins the verified database host and Auth JWKS endpoint; changing targets requires reviewed configuration changes. No connection strings, passwords or tokens are committed. Production deployment requires separate approval and is not covered by this sandbox configuration.
+
 ## UI-only inheritance
 Original Personal app commit cfad79bd59f3a40bccf62817f62c4a34266434cc supplies the Ledger/Solara theme, Inter and Bricolage Grotesque fonts, mark, glass panels, splash, reusable visual widgets, formatters and platform scaffolding. No old Personal screens, AppState, wallet, authentication, API clients, payment services, or financial engines in this app. New feature logic is isolated in lib/operations. Native IDs are separate.
 

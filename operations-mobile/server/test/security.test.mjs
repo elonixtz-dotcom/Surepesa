@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {signLink,verifyLink,parseMinor,sandboxSubject,parseCashCountMinor,sandboxSessionIdentity} from '../src/security.mjs';
+import {elonixSandbox,validateElonixSandbox} from '../src/elonix-sandbox.mjs';
 const key='synthetic-test-key-32-bytes-or-longer';
 const id='f596d700-5430-42a4-8e21-94de3ebd7245';
 test('signed link verifies and is deterministic for idempotent retries',()=>{
@@ -43,4 +44,23 @@ test('verified issuer sid and actual auth time are required and refresh keeps se
   for(const patch of [{sid:null},{sid:'bad sid'},{auth_time:null},{auth_time:now+31},{iat:now+31},{iat:now-700},{sub:'other'},{emailVerified:false}]){
     assert.throws(()=>sandboxSessionIdentity({...claims,...patch},allow,now));
   }
+});
+
+test('Elonix-only configuration accepts approved endpoint and refuses cross-project connections',()=>{
+  const db='postgresql://sample:fixture@'+elonixSandbox.dbHost+'/'+elonixSandbox.database+'?sslmode=verify-full';
+  const auth=elonixSandbox.authBase,jwks=elonixSandbox.jwks;
+  assert.equal(validateElonixSandbox(db,auth,jwks).dbUrl.hostname,elonixSandbox.dbHost);
+  assert.equal(validateElonixSandbox(db+'&channel_binding=require',auth,jwks).jwksUrl.href,jwks);
+  for(const invalid of [
+    db.replace(elonixSandbox.dbHost,'another-project.example.test'),
+    db.replace('/operations_mobile_sandbox','/neondb'),
+    db.replace('verify-full','require'),
+    db+'&host=another-project.example.test',
+    db+'&sslmode=disable',
+    db+'&options=-c%20search_path%3Dpublic',
+  ])assert.throws(()=>validateElonixSandbox(invalid,auth,jwks));
+  assert.throws(()=>validateElonixSandbox(db,'https://another-auth.example.test',jwks));
+  assert.throws(()=>validateElonixSandbox(db,auth,'https://another-auth.example.test/jwks'));
+  assert.throws(()=>validateElonixSandbox(db,auth+'/different-project',jwks));
+  assert.throws(()=>validateElonixSandbox(db,auth,jwks+'?redirect=elsewhere'));
 });
