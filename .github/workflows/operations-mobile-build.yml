@@ -21,6 +21,34 @@ jobs:
         run: |
           node --check operations-mobile/server/src/server.mjs
           node --test operations-mobile/server/test/security.test.mjs
+  sandbox-database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sandbox
+          POSTGRES_PASSWORD: ci-only-sandbox
+          POSTGRES_DB: operations_mobile_sandbox
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sandbox -d operations_mobile_sandbox"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify isolated SQL migrations and financial outcomes
+        env:
+          PGPASSWORD: ci-only-sandbox
+        run: |
+          for script in 001_init 001_verify 002_collection_scope 002_verify; do
+            psql -h 127.0.0.1 -U sandbox -d operations_mobile_sandbox -v ON_ERROR_STOP=1 -f "operations-mobile/server/sql/$script.sql"
+          done
   flutter-web:
     runs-on: ubuntu-latest
     timeout-minutes: 25
