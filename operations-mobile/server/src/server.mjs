@@ -18,8 +18,8 @@ if(Buffer.byteLength(secret)<32||!allowed.size)throw new Error('Strong secret an
 const origin=new URL(required('OPS_PUBLIC_ORIGIN'));
 if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw new Error('Use a dedicated HTTPS sandbox origin');
 const pool=new pg.Pool({connectionString:dbUrl.toString(),max:3,connectionTimeoutMillis:5000,statement_timeout:5000});
-const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema");
-if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema)throw new Error('Sandbox migration not found');
+const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes");
+if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes)throw new Error('Sandbox migration not found');
 class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}
 const bad=(message)=>new ApiError(400,message);
 const notFound=()=>new ApiError(404,'Not found');
@@ -48,14 +48,14 @@ async function workspace(owner,id){
 }
 const state=(r)=>r.expires_at<=new Date()&&['CREATED','AWAITING_PROVIDER'].includes(r.state)?'EXPIRED':r.state;
 const record=(r)=>({id:r.id,kind:r.kind,amountMinor:r.amount_minor,currency:r.currency,description:r.description,state:state(r),payerMethod:r.payer_method,expiresAt:r.expires_at,sandbox:true});
-const share=(r)=>({...record(r),checkoutUrl:origin.origin+'/checkout/'+signLink(r.id,secret)});
+const share=(r)=>({...record(r),financialOutcome:r.financial_outcome??(r.state==='SIMULATED_CONFIRMED'?'AWAITING_SETTLEMENT':null),checkoutUrl:origin.origin+'/checkout/'+signLink(r.id,secret)});
 async function route(req,res){
   const url=new URL(req.url,'http://localhost');const p=url.pathname.split('/').filter(Boolean), method=req.method;
   if(url.pathname==='/health'&&method==='GET')return respond(res,200,{sandbox:true,status:'ready'});
   if(p[0]==='checkout'&&p.length===2){
     const id=verifyLink(p[1],secret);if(!id)throw notFound();
     if(method==='GET'){
-      const [r]=await query('SELECT pr.*,w.display_name FROM ops.payment_requests pr JOIN ops.workspaces w ON w.id=pr.workspace_id WHERE pr.id=$1',[id]);
+      const [r]=await query('SELECT pr.*,w.display_name FROM ops.payment_requests pr JOIN ops.workspaces w ON w.id=pr.workspace_id WHERE pr.id=$1 AND pr.kind IN (\'COLLECTION\',\'QR\')',[id]);
       if(!r)throw notFound();
       return respond(res,200,{...record(r),merchant:r.display_name,methods,notice:'SANDBOX ONLY - no money moves.'});
     }
@@ -88,17 +88,34 @@ async function route(req,res){
       return respond(res,201,{account:a,sandbox:true});
     }
   }
+  if(p[3]==='reports'&&p.length===5&&p[4]==='summary'&&method==='GET'&&w.kind==='BUSINESS'){
+    const [summary]=await query(`SELECT
+      COALESCE(SUM(pr.amount_minor),0)::text AS "grossMinor",
+      COALESCE(SUM(pr.amount_minor) FILTER (WHERE o.outcome='SIMULATED_REFUNDED'),0)::text AS "refundMinor",
+      COALESCE(SUM(pr.amount_minor) FILTER (WHERE o.outcome IS DISTINCT FROM 'SIMULATED_REFUNDED'),0)::text AS "netMinor",
+      COALESCE(SUM(pr.amount_minor) FILTER (WHERE o.outcome='SIMULATED_SETTLED'),0)::text AS "settledMinor",
+      COALESCE(SUM(pr.amount_minor) FILTER (WHERE o.outcome IS NULL),0)::text AS "awaitingSettlementMinor"
+      FROM ops.payment_requests pr LEFT JOIN ops.collection_outcomes o ON o.request_id=pr.id AND o.workspace_id=pr.workspace_id
+      WHERE pr.workspace_id=$1 AND pr.kind IN ('COLLECTION','QR') AND pr.state='SIMULATED_CONFIRMED'`,[w.id]);
+    return respond(res,200,{...summary,currency:'TZS',sandbox:true});
+  }
   if(p[3]==='requests'&&w.kind==='BUSINESS'){
     if(p.length===4&&method==='GET'){
-      const rows=await query('SELECT * FROM ops.payment_requests WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 100',[w.id]);
+      const rows=await query('SELECT pr.*,o.outcome AS financial_outcome FROM ops.payment_requests pr LEFT JOIN ops.collection_outcomes o ON o.request_id=pr.id AND o.workspace_id=pr.workspace_id WHERE pr.workspace_id=$1 AND pr.kind IN (\'COLLECTION\',\'QR\') ORDER BY pr.created_at DESC LIMIT 100',[w.id]);
       return respond(res,200,{requests:rows.map(share),sandbox:true});
     }
     if(p.length===4&&method==='POST'){
       const b=await body(req),key=text(req.headers['idempotency-key'],16,128);
-      if(!['LINK','PUSHBILL'].includes(b.kind))throw bad('Unsupported request type');
+      if(!['COLLECTION','QR'].includes(b.kind))throw bad('Unsupported request type');
       let amount;try{amount=parseMinor(b.amountMinor);}catch{throw bad('Invalid amount in TZS minor units');}
       const [r]=await query('SELECT * FROM ops.create_request($1,$2,$3,$4,$5,$6,$7)',[owner,w.id,uuid(b.accountId),b.kind,amount,text(b.description,1,120),key]);
       return respond(res,201,share(r));
+    }
+    if(p.length===6&&p[5]==='financial-outcome'&&method==='POST'){
+      const b=await body(req);
+      if(!['SIMULATED_SETTLED','SIMULATED_REFUNDED'].includes(b.outcome))throw bad('Explicit sample financial outcome required');
+      const [o]=await query('SELECT * FROM ops.record_collection_outcome($1,$2,$3,$4)',[owner,w.id,uuid(p[4]),b.outcome]);
+      return respond(res,200,{requestId:o.request_id,financialOutcome:o.outcome,occurredAt:o.occurred_at,sandbox:true});
     }
     if(p.length===6&&p[5]==='simulate'&&method==='POST'){
       const b=await body(req);
