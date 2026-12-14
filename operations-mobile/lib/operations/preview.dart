@@ -1,4 +1,5 @@
 /// In-memory, synthetic operations only. No provider calls or actual financial ledger.
+import 'connectivity.dart';
 enum Service {
   cashIn('Cash in'), cashOut('Cash out'), send('Send money'),
   electricity('Electricity'), school('School fees'), bill('Bill payment'),
@@ -9,6 +10,7 @@ enum Service {
   final String label;
   bool get business => [collection,qr,external].contains(this);
   bool get checkout => [collection,qr].contains(this);
+  bool get supportsUssd=>this!=qr&&this!=external;
 }
 
 enum PreviewStatus { created, pending, confirmed, completed, failed }
@@ -23,10 +25,12 @@ class SampleAccount {
 
 class PreviewEntry {
   PreviewEntry(this.id,this.service,this.accountId,this.provider,this.amount,this.reference,
-    {required this.status,this.payerMethod});
+    {required this.status,this.payerMethod,required this.createdVia}):lastChannel=createdVia;
   final String id, accountId, provider, reference;
   final Service service;
   final int amount;
+  final TransactionChannel createdVia;
+  TransactionChannel lastChannel;
   final DateTime createdAt = DateTime.now();
   PreviewStatus status;
   String? payerMethod;
@@ -59,10 +63,24 @@ class OperationsPreview {
   static const providers = ['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','CRDB','NBC','NMB','Selcom'];
   static const paymentMethods = ['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','Bank payment','Card payment'];
   static const refillSources = ['Sample super-agent','Sample bank funding','Sample float supplier'];
-  // Explicitly simulated connectivity; not a network detector.
-  bool online = true;
-  void _requireOnline() {
-    if (!online) throw StateError('Offline preview: reconnect and verify status before continuing.');
+  SampleEnvironment environment=SampleEnvironment.withBundle;
+  TransactionChannel? get channel=>environment.channel;
+  bool get online=>channel!=null;
+  bool get dataAvailable=>channel?.carriesHttps??false;
+  bool supports(Service service)=>online&&(dataAvailable||service.supportsUssd);
+  List<String> get availablePayerMethods=>dataAvailable?paymentMethods:
+    paymentMethods.where((m)=>m!='Card payment').toList(growable:false);
+  final Map<String,PreviewEntry> _requestEntries={};
+  void _requireOnline(){
+    if(!online)throw StateError('No transaction route. Reconnect and review status.');
+  }
+  void _requireData(){
+    _requireOnline();
+    if(!dataAvailable)throw StateError('This action needs data. Supported USSD sample operations remain available.');
+  }
+  void _requireService(Service service){
+    _requireOnline();
+    if(!supports(service))throw StateError('This service needs a data connection.');
   }
   int cash = 1200000;
   int refillReserve = 1000000;
@@ -90,11 +108,13 @@ class OperationsPreview {
     _requireOnline();
     if (wakala || !entries.contains(e) || !e.service.business || e.status!=PreviewStatus.completed || e.refunded || e.settled) throw StateError('Only an eligible confirmed collection can settle once.');
     e.settled=true;
+    e.lastChannel=channel!;
   }
   void refundSample(PreviewEntry e) {
     _requireOnline();
     if (wakala || !entries.contains(e) || !e.service.business || e.status!=PreviewStatus.completed || e.refunded || e.settled) throw StateError('Only a confirmed, unsettled sample collection can be refunded once.');
     e.refunded=true;
+    e.lastChannel=channel!;
   }
   int get pendingCount => entries.where((e)=>e.open).length;
   int get completedCount => entries.where((e)=>e.status==PreviewStatus.completed).length;
@@ -104,14 +124,14 @@ class OperationsPreview {
   int get agencyVolume => entries.where((e)=>!e.service.business && e.service!=Service.refill && e.status==PreviewStatus.completed).fold(0,(sum,e)=>sum+e.amount);
 
   void setConnected(String id,bool value) {
-    _requireOnline();
+    _requireData();
     final a=account(id);
     if (entries.any((e)=>e.accountId==id && e.open)) throw StateError('Resolve pending activity for this account first.');
     a.connected=value;
   }
 
   SampleAccount addSampleAccount(String provider) {
-    _requireOnline();
+    _requireData();
     if (!providers.contains(provider) || (wakala && provider=='Selcom')) throw StateError('Unsupported sample provider for this workspace.');
     final n=_nextAccount++;
     final a=SampleAccount('${wakala?'WK':'BZ'}-$n',provider,'Sample account $n',0);
@@ -119,8 +139,20 @@ class OperationsPreview {
     return a;
   }
 
-  PreviewEntry start(Service service,String accountId,int amount,String reference,{String? payerMethod}) {
+  PreviewEntry start(Service service,String accountId,int amount,String reference,{String? payerMethod,String? requestKey}) {
     _requireOnline();
+    if(requestKey!=null){
+      if(!RegExp(r'^[A-Za-z0-9_-]{16,128}$').hasMatch(requestKey))throw ArgumentError('Invalid sample request key');
+      final previous=_requestEntries[requestKey];
+      if(previous!=null){
+        if(previous.service!=service||previous.accountId!=accountId||previous.amount!=amount||
+          previous.reference!=reference.trim()||(service==Service.refill&&previous.payerMethod!=payerMethod)){
+          throw StateError('Original request key has different arguments.');
+        }
+        return previous;
+      }
+    }
+    _requireService(service);
     if (service.business==wakala) throw StateError('Service belongs to a different workspace.');
     final a=account(accountId);
     if (!a.connected) throw StateError('Select a connected sample account.');
@@ -132,36 +164,38 @@ class OperationsPreview {
     if (wakala && service!=Service.cashOut && service!=Service.refill && a.balance<amount) throw StateError('Insufficient electronic float.');
     if (service==Service.external) throw StateError('External collections require a distinct sample provider event.');
     final e=PreviewEntry('TEST-${wakala?'WK':'BZ'}-${_next++}',service,accountId,a.provider,amount,reference.trim(),
-      status:service.checkout?PreviewStatus.created:PreviewStatus.pending,payerMethod:payerMethod);
+      status:service.checkout?PreviewStatus.created:PreviewStatus.pending,payerMethod:payerMethod,createdVia:channel!);
     entries.insert(0,e);
+    if(requestKey!=null)_requestEntries[requestKey]=e;
     return e;
   }
 
   void beginCheckout(PreviewEntry e,String method) {
-    _requireOnline();
+    _requireService(e.service);
     if (!entries.contains(e) || !e.service.checkout || e.status!=PreviewStatus.created) throw StateError('Checkout is no longer available.');
-    if (!paymentMethods.contains(method)) throw StateError('Unsupported customer payment method.');
+    if (!availablePayerMethods.contains(method)) throw StateError('Unsupported customer payment method.');
     if (!account(e.accountId).connected) throw StateError('Receiving account is not connected.');
     e.payerMethod=method;
     e.status=PreviewStatus.pending;
+    e.lastChannel=channel!;
   }
 
   /// Explicit simulated event; replay of a provider-scoped reference never adds revenue twice.
   bool recordExternalSample(String accountId,int amount,String reference) {
-    _requireOnline();
+    _requireData();
     if (wakala) throw StateError('This is a business collection sample.');
     final a=account(accountId);
     if (!a.connected || amount<100 || amount>10000000 || reference.trim().isEmpty || reference.length>40) throw StateError('Invalid sample event.');
     final key='${a.provider}:${reference.trim()}';
     if (!_externalRefs.add(key)) return false;
-    entries.insert(0,PreviewEntry('TEST-BZ-${_next++}',Service.external,accountId,a.provider,amount,reference.trim(),status:PreviewStatus.completed,payerMethod:a.provider));
+    entries.insert(0,PreviewEntry('TEST-BZ-${_next++}',Service.external,accountId,a.provider,amount,reference.trim(),status:PreviewStatus.completed,payerMethod:a.provider,createdVia:channel!));
     return true;
   }
 
   void resolve(PreviewEntry e,bool success) {
     _requireOnline();
     if (!entries.contains(e) || e.status!=PreviewStatus.pending) return;
-    if (!success) { e.status=PreviewStatus.failed; return; }
+    if (!success) { e.status=PreviewStatus.failed; e.lastChannel=channel!; return; }
     final a=account(e.accountId);
     if (!a.connected) throw StateError('Account disconnected.');
     if (e.service.business) {
@@ -170,6 +204,7 @@ class OperationsPreview {
       a.balance+=e.amount;
       countedCash=null;
       e.status=PreviewStatus.confirmed;
+      e.lastChannel=channel!;
       return;
     } else if (e.service==Service.refill) {
       if(refillReserve<e.amount) throw StateError('Insufficient sample reserve.');
@@ -182,6 +217,7 @@ class OperationsPreview {
       countedCash=null;
     }
     e.status=PreviewStatus.completed;
+    e.lastChannel=channel!;
   }
 
   void recordCash(PreviewEntry e) {
@@ -191,5 +227,6 @@ class OperationsPreview {
     cash-=e.amount;
     countedCash=null;
     e.status=PreviewStatus.completed;
+    e.lastChannel=channel!;
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -5,6 +6,7 @@ import '../core/theme.dart';
 import '../widgets/common.dart';
 import '../widgets/solara.dart';
 import 'preview.dart';
+import 'connectivity.dart';
 
 String _money(int value) => 'TZS ${NumberFormat.decimalPattern('en_US').format(value)}';
 String _status(PreviewEntry e) => switch(e.status) {
@@ -36,8 +38,24 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   OperationsPreview get data=>wakala?agency:business;
   int tab=0;
   bool onlyOpen=false;
-  bool get online=>agency.online && business.online;
-  void _setConnectivity(bool value)=>setState((){agency.online=value;business.online=value;});
+  bool get online=>data.online;
+  bool get dataAvailable=>data.dataAvailable;
+  void _setConnectivity(SampleEnvironment value)=>setState((){agency.environment=value;business.environment=value;});
+  Widget _networkCard()=>SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Row(children:[
+      Icon(online?Icons.network_check:Icons.signal_cellular_off,color:online?SpColors.teal:SpColors.warning),
+      const SizedBox(width:8),
+      Expanded(child:Text(data.channel?.label??'No transaction route',style:const TextStyle(fontWeight:FontWeight.w800))),
+    ]),
+    const SizedBox(height:8),
+    const Text('Test connectivity · simulation',style:TextStyle(fontSize:12,color:SpColors.ink2)),
+    DropdownButton<SampleEnvironment>(value:data.environment,isExpanded:true,
+      items:SampleEnvironment.values.map((e)=>DropdownMenuItem(value:e,child:Text(e.label))).toList(),
+      onChanged:(v){if(v!=null)_setConnectivity(v);}),
+    Text(data.environment.description,style:const TextStyle(fontSize:12)),
+    if(!online)const Text('Sample records only. No new transactions.',style:TextStyle(color:SpColors.warning,fontSize:12)),
+    if(data.channel==TransactionChannel.ussd)const Text('USSD sample menu: QR, card entry and account linking need data.',style:TextStyle(fontSize:12)),
+  ]));
   Future<void> _safety() async {
     await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('Account & device safety'),
@@ -87,11 +105,13 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   }
   Future<void> _open(Service service,{String? preferred}) async {
     final scope=data;
-    if (!online) {_message('Offline preview: reconnect before starting a payment.');return;}
+    if(!scope.supports(service)){_message('This sample service is unavailable on the selected route.');return;}
     if ((scope.wakala && scope.unresolved) || scope.connected.isEmpty) {
       _message('Resolve pending agency activity or connect a sample account first.');
       return;
     }
+    final random=Random.secure();
+    final requestKey=List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
     final result=await Navigator.of(context).push<_Draft>(MaterialPageRoute(
       builder:(_)=>_OperationForm(service:service,data:scope,preferred:preferred)));
     if(!mounted || result==null)return;
@@ -102,7 +122,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
             throw StateError('This sample provider reference was already recorded.');
           }
         } else {
-          scope.start(service,result.accountId,result.amount,result.reference,payerMethod:result.method);
+          scope.start(service,result.accountId,result.amount,result.reference,payerMethod:result.method,requestKey:requestKey);
         }
         tab=1;onlyOpen=false;
       });
@@ -126,12 +146,12 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       child:SingleChildScrollView(padding:const EdgeInsets.all(20),child:Column(
         crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
           const SurePesaLogo(size:24),const SizedBox(height:12),
-          const Text('SAMPLE CUSTOMER CHECKOUT'),
+          Text(scope.dataAvailable?'SAMPLE CUSTOMER CHECKOUT':'USSD SAMPLE CUSTOMER MENU'),
           Text(_money(e.amount),style:moneyStyle(size:30)),
           Text('Receiving account: ${scope.account(e.accountId).label} · ${e.provider}'),
           const SizedBox(height:12),
           const Text('Select how the customer pays. No real QR or USSD request will be sent.'),
-          ...OperationsPreview.paymentMethods.map((m)=>ListTile(title:Text(m),trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.pop(ctx,m))),
+          ...scope.availablePayerMethods.map((m)=>ListTile(title:Text(m),trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.pop(ctx,m))),
         ]))));
     if(mounted&&method!=null)_mutate(()=>scope.beginCheckout(e,method));
   }
@@ -163,7 +183,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     body:SafeArea(top:false,child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:650),
       child:ListView(padding:const EdgeInsets.fromLTRB(16,16,16,24),children:[
         const Text('SANDBOX PREVIEW · Sample data only. No real payments or account connections.',style:TextStyle(color:SpColors.warning,fontWeight:FontWeight.w600,fontSize:12)),
-        SwitchListTile(contentPadding:EdgeInsets.zero,title:Text(online?'Connection: online (sample)':'Connection: offline (sample)'),subtitle:Text(online?'Simulate a network interruption.':'Last known session records only. Reconnect before payments, cash handover or account changes.'),value:online,onChanged:_setConnectivity),
+        const SizedBox(height:8),_networkCard(),
         const SizedBox(height:12),
         if(widget.workspace==WorkspaceType.both)
           SegmentedButton<bool>(segments:const [
@@ -194,7 +214,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     child:SpCard(padding:const EdgeInsets.all(4),child:ListTile(
       leading:CircleAvatar(backgroundColor:colors[a.provider],child:Text(a.provider[0],style:const TextStyle(color:Colors.white))),
       title:Text(a.provider),subtitle:Text('${a.label}${wakala&&a.balance<100000?' · Low float':''}'),
-      trailing:toggle?Switch(value:a.connected,onChanged:online?(v)=>_mutate(()=>data.setConnected(a.id,v)):null):
+      trailing:toggle?Switch(value:a.connected,onChanged:dataAvailable?(v)=>_mutate(()=>data.setConnected(a.id,v)):null):
         Text(_money(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:13)),
     )));
 
@@ -209,9 +229,9 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         ]))),
     _heading(wakala?'Agency services':'Accept payments'),
     GridView.count(crossAxisCount:3,shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),childAspectRatio:1.05,crossAxisSpacing:9,mainAxisSpacing:9,
-      children:services.map((s)=>SpCard(padding:const EdgeInsets.all(8),onTap:()=>_open(s),child:Column(
+      children:services.map((s)=>SpCard(padding:const EdgeInsets.all(8),onTap:data.supports(s)?()=>_open(s):null,child:Column(
         mainAxisAlignment:MainAxisAlignment.center,children:[
-          Icon(icons[s],color:SpColors.teal,size:26),const SizedBox(height:8),
+          Icon(icons[s],color:data.supports(s)?SpColors.teal:SpColors.inkMuted,size:26),const SizedBox(height:8),
           Text(s.label,textAlign:TextAlign.center,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
         ]))).toList()),
     _heading(wakala?'Agency accounts':'Collection channels'),
@@ -234,10 +254,11 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       Row(children:[Expanded(child:Text(e.service.label,style:const TextStyle(fontWeight:FontWeight.w800))),Text(_money(e.amount),style:moneyStyle())]),
       const SizedBox(height:5),Text('${e.provider} · ${data.account(e.accountId).label}'),
       Text('${e.id} · ${e.reference}'),
+      Text('${e.createdVia.label} → ${e.lastChannel.label} (sample)',style:const TextStyle(fontSize:11,color:SpColors.ink2)),
       if(e.payerMethod!=null)Text('Method/source: ${e.payerMethod}'),
       const SizedBox(height:6),Text(_status(e),style:TextStyle(color:e.status==PreviewStatus.failed?SpColors.negative:e.open?SpColors.warning:SpColors.positive)),
       if(e.status==PreviewStatus.created)...[
-        const SizedBox(height:12),FilledButton(onPressed:online?()=>_checkout(e):null,child:const Text('Open sample customer checkout')),
+        const SizedBox(height:12),FilledButton(onPressed:data.supports(e.service)?()=>_checkout(e):null,child:Text(dataAvailable?'Open sample customer checkout':'Open sample USSD menu')),
       ],
       if(e.status==PreviewStatus.pending)...[
         const SizedBox(height:12),
@@ -263,7 +284,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   List<Widget> _connections()=>[
     _heading('Connect financial services'),
     const Text('Synthetic accounts only. Each line or merchant account is tracked separately; no real credentials or SIM PINs.'),
-    const SizedBox(height:12),FilledButton(onPressed:online?_addAccount:null,child:const Text('Add sample account')),
+    const SizedBox(height:12),FilledButton(onPressed:dataAvailable?_addAccount:null,child:const Text('Add sample account')),
     const SizedBox(height:12),...data.accounts.map((a)=>_accountTile(a,toggle:true)),
   ];
 
@@ -305,7 +326,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         for(final a in low)...[
           const SizedBox(height:12),
           Text('${a.provider} · ${a.label}: ${_money(a.balance)}',style:const TextStyle(color:SpColors.warning,fontWeight:FontWeight.w700)),
-          FilledButton(onPressed:()=>_open(Service.refill,preferred:a.id),child:const Text('Preview replenishment')),
+          FilledButton(onPressed:online?()=>_open(Service.refill,preferred:a.id):null,child:const Text('Preview replenishment')),
         ],
       ])),
       if(!wakala)SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
@@ -345,9 +366,11 @@ class _OperationFormState extends State<_OperationForm>{
   @override
   void dispose(){amount.dispose();reference.dispose();super.dispose();}
   @override
-  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.service.label)),
+  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.data.channel==TransactionChannel.ussd?'USSD · '+widget.service.label:widget.service.label)),
     body:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:520),child:Form(key:form,
       child:ListView(padding:const EdgeInsets.all(18),children:[
+        Text((widget.data.channel?.label??'No route')+' · simulation'),
+        if(widget.data.channel==TransactionChannel.ussd)const Text('Sample USSD instruction. No actual shortcode is dialed.'),
         const Text('Sample operation. Do not enter real personal details, SIM PINs or credentials.'),
         const SizedBox(height:16),
         DropdownButtonFormField<String>(initialValue:accountId,isExpanded:true,decoration:InputDecoration(labelText:widget.data.wakala?'Agency account':'Receiving account'),
@@ -372,6 +395,6 @@ class _OperationFormState extends State<_OperationForm>{
         if(widget.service==Service.external)const Text('This explicitly simulates a successful external provider event.'),
         const SizedBox(height:16),
         FilledButton(onPressed:(){if(form.currentState!.validate())Navigator.pop(context,_Draft(accountId,int.parse(amount.text),reference.text,method));},
-          child:Text(widget.service==Service.external?'Record sample incoming payment':'Create sample request')),
+          child:Text(widget.service==Service.external?'Record sample incoming payment':widget.data.channel==TransactionChannel.ussd?'Submit sample USSD instruction':'Create sample request')),
       ]))))));
 }

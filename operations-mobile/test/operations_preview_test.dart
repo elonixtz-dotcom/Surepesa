@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:surepesa/operations/preview.dart';
+import 'package:surepesa/operations/connectivity.dart';
 
 void main(){
   test('withdrawal needs provider confirmation and handover only once',(){
@@ -70,14 +71,14 @@ void main(){
   test('offline simulation does not change balances or complete pending operations',(){
     final s=OperationsPreview();
     final e=s.start(Service.cashOut,'WK-01',50000,'TEST');
-    s.online=false;
+    s.environment=SampleEnvironment.noNetwork;
     expect(()=>s.resolve(e,true),throwsStateError);
     expect(()=>s.recordCash(e),throwsStateError);
     expect(()=>s.addSampleAccount('NMB'),throwsStateError);
     expect(e.status,PreviewStatus.pending);
     expect(s.account('WK-01').balance,950000);
     expect(s.cash,1200000);
-    s.online=true;s.resolve(e,true);s.recordCash(e);
+    s.environment=SampleEnvironment.withoutBundle;s.resolve(e,true);s.recordCash(e);
     expect(s.cash,1150000);
   });
   test('gross refunds and settlement remain separate from wallet balances',(){
@@ -103,4 +104,52 @@ void main(){
     s.resolve(e,true);s.recordCash(e);
     expect(s.countedCash,isNull);
   });
+  test('all four network environments select the intended route',(){
+    expect(SampleEnvironment.withBundle.channel,TransactionChannel.data);
+    expect(SampleEnvironment.withoutBundle.channel,TransactionChannel.zeroRated);
+    expect(SampleEnvironment.dataUnavailable.channel,TransactionChannel.ussd);
+    expect(SampleEnvironment.noNetwork.channel,isNull);
+    expect(const NetworkCapabilities(network:true).channel,isNull);
+    expect(const NetworkCapabilities(network:false,https:true).channel,isNull);
+  });
+  test('no-bundle agency operations use the same financial state',(){
+    final s=OperationsPreview()..environment=SampleEnvironment.withoutBundle;
+    final e=s.start(Service.cashIn,'WK-01',50000,'SAMPLE-IN');
+    s.resolve(e,true);
+    expect(e.createdVia,TransactionChannel.zeroRated);
+    expect(s.cash,1250000);expect(s.account('WK-01').balance,900000);
+  });
+  test('no-bundle business QR and collection use the same ledger',(){
+    final s=OperationsPreview(wakala:false)..environment=SampleEnvironment.withoutBundle;
+    final e=s.start(Service.qr,'BZ-01',20000,'SAMPLE-QR');
+    s.beginCheckout(e,'M-Pesa');s.resolve(e,true);
+    expect(s.collected,20000);expect(e.createdVia,TransactionChannel.zeroRated);
+  });
+  test('channel switch does not duplicate the original withdrawal or cash handover',(){
+    final s=OperationsPreview();
+    const key='sample-instruction-0001';
+    final e=s.start(Service.cashOut,'WK-01',50000,'SAMPLE-OUT',requestKey:key);
+    s.environment=SampleEnvironment.withoutBundle;
+    expect(identical(e,s.start(Service.cashOut,'WK-01',50000,'SAMPLE-OUT',requestKey:key)),true);
+    s.environment=SampleEnvironment.noNetwork;
+    expect(()=>s.resolve(e,true),throwsStateError);
+    s.environment=SampleEnvironment.dataUnavailable;
+    s.resolve(e,true);s.resolve(e,true);s.recordCash(e);s.recordCash(e);
+    expect(s.entries.length,1);expect(e.lastChannel,TransactionChannel.ussd);
+    expect(s.cash,1150000);expect(s.account('WK-01').balance,1000000);
+    expect(()=>s.start(Service.cashOut,'WK-01',60000,'SAMPLE-OUT',requestKey:key),throwsStateError);
+    expect(()=>s.addSampleAccount('NMB'),throwsStateError);
+  });
+  test('USSD supports collection instructions but not QR creation or card entry',(){
+    final s=OperationsPreview(wakala:false)..environment=SampleEnvironment.dataUnavailable;
+    expect(()=>s.start(Service.qr,'BZ-01',1000,'SAMPLE-QR'),throwsStateError);
+    expect(()=>s.recordExternalSample('BZ-01',1000,'SAMPLE-E'),throwsStateError);
+    final e=s.start(Service.collection,'BZ-01',25000,'SAMPLE-SALE');
+    expect(()=>s.beginCheckout(e,'Card payment'),throwsStateError);
+    s.beginCheckout(e,'M-Pesa');s.resolve(e,true);
+    expect(s.collected,25000);
+    s.environment=SampleEnvironment.noNetwork;
+    expect(()=>s.refundSample(e),throwsStateError);
+  });
+
 }
