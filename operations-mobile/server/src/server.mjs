@@ -18,8 +18,8 @@ if(Buffer.byteLength(secret)<32||!allowed.size)throw new Error('Strong secret an
 const origin=new URL(required('OPS_PUBLIC_ORIGIN'));
 if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw new Error('Use a dedicated HTTPS sandbox origin');
 const pool=new pg.Pool({connectionString:dbUrl.toString(),max:3,connectionTimeoutMillis:5000,statement_timeout:5000});
-const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes");
-if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes)throw new Error('Sandbox migration not found');
+const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency");
+if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency)throw new Error('Sandbox migration not found');
 class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}
 const bad=(message)=>new ApiError(400,message);
 const notFound=()=>new ApiError(404,'Not found');
@@ -49,6 +49,8 @@ async function workspace(owner,id){
 const state=(r)=>r.expires_at<=new Date()&&['CREATED','AWAITING_PROVIDER'].includes(r.state)?'EXPIRED':r.state;
 const record=(r)=>({id:r.id,kind:r.kind,amountMinor:r.amount_minor,currency:r.currency,description:r.description,state:state(r),payerMethod:r.payer_method,expiresAt:r.expires_at,sandbox:true});
 const share=(r)=>({...record(r),financialOutcome:r.financial_outcome??(r.state==='SIMULATED_CONFIRMED'?'AWAITING_SETTLEMENT':null),checkoutUrl:origin.origin+'/checkout/'+signLink(r.id,secret)});
+const agencyRecord=r=>({id:r.id,accountId:r.account_id,service:r.service,amountMinor:r.amount_minor,reference:r.sample_reference,state:r.state,createdAt:r.created_at,currency:'TZS',sandbox:true});
+const agencyCount=c=>({id:c.id,countedMinor:c.counted_minor,expectedMinor:c.expected_minor,differenceMinor:(BigInt(c.counted_minor)-BigInt(c.expected_minor)).toString(),createdAt:c.created_at,sandbox:true});
 async function route(req,res){
   const url=new URL(req.url,'http://localhost');const p=url.pathname.split('/').filter(Boolean), method=req.method;
   if(url.pathname==='/health'&&method==='GET')return respond(res,200,{sandbox:true,status:'ready'});
@@ -86,6 +88,41 @@ async function route(req,res){
       if(!providers.includes(b.provider)||(w.kind==='WAKALA'&&b.provider==='Selcom')||typeof b.sampleRef!=='string'||!/^SAMPLE-[A-Za-z0-9-]{1,30}$/.test(b.sampleRef))throw bad('Select a synthetic sample account');
       const [a]=await query('INSERT INTO ops.accounts(workspace_id,provider,sample_ref) VALUES($1,$2,$3) ON CONFLICT(workspace_id,provider,sample_ref) DO UPDATE SET sample_ref=EXCLUDED.sample_ref RETURNING id,provider,sample_ref,state',[w.id,b.provider,b.sampleRef]);
       return respond(res,201,{account:a,sandbox:true});
+    }
+  }
+  if(p[3]==='agency'&&w.kind==='WAKALA'){
+    if(p.length===5&&p[4]==='position'&&method==='GET'){
+      const [pos]=await query('SELECT cash_minor,reserve_minor FROM ops.agency_positions WHERE workspace_id=$1',[w.id]);
+      const accounts=await query(`SELECT a.id,a.provider,a.sample_ref,a.state,COALESCE(f.float_minor,0)::text AS "floatMinor" FROM ops.accounts a LEFT JOIN ops.agency_float f ON f.account_id=a.id AND f.workspace_id=a.workspace_id WHERE a.workspace_id=$1 ORDER BY a.created_at`,[w.id]);
+      const [count]=await query('SELECT * FROM ops.agency_cash_counts WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 1',[w.id]);
+      return respond(res,200,{cashMinor:pos?.cash_minor??'120000000',reserveMinor:pos?.reserve_minor??'100000000',accounts,lastCashCount:count?agencyCount(count):null,currency:'TZS',sandbox:true,notice:'Synthetic opening cash and finite reserve; no actual funds.'});
+    }
+    if(p.length===5&&p[4]==='operations'&&method==='GET'){
+      const rows=await query('SELECT * FROM ops.agency_operations WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 100',[w.id]);
+      return respond(res,200,{operations:rows.map(agencyRecord),sandbox:true});
+    }
+    if(p.length===5&&p[4]==='operations'&&method==='POST'){
+      const b=await body(req),key=text(req.headers['idempotency-key'],16,128);
+      if(!['CASH_IN','CASH_OUT','SEND','ELECTRICITY','SCHOOL','BILL','AIRTIME','REFILL'].includes(b.service)||typeof b.reference!=='string'||!/^SAMPLE-[A-Za-z0-9-]{1,40}$/.test(b.reference))throw bad('Use a supported service and synthetic reference');
+      let amount;try{amount=parseMinor(b.amountMinor);}catch{throw bad('Invalid amount in TZS minor units');}
+      const [r]=await query('SELECT * FROM ops.open_agency_operation($1,$2,$3,$4,$5,$6,$7)',[owner,w.id,uuid(b.accountId),b.service,amount,b.reference,key]);
+      return respond(res,201,agencyRecord(r));
+    }
+    if(p.length===7&&p[4]==='operations'&&method==='POST'&&p[6]==='simulate'){
+      const b=await body(req);if(typeof b.success!=='boolean')throw bad('Explicit sample outcome required');
+      const [r]=await query('SELECT * FROM ops.resolve_agency_operation($1,$2,$3,$4)',[owner,w.id,uuid(p[5]),b.success]);
+      return respond(res,200,agencyRecord(r));
+    }
+    if(p.length===7&&p[4]==='operations'&&method==='POST'&&p[6]==='handover'){
+      const b=await body(req);if(b.confirmed!==true)throw bad('Explicit sample handover required');
+      const [r]=await query('SELECT * FROM ops.record_agency_handover($1,$2,$3)',[owner,w.id,uuid(p[5])]);
+      return respond(res,200,agencyRecord(r));
+    }
+    if(p.length===5&&p[4]==='cash-count'&&method==='POST'){
+      const b=await body(req),key=text(req.headers['idempotency-key'],16,128);
+      if(typeof b.countedMinor!=='string'||!/^\\d{1,12}$/.test(b.countedMinor)||BigInt(b.countedMinor)>100000000000n)throw bad('Invalid sample cash count');
+      const [c]=await query('SELECT * FROM ops.record_agency_count($1,$2,$3,$4)',[owner,w.id,b.countedMinor,key]);
+      return respond(res,201,agencyCount(c));
     }
   }
   if(p[3]==='reports'&&p.length===5&&p[4]==='summary'&&method==='GET'&&w.kind==='BUSINESS'){
