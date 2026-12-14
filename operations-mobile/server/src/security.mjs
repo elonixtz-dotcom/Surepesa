@@ -24,3 +24,9 @@ export function parseMinor(value) {
   if(amount<10000n||amount>1000000000n) throw new Error('amount out of sandbox range');
   return amount.toString();
 }
+
+export function parseCashCountMinor(value) {
+  if(typeof value!=='string'||!/^\d{1,12}$/.test(value)||BigInt(value)>100000000000n)
+    throw new Error('Invalid sample cash count');
+  return BigInt(value).toString();
+}

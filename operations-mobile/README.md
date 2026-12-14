@@ -14,6 +14,9 @@ Wakala and Business are the approved direction; the mobile preview exposes norma
 ## Sample onboarding
 The preview now uses a three-step role selection, sample account selection and review flow. Selecting both opens a switchable pair of workspaces, with independent connected account sets. This is not real registration, authentication, KYC or provider account linking. The user must not enter real credentials. Sample state still lives in memory.
 
+## Mobile API transport
+The scoped OperationsApi client is implemented for workspace discovery, sample account registration, agency position/activity, simulated agency operations, cash reconciliation, business collections and financial outcomes. It requires an explicitly configured HTTPS sandbox origin and verified session callback; no default URL, credentials, or automatic mutation retries. Mock transport tests cover the contract. Current dashboards still use independent local sample state until secure authentication and a deployed sandbox API are available.
+
 ## Locked next scope
 New merchant/agent onboarding and authentication, access controls, multiple accounts per provider, verified balances and provider events, service-specific flows, authorization, reports, commissions, receipts, float supply/rebalancing and Assistant. Use the existing backend/Neon infrastructure only through approved sandbox resources and new scoped APIs. No mandatory personal wallet. Never collect provider PINs; do not infer permissions from phone numbers. Do not bring original Personal product features into V2. Preserve them only in their existing code. Personal app remains paused. Merchant and POS team work is independent.
 

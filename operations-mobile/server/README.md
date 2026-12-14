@@ -34,3 +34,6 @@ Apply 003_agency_operations.sql after 002; verify with 003_verify.sql. The sampl
 - POST /v1/workspaces/:id/agency/operations/:operationId/handover — confirmed: true; only after sample provider confirmation.
 - POST /v1/workspaces/:id/agency/cash-count — countedMinor and Idempotency-Key. Records expected and counted cash without changing balances.
 One unresolved operation per agency workspace; retries are scoped and idempotent. SEND/bills/airtime are cash-funded samples; no real customer identifiers, commissions, pooled balance or provider access. Runtime roles and secure identity setup remain pending. Mobile is not yet wired to these endpoints.
+
+## Mobile transport foundation
+The Flutter OperationsApi client defines authenticated scoped requests and same-origin public sample checkout. It requires HTTPS and explicit sandbox responses; mutations are never automatically retried. An uncertain outcome must be reconciled against the server before reuse of the original idempotency key. This client is not yet wired into sample dashboards. Verified sandbox identity, deployed HTTPS API, CORS or same-origin routing and least-privilege runtime DB role are required for connected testing. Cash-count minor-unit parsing has dedicated unit tests.

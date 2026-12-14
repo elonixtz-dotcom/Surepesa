@@ -1,7 +1,7 @@
 import http from 'node:http';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import pg from 'pg';
-import {methods,providers,uuidPattern,sandboxSubject,signLink,verifyLink,parseMinor} from './security.mjs';
+import {methods,providers,uuidPattern,sandboxSubject,signLink,verifyLink,parseMinor,parseCashCountMinor} from './security.mjs';
 
 const required=(key)=>{const value=process.env[key];if(!value)throw new Error('Missing '+key);return value;};
 if(required('OPS_MODE')!=='sandbox')throw new Error('Sandbox only');
@@ -120,8 +120,8 @@ async function route(req,res){
     }
     if(p.length===5&&p[4]==='cash-count'&&method==='POST'){
       const b=await body(req),key=text(req.headers['idempotency-key'],16,128);
-      if(typeof b.countedMinor!=='string'||!/^\\d{1,12}$/.test(b.countedMinor)||BigInt(b.countedMinor)>100000000000n)throw bad('Invalid sample cash count');
-      const [c]=await query('SELECT * FROM ops.record_agency_count($1,$2,$3,$4)',[owner,w.id,b.countedMinor,key]);
+      let counted;try{counted=parseCashCountMinor(b.countedMinor);}catch{throw bad('Invalid sample cash count');}
+      const [c]=await query('SELECT * FROM ops.record_agency_count($1,$2,$3,$4)',[owner,w.id,counted,key]);
       return respond(res,201,agencyCount(c));
     }
   }
