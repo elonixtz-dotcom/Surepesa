@@ -7,6 +7,8 @@ import '../widgets/common.dart';
 import '../widgets/solara.dart';
 import 'preview.dart';
 import 'connectivity.dart';
+import 'provider_connection.dart';
+import 'provider_connection_ui.dart';
 
 String _money(int value) => 'TZS ${NumberFormat.decimalPattern('en_US').format(value)}';
 String _status(PreviewEntry e) => switch(e.status) {
@@ -18,9 +20,12 @@ String _status(PreviewEntry e) => switch(e.status) {
 };
 
 class OperationsWorkspace extends StatefulWidget {
-  const OperationsWorkspace({super.key,required this.workspace,this.initialAgencyAccounts,this.initialBusinessAccounts});
+  const OperationsWorkspace({super.key,required this.workspace,this.initialAgencyAccounts,this.initialBusinessAccounts,
+    this.initialAgencyLinks,this.initialBusinessLinks,this.initialEnvironment=SampleEnvironment.withBundle});
   final WorkspaceType workspace;
   final Set<String>? initialAgencyAccounts,initialBusinessAccounts;
+  final Map<String,SampleProviderSnapshot>? initialAgencyLinks,initialBusinessLinks;
+  final SampleEnvironment initialEnvironment;
   @override
   State<OperationsWorkspace> createState() => _OperationsWorkspaceState();
 }
@@ -32,8 +37,19 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   @override
   void initState(){
     super.initState();
-    for(final a in agency.accounts){if(widget.initialAgencyAccounts!=null)a.connected=widget.initialAgencyAccounts!.contains(a.id);}
-    for(final a in business.accounts){if(widget.initialBusinessAccounts!=null)a.connected=widget.initialBusinessAccounts!.contains(a.id);}
+    _initializeLinks(agency,widget.initialAgencyAccounts,widget.initialAgencyLinks);
+    _initializeLinks(business,widget.initialBusinessAccounts,widget.initialBusinessLinks);
+    agency.environment=widget.initialEnvironment;
+    business.environment=widget.initialEnvironment;
+  }
+  void _initializeLinks(OperationsPreview scope,Set<String>? legacyIds,Map<String,SampleProviderSnapshot>? links){
+    for(final a in scope.accounts){
+      if(links!=null){
+        a.connected=false;
+        final snapshot=links[a.id];
+        if(snapshot!=null)scope.connectVerifiedSample(a.id,snapshot);
+      }else if(legacyIds!=null){a.connected=legacyIds.contains(a.id);}
+    }
   }
   OperationsPreview get data=>wakala?agency:business;
   int tab=0;
@@ -137,7 +153,28 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       children:OperationsPreview.providers.where((p)=>!scope.wakala||p!='Selcom').map((p)=>SimpleDialogOption(
         onPressed:()=>Navigator.pop(ctx,p),child:Text(p))).toList(),
     ));
-    if(mounted&&provider!=null)_mutate(()=>scope.addSampleAccount(provider));
+    if(!mounted||provider==null)return;
+    try{
+      final candidate=scope.sampleAccountCandidate(provider);
+      final snapshot=await showSampleProviderConnection(context,
+        fixture:scope.providerFixture(candidate),channel:()=>scope.channel);
+      if(mounted&&snapshot!=null)_mutate(()=>scope.addVerifiedSampleAccount(snapshot));
+    }catch(e){if(mounted)_message(e.toString());}
+  }
+  Future<void> _connectExisting(SampleAccount account)async{
+    final scope=data;
+    final result=await showSampleProviderConnection(context,
+      fixture:scope.providerFixture(account),channel:()=>scope.channel);
+    if(mounted&&result!=null)_mutate(()=>scope.connectVerifiedSample(account.id,result));
+  }
+  void _providerDetails(SampleAccount account){
+    final snapshot=account.providerSnapshot;
+    if(snapshot==null)return;
+    showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(account.provider+' · existing account'),
+      content:SingleChildScrollView(child:SampleProviderDetails(snapshot:snapshot)),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))],
+    ));
   }
 
   Future<void> _checkout(PreviewEntry e) async {
@@ -213,8 +250,11 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   Widget _accountTile(SampleAccount a,{bool toggle=false})=>Padding(padding:const EdgeInsets.only(bottom:8),
     child:SpCard(padding:const EdgeInsets.all(4),child:ListTile(
       leading:CircleAvatar(backgroundColor:colors[a.provider],child:Text(a.provider[0],style:const TextStyle(color:Colors.white))),
-      title:Text(a.provider),subtitle:Text('${a.label}${wakala&&a.balance<100000?' · Low float':''}'),
-      trailing:toggle?Switch(value:a.connected,onChanged:dataAvailable?(v)=>_mutate(()=>data.setConnected(a.id,v)):null):
+      title:Text(a.provider),subtitle:Text(a.label+(a.providerSnapshot!=null?' · Sample connected':'')+(wakala&&a.balance<100000?' · Low float':'')),
+      onTap:a.providerSnapshot!=null?()=>_providerDetails(a):null,
+      trailing:toggle?TextButton(
+        onPressed:!dataAvailable?null:a.connected?()=>_mutate(()=>data.setConnected(a.id,false)):()=>_connectExisting(a),
+        child:Text(a.connected?'Disconnect':'Connect')):
         Text(_money(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:13)),
     )));
 
@@ -283,8 +323,8 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
 
   List<Widget> _connections()=>[
     _heading('Connect financial services'),
-    const Text('Synthetic accounts only. Each line or merchant account is tracked separately; no real credentials or SIM PINs.'),
-    const SizedBox(height:12),FilledButton(onPressed:dataAvailable?_addAccount:null,child:const Text('Add sample account')),
+    const Text('Link existing synthetic accounts through sample provider authorization. Tap a connected account to see its imported sample profile and history. No real credentials or SIM PINs.'),
+    const SizedBox(height:12),FilledButton(onPressed:dataAvailable?_addAccount:null,child:const Text('Connect another account')),
     const SizedBox(height:12),...data.accounts.map((a)=>_accountTile(a,toggle:true)),
   ];
 

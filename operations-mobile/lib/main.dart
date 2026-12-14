@@ -5,6 +5,9 @@ import 'operations/api.dart';
 import 'operations/device_sessions.dart';
 import 'operations/browser_auth.dart';
 import 'operations/preview.dart';
+import 'operations/connectivity.dart';
+import 'operations/provider_connection.dart';
+import 'operations/provider_connection_ui.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
 
@@ -41,16 +44,19 @@ class _OperationsPreviewAppState extends State<OperationsPreviewApp> {
         : _setup == null
         ? _Welcome(onComplete: (value) => setState(() => _setup = value))
         : OperationsWorkspace(workspace: _setup!.workspace,
-          initialAgencyAccounts: _setup!.agency,
-          initialBusinessAccounts: _setup!.business),
+          initialAgencyLinks:_setup!.agency,
+          initialBusinessLinks:_setup!.business,
+          initialEnvironment:_setup!.environment),
   );
 }
 
 class _SampleSetup {
-  _SampleSetup(this.workspace,Set<String> agency,Set<String> business)
-    : agency=Set.unmodifiable(agency),business=Set.unmodifiable(business);
+  _SampleSetup(this.workspace,Map<String,SampleProviderSnapshot> agency,
+    Map<String,SampleProviderSnapshot> business,this.environment)
+    :agency=Map.unmodifiable(agency),business=Map.unmodifiable(business);
   final WorkspaceType workspace;
-  final Set<String> agency,business;
+  final Map<String,SampleProviderSnapshot> agency,business;
+  final SampleEnvironment environment;
 }
 
 class _Welcome extends StatefulWidget {
@@ -65,11 +71,12 @@ class _WelcomeState extends State<_Welcome> {
   WorkspaceType? selected;
   final agency=OperationsPreview();
   final business=OperationsPreview(wakala:false);
-  late final Set<String> agencyIds=agency.connected.map((a)=>a.id).toSet();
-  late final Set<String> businessIds=business.connected.map((a)=>a.id).toSet();
+  final Map<String,SampleProviderSnapshot> agencyLinks={},businessLinks={};
+  SampleEnvironment environment=SampleEnvironment.withBundle;
+  final DateTime startedAt=DateTime.now();
   bool get useAgency=>selected==WorkspaceType.wakala||selected==WorkspaceType.both;
   bool get useBusiness=>selected==WorkspaceType.business||selected==WorkspaceType.both;
-  bool get canContinue=>selected!=null&&(!useAgency||agencyIds.isNotEmpty)&&(!useBusiness||businessIds.isNotEmpty);
+  bool get canContinue=>selected!=null&&(!useAgency||agencyLinks.isNotEmpty)&&(!useBusiness||businessLinks.isNotEmpty);
   String get roleName=>switch(selected){
     WorkspaceType.wakala=>'Wakala',
     WorkspaceType.business=>'Business',
@@ -79,7 +86,7 @@ class _WelcomeState extends State<_Welcome> {
   void _next(){
     if(step==0&&selected!=null){setState(()=>step=1);return;}
     if(step==1&&canContinue){setState(()=>step=2);return;}
-    if(step==2&&canContinue)widget.onComplete(_SampleSetup(selected!,useAgency?agencyIds:<String>{},useBusiness?businessIds:<String>{}));
+    if(step==2&&canContinue)widget.onComplete(_SampleSetup(selected!,useAgency?agencyLinks:<String,SampleProviderSnapshot>{},useBusiness?businessLinks:<String,SampleProviderSnapshot>{},environment));
   }
   Widget _role(WorkspaceType type,IconData icon,String title,String subtitle)=>Padding(
     padding:const EdgeInsets.only(bottom:12),
@@ -90,29 +97,41 @@ class _WelcomeState extends State<_Welcome> {
         color:selected==type?SpColors.teal:SpColors.inkMuted),
     )),
   );
-  List<Widget> _accounts(OperationsPreview scope,Set<String> ids,String heading)=>[
+  Future<void> _connect(OperationsPreview scope,SampleAccount account,Map<String,SampleProviderSnapshot> links)async{
+    final result=await showSampleProviderConnection(context,fixture:scope.providerFixture(account),channel:()=>environment.channel);
+    if(mounted&&result!=null)setState(()=>links[account.id]=result);
+  }
+  List<Widget> _accounts(OperationsPreview scope,Map<String,SampleProviderSnapshot> links,String heading)=>[
     const SizedBox(height:20),
     Text(heading,style:Theme.of(context).textTheme.titleLarge),
     const SizedBox(height:8),
     SpCard(child:Column(children:[
-      for(final account in scope.accounts)
-        CheckboxListTile(contentPadding:EdgeInsets.zero,
-          value:ids.contains(account.id),
-          title:Text(account.provider),subtitle:Text(account.label),
-          controlAffinity:ListTileControlAffinity.trailing,
-          onChanged:(value)=>setState((){if(value==true){ids.add(account.id);}else{ids.remove(account.id);}})),
+      for(final a in scope.accounts)ListTile(
+        contentPadding:EdgeInsets.zero,
+        leading:Icon(links.containsKey(a.id)?Icons.check_circle_outline:Icons.account_balance_wallet_outlined,
+          color:links.containsKey(a.id)?SpColors.positive:SpColors.inkMuted),
+        title:Text(a.provider),subtitle:Text(a.label),
+        trailing:TextButton(
+          onPressed:links.containsKey(a.id)?()=>setState(()=>links.remove(a.id)):
+            (environment.channel?.carriesHttps??false)?()=>_connect(scope,a,links):null,
+          child:Text(links.containsKey(a.id)?'Remove':'Connect')),
+      ),
     ])),
-    if(ids.isEmpty)const Padding(padding:EdgeInsets.only(top:8),child:Text('Choose at least one sample account.',style:TextStyle(color:SpColors.warning))),
+    if(links.isEmpty)const Padding(padding:EdgeInsets.only(top:8),
+      child:Text('Connect at least one existing sample account.',style:TextStyle(color:SpColors.warning))),
   ];
-  Widget _summary(String title,OperationsPreview scope,Set<String> ids)=>SpCard(child:Column(
+  Widget _summary(String title,Map<String,SampleProviderSnapshot> links)=>SpCard(child:Column(
     crossAxisAlignment:CrossAxisAlignment.start,children:[
       Text(title,style:Theme.of(context).textTheme.titleMedium),
-      const SizedBox(height:8),
-      for(final a in scope.accounts.where((a)=>ids.contains(a.id)))
-        Padding(padding:const EdgeInsets.symmetric(vertical:5),child:Row(children:[
-          const Icon(Icons.check_circle_outline,size:18,color:SpColors.positive),
-          const SizedBox(width:8),Expanded(child:Text('${a.provider} · ${a.label}')),
-        ])),
+      for(final snapshot in links.values)...[
+        const SizedBox(height:12),
+        Row(children:[
+          const Icon(Icons.check_circle_outline,color:SpColors.positive,size:18),
+          const SizedBox(width:8),
+          Expanded(child:Text(snapshot.fixture.provider+' · '+snapshot.fixture.label)),
+        ]),
+        SampleProviderDetails(snapshot:snapshot),
+      ],
     ],
   ));
   @override
@@ -143,22 +162,30 @@ class _WelcomeState extends State<_Welcome> {
               _role(WorkspaceType.both,Icons.dashboard_rounded,'I do both','Two separate workspaces in one app'),
             ],
             if(step==1)...[
-              Text('Set up your workspaces',style:Theme.of(context).textTheme.headlineMedium),
+              Text('Connect existing accounts',style:Theme.of(context).textTheme.headlineMedium),
               const SizedBox(height:10),
-              const Text('Choose synthetic accounts for each workspace. You can change them later in Connect. No real accounts are linked.'),
-              if(useAgency)..._accounts(agency,agencyIds,'Wakala accounts'),
-              if(useBusiness)..._accounts(business,businessIds,'Business accounts'),
+              const Text('Use your existing phone and account. Try one provider first; add the rest when you need them. No real credentials in this preview.'),
+              const SizedBox(height:12),
+              Text('Test connection environment',style:Theme.of(context).textTheme.titleSmall),
+              DropdownButton<SampleEnvironment>(value:environment,isExpanded:true,
+                items:SampleEnvironment.values.map((v)=>DropdownMenuItem(value:v,child:Text(v.label))).toList(),
+                onChanged:(v){if(v!=null)setState(()=>environment=v);}),
+              if(!(environment.channel?.carriesHttps??false))
+                const Text('Initial sample linking requires data or zero-rated data. USSD transactions are separate from enrollment.',style:TextStyle(color:SpColors.warning,fontSize:12)),
+              if(useAgency)..._accounts(agency,agencyLinks,'Wakala accounts'),
+              if(useBusiness)..._accounts(business,businessLinks,'Business accounts'),
             ],
             if(step==2)...[
-              Text('Review your setup',style:Theme.of(context).textTheme.headlineMedium),
+              Text('You’re ready to try SurePesa',style:Theme.of(context).textTheme.headlineMedium),
               const SizedBox(height:10),
               Text(roleName,style:Theme.of(context).textTheme.titleLarge),
               const SizedBox(height:16),
-              if(useAgency)...[_summary('Wakala',agency,agencyIds),const SizedBox(height:12)],
-              if(useBusiness)...[_summary('Business',business,businessIds),const SizedBox(height:12)],
+              if(useAgency)...[_summary('Wakala',agencyLinks),const SizedBox(height:12)],
+              if(useBusiness)...[_summary('Business',businessLinks),const SizedBox(height:12)],
               if(selected==WorkspaceType.both)const Text('Switch between workspaces from your dashboard. Their balances and transaction histories remain separate.'),
               const SizedBox(height:12),
-              const Text('This opens a local sample workspace, not a verified account. Real sign-in, registration, identity checks and provider authorization are not connected.'),
+              Text('Sample setup elapsed: '+DateTime.now().difference(startedAt).inSeconds.toString()+' seconds. The 5–10 minute live onboarding goal still needs field validation.'),
+              const Text('Sample verification only. Real sign-in, KYC, provider authorization and synchronization have not been exercised against live providers.'),
             ],
           ],
         )),

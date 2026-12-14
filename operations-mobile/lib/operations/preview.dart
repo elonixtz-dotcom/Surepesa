@@ -1,5 +1,6 @@
 /// In-memory, synthetic operations only. No provider calls or actual financial ledger.
 import 'connectivity.dart';
+import 'provider_connection.dart';
 enum Service {
   cashIn('Cash in'), cashOut('Cash out'), send('Send money'),
   electricity('Electricity'), school('School fees'), bill('Bill payment'),
@@ -21,6 +22,7 @@ class SampleAccount {
   final String id, provider, label;
   int balance;
   bool connected;
+  SampleProviderSnapshot? providerSnapshot;
 }
 
 class PreviewEntry {
@@ -128,8 +130,43 @@ class OperationsPreview {
     final a=account(id);
     if (entries.any((e)=>e.accountId==id && e.open)) throw StateError('Resolve pending activity for this account first.');
     a.connected=value;
+    if(!value)a.providerSnapshot=null;
   }
 
+  SampleProviderFixture providerFixture(SampleAccount a)=>SampleProviderFixture(
+    accountId:a.id,provider:a.provider,label:a.label,wakala:wakala,floatTzs:wakala?a.balance:null);
+
+  void connectVerifiedSample(String id,SampleProviderSnapshot snapshot){
+    _requireData();
+    final a=account(id);
+    if(!snapshot.matches(accountId:id,provider:a.provider,wakala:wakala)){
+      throw StateError('Sample provider profile does not match the workspace account.');
+    }
+    if(entries.any((e)=>e.accountId==id&&e.open))throw StateError('Resolve pending activity first.');
+    // Historical import does not reset balances or create transactions.
+    a.providerSnapshot=snapshot;
+    a.connected=true;
+  }
+
+  SampleAccount sampleAccountCandidate(String provider){
+    _requireData();
+    if(!providers.contains(provider)||(wakala&&provider=='Selcom'))throw StateError('Unsupported sample provider.');
+    return SampleAccount((wakala?'WK':'BZ')+'-'+_nextAccount.toString(),provider,'Sample account '+_nextAccount.toString(),0,connected:false);
+  }
+
+  SampleAccount addVerifiedSampleAccount(SampleProviderSnapshot snapshot){
+    final a=sampleAccountCandidate(snapshot.fixture.provider);
+    if(!snapshot.matches(accountId:a.id,provider:a.provider,wakala:wakala)){
+      throw StateError('Sample account authorization does not match this workspace.');
+    }
+    a.providerSnapshot=snapshot;
+    a.connected=true;
+    accounts.add(a);
+    _nextAccount++;
+    return a;
+  }
+
+  /// Fixture helper used by unit tests, not the interactive linking flow.
   SampleAccount addSampleAccount(String provider) {
     _requireData();
     if (!providers.contains(provider) || (wakala && provider=='Selcom')) throw StateError('Unsupported sample provider for this workspace.');
