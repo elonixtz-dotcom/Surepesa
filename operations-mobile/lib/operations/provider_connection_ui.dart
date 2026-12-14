@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../core/theme.dart';
 import 'connectivity.dart';
 import 'provider_connection.dart';
+import 'provider_mark.dart';
 
 Future<SampleProviderSnapshot?> showSampleProviderConnection(BuildContext context,{
   required SampleProviderFixture fixture,required TransactionChannel? Function() channel,
@@ -49,10 +50,10 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
   Widget build(BuildContext context){
     final snapshot=_flow.snapshot;
     return AlertDialog(
-      title:Text(widget.fixture.provider+' · connect existing account'),
+      title:Row(children:[ProviderMark(widget.fixture.provider,width:62,height:42),const SizedBox(width:10),Expanded(child:Text('Connect '+widget.fixture.provider))]),
       content:SizedBox(width:400,child:SingleChildScrollView(child:Column(
         crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
-          const Text('SANDBOX · No real account or provider credentials',style:TextStyle(color:SpColors.warning,fontSize:12,fontWeight:FontWeight.w700)),
+          const Text('Test authorization · never enter provider credentials',style:TextStyle(color:SpColors.warning,fontSize:11)),
           const SizedBox(height:12),
           Text(widget.fixture.label,style:Theme.of(context).textTheme.titleMedium),
           Text(widget.fixture.wakala?'Wakala workspace':'Business workspace'),
@@ -66,7 +67,10 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
               const SizedBox(height:10),Text(_message),
             ])),
           if(snapshot!=null)...[
-            const SizedBox(height:16),SampleProviderDetails(snapshot:snapshot),
+            const SizedBox(height:12),
+            Text('Account connected',style:Theme.of(context).textTheme.titleMedium),
+            if(snapshot.fixture.floatTzs!=null)Text('Opening test float: '+_tzs(snapshot.fixture.floatTzs!)),
+            Text('Profile and history available in Accounts.',style:const TextStyle(color:SpColors.ink2,fontSize:12)),
           ]else if(!_busy)...[
             const SizedBox(height:12),
             ExpansionTile(tilePadding:EdgeInsets.zero,title:const Text('Test provider response',style:TextStyle(fontSize:13)),
@@ -78,7 +82,7 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
       ))),
       actions:[
         TextButton(onPressed:_busy?null:()=>Navigator.pop(context),child:const Text('Cancel')),
-        if(snapshot!=null)FilledButton(onPressed:()=>Navigator.pop(context,snapshot),child:const Text('Finish connection'))
+        if(snapshot!=null)FilledButton(onPressed:()=>Navigator.pop(context,snapshot),child:const Text('Continue to workspace'))
         else FilledButton(onPressed:_flow.canAuthorize?_connect:null,
           child:Text(_flow.stage==ProviderLinkStage.authorization?'Authorize sample account':'Retry sample verification')),
       ],

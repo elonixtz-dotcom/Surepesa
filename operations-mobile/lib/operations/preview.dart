@@ -27,7 +27,7 @@ class SampleAccount {
 
 class PreviewEntry {
   PreviewEntry(this.id,this.service,this.accountId,this.provider,this.amount,this.reference,
-    {required this.status,this.payerMethod,required this.createdVia}):lastChannel=createdVia;
+    {required this.status,this.payerMethod,this.customerRef,required this.createdVia}):lastChannel=createdVia;
   final String id, accountId, provider, reference;
   final Service service;
   final int amount;
@@ -36,6 +36,7 @@ class PreviewEntry {
   final DateTime createdAt = DateTime.now();
   PreviewStatus status;
   String? payerMethod;
+  final String? customerRef;
   bool settled = false;
   bool refunded = false;
   bool get open => status == PreviewStatus.created || status == PreviewStatus.pending || status == PreviewStatus.confirmed;
@@ -176,14 +177,14 @@ class OperationsPreview {
     return a;
   }
 
-  PreviewEntry start(Service service,String accountId,int amount,String reference,{String? payerMethod,String? requestKey}) {
+  PreviewEntry start(Service service,String accountId,int amount,String reference,{String? payerMethod,String? requestKey,String? customerRef}) {
     _requireOnline();
     if(requestKey!=null){
       if(!RegExp(r'^[A-Za-z0-9_-]{16,128}$').hasMatch(requestKey))throw ArgumentError('Invalid sample request key');
       final previous=_requestEntries[requestKey];
       if(previous!=null){
         if(previous.service!=service||previous.accountId!=accountId||previous.amount!=amount||
-          previous.reference!=reference.trim()||(service==Service.refill&&previous.payerMethod!=payerMethod)){
+          previous.reference!=reference.trim()||previous.customerRef!=customerRef||(service==Service.refill&&previous.payerMethod!=payerMethod)){
           throw StateError('Original request key has different arguments.');
         }
         return previous;
@@ -196,12 +197,13 @@ class OperationsPreview {
     if (wakala && unresolved) throw StateError('Resolve the current agency operation first.');
     if (amount<100 || amount>10000000) throw StateError('Enter TZS 100 to 10,000,000.');
     if (reference.trim().isEmpty || reference.length>40) throw StateError('Enter a sample reference.');
+    if(customerRef!=null&&!RegExp(r'^SAMPLE-[A-Za-z0-9-]{1,30}$').hasMatch(customerRef))throw StateError('Use a synthetic customer reference.');
     if (service==Service.cashOut && cash<amount) throw StateError('Insufficient physical cash.');
     if (service==Service.refill && (refillReserve<amount || !refillSources.contains(payerMethod))) throw StateError('Select a sample supplier and available funding reserve.');
     if (wakala && service!=Service.cashOut && service!=Service.refill && a.balance<amount) throw StateError('Insufficient electronic float.');
     if (service==Service.external) throw StateError('External collections require a distinct sample provider event.');
     final e=PreviewEntry('TEST-${wakala?'WK':'BZ'}-${_next++}',service,accountId,a.provider,amount,reference.trim(),
-      status:service.checkout?PreviewStatus.created:PreviewStatus.pending,payerMethod:payerMethod,createdVia:channel!);
+      status:service.checkout?PreviewStatus.created:PreviewStatus.pending,payerMethod:payerMethod,customerRef:customerRef,createdVia:channel!);
     entries.insert(0,e);
     if(requestKey!=null)_requestEntries[requestKey]=e;
     return e;

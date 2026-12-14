@@ -4,11 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
-import '../widgets/solara.dart';
 import 'preview.dart';
 import 'connectivity.dart';
 import 'provider_connection.dart';
 import 'provider_connection_ui.dart';
+import 'provider_mark.dart';
 
 String _money(int value) => 'TZS ${NumberFormat.decimalPattern('en_US').format(value)}';
 String _status(PreviewEntry e) => switch(e.status) {
@@ -54,24 +54,38 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   OperationsPreview get data=>wakala?agency:business;
   int tab=0;
   bool onlyOpen=false;
+  String? _focusedAccountId;
+  _TestOutcome _testOutcome=_TestOutcome.approved;
+  bool _submitting=false;
+  SampleAccount? get focused=>data.connected.where((a)=>a.id==_focusedAccountId).firstOrNull;
+  Iterable<PreviewEntry> get scopedEntries=>data.entries.where((e)=>focused==null||e.accountId==focused!.id);
+  void _selectTab(int value)=>setState((){tab=value;if(value>=2)_focusedAccountId=null;});
+  void _focusAccount(SampleAccount a)=>setState((){_focusedAccountId=a.id;tab=0;onlyOpen=false;});
   bool get online=>data.online;
   bool get dataAvailable=>data.dataAvailable;
   void _setConnectivity(SampleEnvironment value)=>setState((){agency.environment=value;business.environment=value;});
-  Widget _networkCard()=>SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    Row(children:[
-      Icon(online?Icons.network_check:Icons.signal_cellular_off,color:online?SpColors.teal:SpColors.warning),
-      const SizedBox(width:8),
-      Expanded(child:Text(data.channel?.label??'No transaction route',style:const TextStyle(fontWeight:FontWeight.w800))),
-    ]),
-    const SizedBox(height:8),
-    const Text('Test connectivity · simulation',style:TextStyle(fontSize:12,color:SpColors.ink2)),
-    DropdownButton<SampleEnvironment>(value:data.environment,isExpanded:true,
-      items:SampleEnvironment.values.map((e)=>DropdownMenuItem(value:e,child:Text(e.label))).toList(),
-      onChanged:(v){if(v!=null)_setConnectivity(v);}),
-    Text(data.environment.description,style:const TextStyle(fontSize:12)),
-    if(!online)const Text('Sample records only. No new transactions.',style:TextStyle(color:SpColors.warning,fontSize:12)),
-    if(data.channel==TransactionChannel.ussd)const Text('USSD sample menu: QR, card entry and account linking need data.',style:TextStyle(fontSize:12)),
-  ]));
+  Future<void> _testControls()async{
+    await showModalBottomSheet<void>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>
+      SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(20,0,20,20),child:Column(
+        mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Text('Preview controls',style:Theme.of(ctx).textTheme.titleLarge),
+          const Text('Synthetic data only. No real provider requests or SMS.'),
+          const SizedBox(height:12),
+          DropdownButtonFormField<SampleEnvironment>(initialValue:data.environment,isExpanded:true,
+            decoration:const InputDecoration(labelText:'Network environment'),
+            items:SampleEnvironment.values.map((v)=>DropdownMenuItem(value:v,child:Text(v.label))).toList(),
+            onChanged:(v){if(v!=null){_setConnectivity(v);refresh((){});}}),
+          const SizedBox(height:12),
+          Text(data.environment.description,style:const TextStyle(fontSize:12)),
+          const SizedBox(height:12),
+          DropdownButtonFormField<_TestOutcome>(initialValue:_testOutcome,isExpanded:true,
+            decoration:const InputDecoration(labelText:'Next agency provider response'),
+            items:_TestOutcome.values.map((v)=>DropdownMenuItem(value:v,child:Text(v.label))).toList(),
+            onChanged:(v){if(v!=null){setState(()=>_testOutcome=v);refresh((){});}}),
+          const SizedBox(height:12),
+          FilledButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Done')),
+        ])))));
+  }
   Future<void> _safety() async {
     await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('Account & device safety'),
@@ -99,11 +113,6 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Simulate full refund?'),content:Text('Refund ${_money(e.amount)} for ${e.reference}. No money moves. Only unsettled sample payments are eligible.'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Simulate refund'))]));
     if(mounted&&approved==true)_mutate(()=>scope.refundSample(e));
   }
-  static const colors=<String,Color>{
-    'M-Pesa':Color(0xFFC92439),'Mixx by Yas':Color(0xFF245DBD),
-    'Airtel Money':Color(0xFFE22E35),'HaloPesa':Color(0xFFB27A00),
-    'CRDB':Color(0xFF14784A),'NBC':Color(0xFF2356A4),'NMB':Color(0xFF1686C2),'Selcom':Color(0xFF8556C7),
-  };
   static const icons=<Service,IconData>{
     Service.cashIn:Icons.south_west_rounded,Service.cashOut:Icons.north_east_rounded,
     Service.send:Icons.send_rounded,Service.electricity:Icons.bolt_rounded,
@@ -121,7 +130,8 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   }
   Future<void> _open(Service service,{String? preferred}) async {
     final scope=data;
-    if(!scope.supports(service)){_message('This sample service is unavailable on the selected route.');return;}
+    if(_submitting)return;
+    if(!scope.supports(service)){_message('Service unavailable on this route.');return;}
     if ((scope.wakala && scope.unresolved) || scope.connected.isEmpty) {
       _message('Resolve pending agency activity or connect a sample account first.');
       return;
@@ -129,29 +139,63 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     final random=Random.secure();
     final requestKey=List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
     final result=await Navigator.of(context).push<_Draft>(MaterialPageRoute(
-      builder:(_)=>_OperationForm(service:service,data:scope,preferred:preferred)));
-    if(!mounted || result==null)return;
-    try {
+      builder:(_)=>_OperationForm(service:service,data:scope,preferred:preferred??focused?.id)));
+    if(!mounted||result==null||_submitting)return;
+    PreviewEntry? entry;
+    try{
       setState((){
-        if(service==Service.external) {
-          if(!scope.recordExternalSample(result.accountId,result.amount,result.reference)) {
-            throw StateError('This sample provider reference was already recorded.');
+        _submitting=true;
+        if(service==Service.external){
+          if(!scope.recordExternalSample(result.accountId,result.amount,result.reference)){
+            throw StateError('This provider reference was already recorded.');
           }
-        } else {
-          scope.start(service,result.accountId,result.amount,result.reference,payerMethod:result.method,requestKey:requestKey);
+          entry=scope.entries.first;
+        }else{
+          entry=scope.start(service,result.accountId,result.amount,result.reference,
+            payerMethod:result.method,requestKey:requestKey,customerRef:result.customerRef);
         }
-        tab=1;onlyOpen=false;
       });
-      _message(service==Service.external?'Sample provider event recorded.':'Sample payment instruction created.');
-    } catch(e){_message(e.toString());}
+      final record=entry!;
+      if(scope.wakala){
+        // The only automatic resolution is this explicit, local test fixture.
+        // A real provider will answer asynchronously; no timeout is success.
+        final response=_testOutcome;
+        final finished=await showDialog<bool>(context:context,barrierDismissible:false,
+          builder:(_)=>_ProviderProcessing(provider:record.provider));
+        if(!mounted)return;
+        if(finished==true&&response!=_TestOutcome.pending){
+          setState(()=>scope.resolve(record,response==_TestOutcome.approved));
+        }
+        if(record.status==PreviewStatus.confirmed){
+          final handover=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+            title:const Text('Cash handover'),
+            content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+              const Icon(Icons.check_circle_outline,color:SpColors.positive,size:40),
+              const SizedBox(height:10),Text(_money(record.amount),style:moneyStyle(size:28)),
+              const Text('Test provider confirmed. Hand over cash only after a real provider confirms.'),
+              const SizedBox(height:8),const Text('Record handover in this preview?'),
+            ]),
+            actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Later')),
+              FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Record handover'))]));
+          if(!mounted)return;
+          if(handover==true)setState(()=>scope.recordCash(record));
+        }
+        if(mounted)_receipt(record);
+      }else{
+        setState((){tab=1;onlyOpen=false;});
+        if(service==Service.external)_receipt(record);
+        else _message('Payment request created.');
+      }
+    }catch(e){if(mounted){_message(e.toString());if(entry!=null)setState(()=>tab=1);}}
+    finally{if(mounted)setState(()=>_submitting=false);}
   }
 
   Future<void> _addAccount() async {
     final scope=data;
     final provider=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(
-      title:const Text('Add sample account'),
+      title:const Text('Connect a provider'),
       children:OperationsPreview.providers.where((p)=>!scope.wakala||p!='Selcom').map((p)=>SimpleDialogOption(
-        onPressed:()=>Navigator.pop(ctx,p),child:Text(p))).toList(),
+        onPressed:()=>Navigator.pop(ctx,p),child:Row(children:[ProviderMark(p),const SizedBox(width:10),Expanded(child:Text(p))]))).toList(),
     ));
     if(!mounted||provider==null)return;
     try{
@@ -195,122 +239,190 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
 
   void _receipt(PreviewEntry e) {
     showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
-      title:const Text('Sample payment record'),
+      title:const Text('Transaction details'),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(_money(e.amount),style:moneyStyle(size:28)),
         const SizedBox(height:8),Text(_status(e)),Text(e.service.label),
         Text('Provider: ${e.provider}'),Text('Account: ${data.account(e.accountId).label}'),
         if(e.payerMethod!=null)Text('Method/source: ${e.payerMethod}'),
         if(e.service.business)Text(e.refunded?'Refunded (sample)':e.settled?'Settled (sample)':'Not settled'),
-        Text('Reference: ${e.reference}'),Text('Record: ${e.id}'),
+        Text('Reference: ${e.reference}'),Text('Receipt: ${e.id}'),
+        if(e.customerRef!=null)Text('Customer: ${e.customerRef}'),
         Text(DateFormat('dd MMM yyyy HH:mm').format(e.createdAt)),
         const SizedBox(height:12),
-        const Text('SANDBOX. Not proof of payment or a real receipt.'),
+        if(e.status==PreviewStatus.completed)...[
+          const Divider(height:24),
+          const Text('Receipt messages',style:TextStyle(fontWeight:FontWeight.w800)),
+          const SizedBox(height:6),
+          Text('Agent preview: '+e.service.label+' '+_money(e.amount)+' · '+e.id),
+          if(e.customerRef!=null)Text('Customer preview: '+e.service.label+' '+_money(e.amount)+' · '+e.id),
+          const SizedBox(height:6),
+          const Text('Message previews only. No SMS sent.',style:TextStyle(color:SpColors.ink2,fontSize:12)),
+        ],
+        const SizedBox(height:8),
+        const Text('Test record · not proof of payment.',style:TextStyle(color:SpColors.warning,fontSize:12)),
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))],
     ));
   }
 
   @override
-  Widget build(BuildContext context)=>GradientBackground(child:Scaffold(
-    appBar:AppBar(title:const SurePesaLogo(onDark:true,size:24),actions:[
-      IconButton(tooltip:'Account & device safety',onPressed:_safety,icon:const Icon(Icons.shield_outlined)),
-      IconButton(tooltip:'Activity inbox (${data.pendingCount} open)',onPressed:()=>setState(()=>tab=1),icon:const Icon(Icons.notifications_none_rounded))
+  Widget build(BuildContext context)=>Scaffold(
+    backgroundColor:SpColors.ground,
+    appBar:AppBar(toolbarHeight:50,title:const SurePesaLogo(onDark:true,size:24),actions:[
+      IconButton(tooltip:'Preview controls · '+(data.channel?.label??'No network'),onPressed:_submitting?null:_testControls,
+        icon:Icon(online?Icons.signal_cellular_alt_rounded:Icons.signal_cellular_off)),
+      IconButton(tooltip:'Activity inbox',onPressed:()=>_selectTab(1),icon:const Icon(Icons.notifications_none_rounded)),
+      PopupMenuButton<String>(onSelected:(v){
+        if(v=='safety')_safety();
+        if(v=='test')_testControls();
+      },itemBuilder:(_)=>const [
+        PopupMenuItem(value:'safety',child:Text('Account & device safety')),
+        PopupMenuItem(value:'test',child:Text('Preview controls')),
+      ]),
     ]),
     body:SafeArea(top:false,child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:650),
-      child:ListView(padding:const EdgeInsets.fromLTRB(16,16,16,24),children:[
-        const Text('SANDBOX PREVIEW · Sample data only. No real payments or account connections.',style:TextStyle(color:SpColors.warning,fontWeight:FontWeight.w600,fontSize:12)),
-        const SizedBox(height:8),_networkCard(),
-        const SizedBox(height:12),
-        if(widget.workspace==WorkspaceType.both)
+      child:ListView(key:ValueKey((wakala,tab,_focusedAccountId)),padding:const EdgeInsets.fromLTRB(14,12,14,16),children:[
+        if(widget.workspace==WorkspaceType.both&&tab==0)...[
           SegmentedButton<bool>(segments:const [
-            ButtonSegment(value:false,label:Text('Business'),icon:Icon(Icons.storefront_rounded)),
-            ButtonSegment(value:true,label:Text('Wakala'),icon:Icon(Icons.point_of_sale_rounded)),
-          ],selected:{wakala},onSelectionChanged:(v)=>setState((){wakala=v.first;tab=0;onlyOpen=false;}))
-        else Text(wakala?'Wakala workspace':'Business workspace',style:Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height:16),
+            ButtonSegment(value:true,label:Text('Wakala')),
+            ButtonSegment(value:false,label:Text('Business')),
+          ],selected:{wakala},onSelectionChanged:_submitting?null:(v)=>setState((){
+            wakala=v.first;tab=0;onlyOpen=false;_focusedAccountId=null;})),
+          const SizedBox(height:10),
+        ],
+        if(!online)const Padding(padding:EdgeInsets.only(bottom:8),
+          child:InfoNotice(text:'No network · Transactions paused',tone:PillTone.warning)),
         if(tab==0)..._home(),
         if(tab==1)..._activity(),
         if(tab==2)..._connections(),
         if(tab==3)..._reports(),
-        if(tab==4)..._assistant(),
       ])))),
-    bottomNavigationBar:NavigationBar(selectedIndex:tab,onDestinationSelected:(v)=>setState(()=>tab=v),
+    bottomNavigationBar:NavigationBar(height:64,selectedIndex:tab,onDestinationSelected:_submitting?null:_selectTab,
+      backgroundColor:Colors.white,indicatorColor:SpColors.mint,
       destinations:const [
-        NavigationDestination(icon:Icon(Icons.home_outlined),label:'Home'),
+        NavigationDestination(icon:Icon(Icons.home_outlined),selectedIcon:Icon(Icons.home_rounded),label:'Home'),
         NavigationDestination(icon:Icon(Icons.receipt_long_outlined),label:'Activity'),
-        NavigationDestination(icon:Icon(Icons.hub_outlined),label:'Connect'),
+        NavigationDestination(icon:Icon(Icons.account_balance_wallet_outlined),label:'Accounts'),
         NavigationDestination(icon:Icon(Icons.bar_chart_rounded),label:'Reports'),
-        NavigationDestination(icon:Icon(Icons.auto_awesome_outlined),label:'Assistant'),
       ]),
-  ));
+  );
 
-  Widget _heading(String text)=>Padding(padding:const EdgeInsets.fromLTRB(0,18,0,8),child:Text(text,
-    style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800)));
-  Widget _accountTile(SampleAccount a,{bool toggle=false})=>Padding(padding:const EdgeInsets.only(bottom:8),
-    child:SpCard(padding:const EdgeInsets.all(4),child:ListTile(
-      leading:CircleAvatar(backgroundColor:colors[a.provider],child:Text(a.provider[0],style:const TextStyle(color:Colors.white))),
-      title:Text(a.provider),subtitle:Text(a.label+(a.providerSnapshot!=null?' · Sample connected':'')+(wakala&&a.balance<100000?' · Low float':'')),
-      onTap:a.providerSnapshot!=null?()=>_providerDetails(a):null,
-      trailing:toggle?TextButton(
-        onPressed:!dataAvailable?null:a.connected?()=>_mutate(()=>data.setConnected(a.id,false)):()=>_connectExisting(a),
-        child:Text(a.connected?'Disconnect':'Connect')):
-        Text(_money(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:13)),
-    )));
-
-  List<Widget> _home()=>[
-    SolaraHero(padding:const EdgeInsets.all(12),child:Container(padding:const EdgeInsets.all(22),decoration:BoxDecoration(
-      gradient:SpColors.brandGradient,borderRadius:BorderRadius.circular(SpRadii.hero)),child:Column(
-        crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(wakala?'Connected electronic float':'Sample confirmed collections',style:const TextStyle(color:Colors.white)),
-          const SizedBox(height:8),Text(_money(wakala?data.totalFloat:data.collected),style:moneyStyle(size:31,color:Colors.white)),
-          const SizedBox(height:16),Text(wakala?'Recorded physical cash · ${_money(data.cash)}':'Across providers · Not a SUREPESA wallet balance',
-            style:const TextStyle(color:Colors.white,fontWeight:FontWeight.w600)),
-        ]))),
-    _heading(wakala?'Agency services':'Accept payments'),
-    GridView.count(crossAxisCount:3,shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),childAspectRatio:1.05,crossAxisSpacing:9,mainAxisSpacing:9,
-      children:services.map((s)=>SpCard(padding:const EdgeInsets.all(8),onTap:data.supports(s)?()=>_open(s):null,child:Column(
-        mainAxisAlignment:MainAxisAlignment.center,children:[
-          Icon(icons[s],color:data.supports(s)?SpColors.teal:SpColors.inkMuted,size:26),const SizedBox(height:8),
-          Text(s.label,textAlign:TextAlign.center,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w700)),
-        ]))).toList()),
-    _heading(wakala?'Agency accounts':'Collection channels'),
-    ...data.connected.map((a)=>_accountTile(a)),
-    _heading('Latest activity'),
-    if(data.entries.isEmpty)const SpCard(child:Text('No sample activity yet.'))
-    else ...data.entries.take(3).map(_entryCard),
-  ];
+  Widget _heading(String title)=>Padding(padding:const EdgeInsets.fromLTRB(0,14,0,6),
+    child:Text(title,style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w800)));
+  Widget _panel(Widget child,{EdgeInsetsGeometry padding=const EdgeInsets.all(12),VoidCallback? onTap})=>
+    Material(color:Colors.white,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14),
+      side:const BorderSide(color:SpColors.line)),clipBehavior:Clip.antiAlias,
+      child:InkWell(onTap:onTap,child:Padding(padding:padding,child:child)));
+  Widget _accountTile(SampleAccount a,{bool toggle=false})=>Padding(padding:const EdgeInsets.only(bottom:6),
+    child:_panel(Row(children:[
+      ProviderMark(a.provider),const SizedBox(width:10),
+      Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(a.provider,style:const TextStyle(fontWeight:FontWeight.w800,fontSize:13)),
+        Text(a.label,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
+        if(wakala&&a.connected&&a.balance<100000)const Text('Low float',style:TextStyle(color:SpColors.warning,fontSize:10)),
+      ])),
+      if(toggle)TextButton(onPressed:!dataAvailable?null:a.connected?()=>_mutate(()=>data.setConnected(a.id,false)):()=>_connectExisting(a),
+        child:Text(a.connected?'Disconnect':'Connect',style:const TextStyle(fontSize:12)))
+      else ...[Text(_money(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:12)),
+        const SizedBox(width:3),const Icon(Icons.chevron_right,size:17,color:SpColors.inkMuted)],
+    ]),padding:const EdgeInsets.symmetric(horizontal:10,vertical:10),
+      onTap:a.connected?()=>_focusAccount(a):toggle&&dataAvailable?()=>_connectExisting(a):null));
+  Widget _accountStrip()=>SizedBox(height:88,child:ListView.separated(scrollDirection:Axis.horizontal,
+    itemCount:data.connected.length,separatorBuilder:(_,__)=>const SizedBox(width:8),
+    itemBuilder:(_,i){final a=data.connected.elementAt(i);return SizedBox(width:136,child:_panel(
+      Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisAlignment:MainAxisAlignment.center,children:[
+        Row(children:[ProviderMark(a.provider,width:48,height:28),const Spacer(),const Icon(Icons.chevron_right,size:16,color:SpColors.inkMuted)]),
+        const SizedBox(height:5),
+        Text(a.provider,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
+        FittedBox(fit:BoxFit.scaleDown,alignment:Alignment.centerLeft,
+          child:Text(_money(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:14))),
+      ]),padding:const EdgeInsets.symmetric(horizontal:10,vertical:7),onTap:()=>_focusAccount(a)));}));
+  Widget _balanceCard(SampleAccount? account)=>Container(
+    padding:const EdgeInsets.symmetric(horizontal:16,vertical:14),
+    decoration:BoxDecoration(gradient:SpColors.brandGradient,borderRadius:BorderRadius.circular(16)),
+    child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text(wakala?(account==null?'Total electronic float':'Electronic float'):'Confirmed collections',
+        style:const TextStyle(color:Colors.white,fontSize:12)),
+      const SizedBox(height:4),
+      Text(_money(wakala?(account?.balance??data.totalFloat):(account==null?data.collected:data.collectionFor(account.id))),
+        style:moneyStyle(size:27,color:Colors.white)),
+      if(wakala&&account==null)...[
+        const SizedBox(height:7),Text('Physical cash · '+_money(data.cash),style:const TextStyle(color:Colors.white,fontSize:12)),
+      ],
+      if(account!=null)Text(account.label,style:const TextStyle(color:Colors.white,fontSize:12)),
+    ]));
+  Widget _quickGrid()=>LayoutBuilder(builder:(context,box){
+    final cols=box.maxWidth>=280?4:3;
+    final width=(box.maxWidth-(cols-1)*6)/cols;
+    return Wrap(spacing:6,runSpacing:7,children:services.map((s)=>SizedBox(width:width,child:Material(
+      color:Colors.transparent,child:InkWell(borderRadius:BorderRadius.circular(12),
+        onTap:!_submitting&&data.supports(s)?()=>_open(s):null,
+        child:Padding(padding:const EdgeInsets.symmetric(vertical:7,horizontal:2),child:Column(children:[
+          Container(width:42,height:42,alignment:Alignment.center,
+            decoration:BoxDecoration(color:Colors.white,borderRadius:BorderRadius.circular(12),border:Border.all(color:SpColors.line)),
+            child:Icon(icons[s],size:23,color:data.supports(s)?SpColors.teal:SpColors.inkMuted)),
+          const SizedBox(height:5),
+          Text(s.label,textAlign:TextAlign.center,maxLines:2,style:const TextStyle(fontSize:11,fontWeight:FontWeight.w700)),
+        ]))))) ).toList());
+  });
+  List<Widget> _home(){
+    final account=focused;
+    final recent=scopedEntries.take(2).toList();
+    return [
+      if(account!=null)Row(children:[
+        IconButton(tooltip:'All accounts',onPressed:()=>setState(()=>_focusedAccountId=null),icon:const Icon(Icons.arrow_back_rounded)),
+        ProviderMark(account.provider,width:54,height:34),
+        const SizedBox(width:8),Expanded(child:Text(account.provider,style:Theme.of(context).textTheme.titleLarge)),
+        if(account.providerSnapshot!=null)IconButton(tooltip:'Account details',onPressed:()=>_providerDetails(account),icon:const Icon(Icons.info_outline)),
+      ])else Padding(padding:const EdgeInsets.only(bottom:8),child:Text(wakala?'Wakala':'Business',style:Theme.of(context).textTheme.titleLarge)),
+      _balanceCard(account),
+      _heading(wakala?'Quick services':'Accept payments'),
+      _quickGrid(),
+      if(account==null)...[
+        SectionHeader(title:wakala?'My provider accounts':'Receiving accounts',action:'Manage',onAction:()=>_selectTab(2)),
+        if(data.connected.isNotEmpty)_accountStrip()
+        else _panel(Row(children:[const Expanded(child:Text('Connect your first provider')),TextButton(onPressed:()=>_selectTab(2),child:const Text('Connect'))])),
+      ],
+      SectionHeader(title:account==null?'Recent activity':'Provider activity',action:'See all',onAction:()=>_selectTab(1)),
+      if(recent.isEmpty)_panel(const Text('No activity yet.',style:TextStyle(color:SpColors.ink2,fontSize:13))),
+      for(final e in recent)_entryCard(e,compact:true),
+    ];
+  }
 
   List<Widget> _activity()=>[
-    _heading('Transaction inbox'),
-    Text('${data.pendingCount} open · ${data.completedCount} completed'),
-    SwitchListTile(title:const Text('Open requests only'),value:onlyOpen,onChanged:(v)=>setState(()=>onlyOpen=v)),
-    if(data.entries.where((e)=>!onlyOpen||e.open).isEmpty)const SpCard(child:Text('No matching sample records.')),
-    ...data.entries.where((e)=>!onlyOpen||e.open).map(_entryCard),
+    Row(children:[
+      Expanded(child:Text(focused==null?'Activity':focused!.provider+' activity',style:Theme.of(context).textTheme.titleLarge)),
+      if(focused!=null)TextButton(onPressed:()=>setState(()=>_focusedAccountId=null),child:const Text('All')),
+    ]),
+    if(focused==null)Text(data.pendingCount.toString()+' open · '+data.completedCount.toString()+' completed',
+      style:const TextStyle(color:SpColors.ink2,fontSize:12)),
+    SwitchListTile(contentPadding:EdgeInsets.zero,dense:true,title:const Text('Open only'),value:onlyOpen,onChanged:(v)=>setState(()=>onlyOpen=v)),
+    if(scopedEntries.where((e)=>!onlyOpen||e.open).isEmpty)_panel(const Text('No matching records.')),
+    ...scopedEntries.where((e)=>!onlyOpen||e.open).map(_entryCard),
   ];
 
-  Widget _entryCard(PreviewEntry e)=>Padding(padding:const EdgeInsets.only(bottom:10),child:SpCard(child:Column(
+  Widget _entryCard(PreviewEntry e,{bool compact=false})=>Padding(padding:const EdgeInsets.only(bottom:6),child:_panel(Column(
     crossAxisAlignment:CrossAxisAlignment.start,children:[
       Row(children:[Expanded(child:Text(e.service.label,style:const TextStyle(fontWeight:FontWeight.w800))),Text(_money(e.amount),style:moneyStyle())]),
-      const SizedBox(height:5),Text('${e.provider} · ${data.account(e.accountId).label}'),
-      Text('${e.id} · ${e.reference}'),
-      Text('${e.createdVia.label} → ${e.lastChannel.label} (sample)',style:const TextStyle(fontSize:11,color:SpColors.ink2)),
-      if(e.payerMethod!=null)Text('Method/source: ${e.payerMethod}'),
+      const SizedBox(height:4),Text(e.provider+' · '+data.account(e.accountId).label,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
+      if(!compact)Text(e.id+' · '+e.reference,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
       const SizedBox(height:6),Text(_status(e),style:TextStyle(color:e.status==PreviewStatus.failed?SpColors.negative:e.open?SpColors.warning:SpColors.positive)),
-      if(e.status==PreviewStatus.created)...[
+      if(compact&&e.open)TextButton(onPressed:()=>_selectTab(1),child:const Text('Continue')),
+      if(!compact&&e.status==PreviewStatus.created)...[
         const SizedBox(height:12),FilledButton(onPressed:data.supports(e.service)?()=>_checkout(e):null,child:Text(dataAvailable?'Open sample customer checkout':'Open sample USSD menu')),
       ],
-      if(e.status==PreviewStatus.pending)...[
+      if(!compact&&e.status==PreviewStatus.pending)...[
         const SizedBox(height:12),
         if(e.service==Service.cashOut)
           const Text('Simulated provider approval. Customer PIN stays with the official provider.'),
         FilledButton(onPressed:online?()=>_mutate(()=>data.resolve(e,true)):null,child:const Text('Simulate provider confirmation')),
         TextButton(onPressed:online?()=>_mutate(()=>data.resolve(e,false)):null,child:const Text('Simulate failure')),
       ],
-      if(e.status==PreviewStatus.confirmed)...[
+      if(!compact&&e.status==PreviewStatus.confirmed)...[
         const SizedBox(height:12),FilledButton(onPressed:online?()=>_mutate(()=>data.recordCash(e)):null,child:const Text('Record sample cash handover')),
       ],
-      if(e.service.business&&e.status==PreviewStatus.completed)...[
+      if(!compact&&e.service.business&&e.status==PreviewStatus.completed)...[
         Text(e.refunded?'Refunded (sample)':e.settled?'Settled (sample)':'Awaiting sample settlement'),
         if(!e.settled&&!e.refunded)...[
           TextButton(onPressed:online?()=>_mutate(()=>data.settleSample(e)):null,child:const Text('Simulate settlement')),
@@ -318,75 +430,88 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         ],
       ],
       if(e.status==PreviewStatus.completed||e.status==PreviewStatus.failed)
-        TextButton(onPressed:()=>_receipt(e),child:const Text('View sample record')),
-    ])));
+        TextButton(onPressed:()=>_receipt(e),style:TextButton.styleFrom(padding:EdgeInsets.zero,minimumSize:const Size(0,32)),child:const Text('Receipt')),
+    ]));
 
   List<Widget> _connections()=>[
-    _heading('Connect financial services'),
-    const Text('Link existing synthetic accounts through sample provider authorization. Tap a connected account to see its imported sample profile and history. No real credentials or SIM PINs.'),
-    const SizedBox(height:12),FilledButton(onPressed:dataAvailable?_addAccount:null,child:const Text('Connect another account')),
-    const SizedBox(height:12),...data.accounts.map((a)=>_accountTile(a,toggle:true)),
+    SectionHeader(title:'My accounts',action:'Add',onAction:dataAvailable?_addAccount:null),
+    if(data.connected.isEmpty)_panel(const Text('Connect at least one provider.')),
+    ...data.connected.map((a)=>_accountTile(a,toggle:true)),
+    _heading('Available providers'),
+    ...data.accounts.where((a)=>!a.connected).map((a)=>_accountTile(a,toggle:true)),
   ];
 
   List<Widget> _reports()=>[
-    _heading(wakala?'Agency reports':'Business reports'),
-    const Text('Current preview session only. Amounts exclude unconfirmed and failed operations.'),
-    const SizedBox(height:12),
-    SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Text(wakala?'Completed agency volume':'Confirmed collections'),
-      Text(_money(wakala?data.agencyVolume:data.collected),style:moneyStyle(size:28)),
-      const Divider(),Text('Completed: ${data.completedCount}'),Text('Open: ${data.pendingCount}'),Text('Failed: ${data.failedCount}'),
-      if(wakala)const Text('Commissions: not available until a provider supplies actual commission data.'),
-      if(!wakala)...[const Divider(),Text('Gross collections: ${_money(data.collected)}'),Text('Refunds: ${_money(data.refundedTotal)}'),Text('Net collections: ${_money(data.netCollections)}'),Text('Awaiting settlement: ${_money(data.awaitingSettlement)}'),Text('Sample settled: ${_money(data.settledTotal)}')],
+    _heading('Overview'),
+    _panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text(wakala?'Transaction volume':'Confirmed collections',style:const TextStyle(fontSize:12,color:SpColors.ink2)),
+      const SizedBox(height:5),
+      Text(_money(wakala?data.agencyVolume:data.collected),style:moneyStyle(size:25)),
+      const SizedBox(height:12),
+      Row(children:[Expanded(child:Text(data.completedCount.toString()+' completed')),
+        Expanded(child:Text(data.pendingCount.toString()+' open')),Text(data.failedCount.toString()+' failed')]),
+      if(!wakala)...[const Divider(height:24),Text('Refunds: '+_money(data.refundedTotal)),Text('Net: '+_money(data.netCollections)),
+        Text('Awaiting settlement: '+_money(data.awaitingSettlement)),Text('Settled: '+_money(data.settledTotal))],
     ])),
     if(wakala)...[
       _heading('Cash reconciliation'),
-      SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text('Expected cash: ${_money(data.cash)}'),
-        if(data.countedCash!=null)...[Text('Counted cash: ${_money(data.countedCash!)}'),Text('Difference (counted minus expected): ${_money(data.cashDifference!)}')],
-        if(data.countedCash==null)const Text('Count cash after resolving all pending transactions.'),
-        FilledButton(onPressed:online&&!data.unresolved?_cashCount:null,child:const Text('Record cash count')),
-        const Text('Recording a count does not change the expected balance.'),
+      _panel(Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        const Text('Expected cash',style:TextStyle(color:SpColors.ink2,fontSize:12)),
+        Text(_money(data.cash),style:moneyStyle(size:22)),
+        if(data.countedCash!=null)...[const SizedBox(height:6),Text('Counted: '+_money(data.countedCash!)),
+          Text('Difference: '+_money(data.cashDifference!))],
+        const SizedBox(height:8),
+        FilledButton(style:FilledButton.styleFrom(minimumSize:const Size(0,44)),
+          onPressed:online&&!data.unresolved?_cashCount:null,child:const Text('Record cash count')),
       ])),
     ],
-    _heading(wakala?'Electronic float by account':'Gross confirmed collections by receiving account'),
-    ...data.accounts.map((a)=>_accountTile(a)),
+    _heading(wakala?'Float by account':'Collections by account'),
+    ...data.connected.map((a)=>_accountTile(a)),
+    if(wakala)const Padding(padding:EdgeInsets.only(top:8),child:Text('Commission reports require provider data.',style:TextStyle(color:SpColors.ink2,fontSize:12))),
   ];
-
-  List<Widget> _assistant(){
-    final low=data.connected.where((a)=>a.balance<100000).toList();
-    return [
-      _heading('SUREPESA Assistant'),
-      const Text('Rule-based local preview. No AI, background monitoring or live supplier integration.'),
-      const SizedBox(height:12),
-      if(wakala)SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text('Physical cash: ${_money(data.cash)}'),
-        Text('Sample funding reserve: ${_money(data.refillReserve)}'),
-        if(low.isEmpty)const Text('No connected accounts below TZS 100,000.'),
-        for(final a in low)...[
-          const SizedBox(height:12),
-          Text('${a.provider} · ${a.label}: ${_money(a.balance)}',style:const TextStyle(color:SpColors.warning,fontWeight:FontWeight.w700)),
-          FilledButton(onPressed:online?()=>_open(Service.refill,preferred:a.id):null,child:const Text('Preview replenishment')),
-        ],
-      ])),
-      if(!wakala)SpCard(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text('${data.pendingCount} payment requests need follow-up'),
-        Text('${data.completedCount} sample collections confirmed'),
-        TextButton(onPressed:()=>setState((){tab=1;onlyOpen=true;}),child:const Text('Review outstanding payments')),
-      ])),
-      const SizedBox(height:12),
-      SpCard(child:Text(data.unresolved?'Some sample operations are outstanding.':'No outstanding sample operations.')),
-    ];
-  }
 }
 
-class _Draft {
-  const _Draft(this.accountId,this.amount,this.reference,this.method);
+enum _TestOutcome{
+  approved('Approved'),pending('Pending'),failed('Failed');
+  const _TestOutcome(this.label);
+  final String label;
+}
+class _ProviderProcessing extends StatefulWidget{
+  const _ProviderProcessing({required this.provider});
+  final String provider;
+  @override
+  State<_ProviderProcessing> createState()=>_ProviderProcessingState();
+}
+class _ProviderProcessingState extends State<_ProviderProcessing>{
+  int stage=0;
+  @override
+  void initState(){super.initState();_run();}
+  Future<void> _run()async{
+    await Future<void>.delayed(const Duration(milliseconds:800));
+    if(!mounted)return;setState(()=>stage=1);
+    await Future<void>.delayed(const Duration(milliseconds:800));
+    if(!mounted)return;setState(()=>stage=2);
+    await Future<void>.delayed(const Duration(milliseconds:650));
+    if(mounted)Navigator.of(context).pop(true);
+  }
+  @override
+  Widget build(BuildContext context)=>PopScope(canPop:false,child:AlertDialog(
+    content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.center,children:[
+      ProviderMark(widget.provider,width:84,height:48),
+      const SizedBox(height:18),const CircularProgressIndicator(),
+      const SizedBox(height:18),
+      AnimatedSwitcher(duration:const Duration(milliseconds:180),child:Text(
+        ['Preparing instruction','Checking provider response','Checking status'][stage],
+        key:ValueKey(stage),textAlign:TextAlign.center,style:const TextStyle(fontWeight:FontWeight.w700))),
+      const SizedBox(height:8),const Text('Test processing',style:TextStyle(color:SpColors.ink2,fontSize:12)),
+    ])));
+}
+class _Draft{
+  const _Draft(this.accountId,this.amount,this.reference,this.method,this.customerRef);
   final String accountId,reference;
   final int amount;
-  final String? method;
+  final String? method,customerRef;
 }
-
 class _OperationForm extends StatefulWidget{
   const _OperationForm({required this.service,required this.data,this.preferred});
   final Service service;
@@ -395,46 +520,118 @@ class _OperationForm extends StatefulWidget{
   @override
   State<_OperationForm> createState()=>_OperationFormState();
 }
-
 class _OperationFormState extends State<_OperationForm>{
+  int step=0;
   final form=GlobalKey<FormState>();
-  final amount=TextEditingController(text:'50000');
+  final amount=TextEditingController();
   final reference=TextEditingController(text:'SAMPLE-001');
-  late String accountId=widget.data.connected.any((a)=>a.id==widget.preferred)?widget.preferred!:widget.data.connected.first.id;
-  String? method;
-  List<String> get methods=>widget.service==Service.refill?OperationsPreview.refillSources:const [];
+  final customer=TextEditingController(text:'SAMPLE-CUSTOMER-01');
+  String? accountId,method;
   @override
-  void dispose(){amount.dispose();reference.dispose();super.dispose();}
+  void initState(){super.initState();
+    if(widget.data.connected.any((a)=>a.id==widget.preferred))accountId=widget.preferred;
+    else if(widget.data.connected.length==1)accountId=widget.data.connected.first.id;
+  }
+  bool get needsCustomer=>widget.data.wakala&&widget.service!=Service.refill;
+  bool get needsReference=>[Service.electricity,Service.school,Service.bill,Service.external].contains(widget.service);
+  String get referenceLabel=>switch(widget.service){
+    Service.electricity=>'Meter reference',
+    Service.school=>'School reference',
+    Service.bill=>'Bill reference',
+    Service.external=>'Provider reference',
+    _=>'Reference',
+  };
+  String get actionRef=>needsReference?reference.text.trim():needsCustomer?customer.text.trim():reference.text.trim();
+  int get value=>int.tryParse(amount.text)??0;
+  bool _eligible(SampleAccount a){
+    if(!a.connected)return false;
+    if(!widget.data.wakala)return true;
+    if(widget.service==Service.cashOut)return widget.data.cash>=value;
+    if(widget.service==Service.refill)return widget.data.refillReserve>=value;
+    return a.balance>=value;
+  }
   @override
-  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.data.channel==TransactionChannel.ussd?'USSD · '+widget.service.label:widget.service.label)),
-    body:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:520),child:Form(key:form,
-      child:ListView(padding:const EdgeInsets.all(18),children:[
-        Text((widget.data.channel?.label??'No route')+' · simulation'),
-        if(widget.data.channel==TransactionChannel.ussd)const Text('Sample USSD instruction. No actual shortcode is dialed.'),
-        const Text('Sample operation. Do not enter real personal details, SIM PINs or credentials.'),
-        const SizedBox(height:16),
-        DropdownButtonFormField<String>(initialValue:accountId,isExpanded:true,decoration:InputDecoration(labelText:widget.data.wakala?'Agency account':'Receiving account'),
-          items:widget.data.connected.map((a)=>DropdownMenuItem(value:a.id,child:Text('${a.provider} · ${a.label}',overflow:TextOverflow.ellipsis))).toList(),
-          onChanged:(v){if(v!=null)setState(()=>accountId=v);}),
-        const SizedBox(height:12),
-        if(methods.isNotEmpty)...[
-          DropdownButtonFormField<String>(initialValue:method,isExpanded:true,decoration:InputDecoration(labelText:widget.service==Service.refill?'Float supplier':'Customer payment method'),
-            items:methods.map((m)=>DropdownMenuItem(value:m,child:Text(m))).toList(),onChanged:(v)=>setState(()=>method=v),
-            validator:(v)=>v==null?'Select a sample option':null),
-          const SizedBox(height:12),
-        ],
-        TextFormField(controller:amount,decoration:const InputDecoration(labelText:'Amount (TZS)'),keyboardType:TextInputType.number,inputFormatters:[FilteringTextInputFormatter.digitsOnly],
-          validator:(s){final a=int.tryParse(s??'');return a==null||a<100||a>10000000?'Enter TZS 100 to 10,000,000':null;}),
-        const SizedBox(height:12),
-        TextFormField(controller:reference,maxLength:40,decoration:InputDecoration(labelText:widget.service==Service.external?'Sample provider transaction reference':widget.service==Service.electricity?'Sample meter reference':widget.service==Service.school?'Sample school reference':'Sample customer / bill reference'),
-          validator:(s)=>(s??'').trim().isEmpty?'Enter a sample reference':null),
-        if(widget.data.wakala)Text('Sample electronic float: ${_money(widget.data.account(accountId).balance)}'),
-        if(widget.service==Service.cashOut)Text('Physical cash: ${_money(widget.data.cash)}'),
-        if(widget.service==Service.refill)Text('Sample reserve: ${_money(widget.data.refillReserve)}'),
-        if(widget.service.checkout)const Text('Customer chooses their payment method in the local checkout preview.'),
-        if(widget.service==Service.external)const Text('This explicitly simulates a successful external provider event.'),
-        const SizedBox(height:16),
-        FilledButton(onPressed:(){if(form.currentState!.validate())Navigator.pop(context,_Draft(accountId,int.parse(amount.text),reference.text,method));},
-          child:Text(widget.service==Service.external?'Record sample incoming payment':widget.data.channel==TransactionChannel.ussd?'Submit sample USSD instruction':'Create sample request')),
-      ]))))));
+  void dispose(){amount.dispose();reference.dispose();customer.dispose();super.dispose();}
+  void _advance(){
+    if(step==0){
+      if(form.currentState?.validate()!=true)return;
+      FocusScope.of(context).unfocus();
+      setState((){step=1;if(accountId!=null&&!_eligible(widget.data.account(accountId!)))accountId=null;});
+    }else if(step==1){
+      if(accountId==null||!_eligible(widget.data.account(accountId!)))return;
+      setState(()=>step=2);
+    }else if(accountId!=null&&widget.data.supports(widget.service)&&_eligible(widget.data.account(accountId!))){
+      Navigator.pop(context,_Draft(accountId!,value,actionRef,method,needsCustomer?customer.text.trim():null));
+    }
+  }
+  Widget _provider(SampleAccount a)=>Padding(padding:const EdgeInsets.only(bottom:8),child:Material(
+    color:Colors.white,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14),
+      side:BorderSide(color:accountId==a.id?SpColors.teal:SpColors.border,width:accountId==a.id?2:1)),
+    child:ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:3),
+      leading:ProviderMark(a.provider,width:62,height:40),title:Text(a.provider),
+      subtitle:Text(a.label+(widget.data.wakala?' · '+_money(a.balance):''),style:const TextStyle(fontSize:11)),
+      trailing:Icon(accountId==a.id?Icons.check_circle:Icons.chevron_right,
+        color:accountId==a.id?SpColors.teal:SpColors.inkMuted),
+      enabled:_eligible(a),onTap:_eligible(a)?()=>setState((){accountId=a.id;step=2;}):null)));
+  Widget _row(String name,String value)=>Padding(padding:const EdgeInsets.symmetric(vertical:7),child:Row(children:[
+    Expanded(child:Text(name,style:const TextStyle(color:SpColors.ink2,fontSize:13))),
+    const SizedBox(width:8),Flexible(child:Text(value,textAlign:TextAlign.end,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:13))),
+  ]));
+  @override
+  Widget build(BuildContext context){
+    final account=accountId==null?null:widget.data.account(accountId!);
+    return Scaffold(backgroundColor:SpColors.ground,appBar:AppBar(title:Text(widget.service.label),
+      leading:IconButton(icon:const Icon(Icons.arrow_back_rounded),onPressed:(){if(step==0)Navigator.pop(context);else setState(()=>step--);})),
+      body:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:520),
+        child:Column(children:[
+          Padding(padding:const EdgeInsets.fromLTRB(18,14,18,0),child:LinearProgressIndicator(value:(step+1)/3,borderRadius:BorderRadius.circular(8))),
+          Expanded(child:ListView(key:ValueKey(step),padding:const EdgeInsets.all(18),children:[
+            if(step==0)Form(key:form,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              Text('Enter amount',style:Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height:12),
+              TextFormField(controller:amount,keyboardType:TextInputType.number,
+                style:moneyStyle(size:28),inputFormatters:[FilteringTextInputFormatter.digitsOnly],
+                decoration:const InputDecoration(prefixText:'TZS ',hintText:'0'),
+                validator:(s){final n=int.tryParse(s??'');return n==null||n<100||n>10000000?'Enter TZS 100–10,000,000':null;}),
+              if(needsReference)...[const SizedBox(height:14),
+                TextFormField(controller:reference,decoration:InputDecoration(labelText:referenceLabel),
+                  maxLength:40,validator:(s)=>RegExp(r'^SAMPLE-[A-Za-z0-9-]{1,30}$').hasMatch(s?.trim()??'')?null:'Use a SAMPLE-reference')],
+              if(needsCustomer)...[const SizedBox(height:12),
+                TextFormField(controller:customer,decoration:const InputDecoration(labelText:'Customer number / reference (test)',helperText:'Use a SAMPLE-reference, not a real number.'),
+                  validator:(s)=>RegExp(r'^SAMPLE-[A-Za-z0-9-]{1,30}$').hasMatch(s?.trim()??'')?null:'Use a synthetic customer reference')],
+              if(widget.service==Service.refill)...[const SizedBox(height:12),
+                DropdownButtonFormField<String>(initialValue:method,isExpanded:true,decoration:const InputDecoration(labelText:'Float supplier'),
+                  items:OperationsPreview.refillSources.map((v)=>DropdownMenuItem(value:v,child:Text(v))).toList(),
+                  onChanged:(v)=>setState(()=>method=v),validator:(v)=>v==null?'Choose a supplier':null)],
+            ])),
+            if(step==1)...[
+              Text('Choose provider',style:Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height:5),Text(_money(value),style:moneyStyle(size:24)),
+              const SizedBox(height:14),
+              ...widget.data.connected.map(_provider),
+              if(!widget.data.connected.any(_eligible))
+                const InfoNotice(text:'No account has sufficient available funds for this operation.',tone:PillTone.warning),
+            ],
+            if(step==2&&account!=null)...[
+              Row(children:[ProviderMark(account.provider,width:72,height:46),const SizedBox(width:10),Expanded(child:Text(account.provider,style:Theme.of(context).textTheme.titleLarge))]),
+              const SizedBox(height:18),
+              Text('Review & confirm',style:Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height:10),Text(_money(value),style:moneyStyle(size:32)),
+              const SizedBox(height:12),
+              _row('Service',widget.service.label),_row('Account',account.label),
+              if(needsReference)_row(referenceLabel,reference.text.trim()),
+              if(needsCustomer)_row('Customer',customer.text.trim()),
+              if(widget.data.wakala)_row('Current float',_money(account.balance)),
+              if(widget.service==Service.cashOut)_row('Physical cash',_money(widget.data.cash)),
+              _row('Channel',widget.data.channel?.label??'Unavailable'),
+              const SizedBox(height:14),
+              const Text('Test instruction. Real authorization must take place through the provider’s approved method; never enter a provider PIN here.',style:TextStyle(color:SpColors.ink2,fontSize:12)),
+            ],
+          ])),
+          Padding(padding:const EdgeInsets.fromLTRB(18,6,18,12),child:FilledButton(
+            onPressed:step==1&&(account==null||!_eligible(account))?null:_advance,
+            child:Text(step==0?'Continue':step==1?'Review':'Confirm'))),
+        ])))),
+    );
+  }
 }

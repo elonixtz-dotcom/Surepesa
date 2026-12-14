@@ -8,6 +8,7 @@ import 'operations/preview.dart';
 import 'operations/connectivity.dart';
 import 'operations/provider_connection.dart';
 import 'operations/provider_connection_ui.dart';
+import 'operations/provider_mark.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
 
@@ -77,16 +78,13 @@ class _WelcomeState extends State<_Welcome> {
   bool get useAgency=>selected==WorkspaceType.wakala||selected==WorkspaceType.both;
   bool get useBusiness=>selected==WorkspaceType.business||selected==WorkspaceType.both;
   bool get canContinue=>selected!=null&&(!useAgency||agencyLinks.isNotEmpty)&&(!useBusiness||businessLinks.isNotEmpty);
-  String get roleName=>switch(selected){
-    WorkspaceType.wakala=>'Wakala',
-    WorkspaceType.business=>'Business',
-    WorkspaceType.both=>'Wakala & Business',
-    null=>'Choose workspace',
-  };
   void _next(){
     if(step==0&&selected!=null){setState(()=>step=1);return;}
-    if(step==1&&canContinue){setState(()=>step=2);return;}
-    if(step==2&&canContinue)widget.onComplete(_SampleSetup(selected!,useAgency?agencyLinks:<String,SampleProviderSnapshot>{},useBusiness?businessLinks:<String,SampleProviderSnapshot>{},environment));
+    if(step==1&&canContinue){
+      debugPrint('SUREPESA sample setup seconds: '+DateTime.now().difference(startedAt).inSeconds.toString());
+      widget.onComplete(_SampleSetup(selected!,useAgency?agencyLinks:<String,SampleProviderSnapshot>{},
+        useBusiness?businessLinks:<String,SampleProviderSnapshot>{},environment));
+    }
   }
   Widget _role(WorkspaceType type,IconData icon,String title,String subtitle)=>Padding(
     padding:const EdgeInsets.only(bottom:12),
@@ -99,41 +97,29 @@ class _WelcomeState extends State<_Welcome> {
   );
   Future<void> _connect(OperationsPreview scope,SampleAccount account,Map<String,SampleProviderSnapshot> links)async{
     final result=await showSampleProviderConnection(context,fixture:scope.providerFixture(account),channel:()=>environment.channel);
-    if(mounted&&result!=null)setState(()=>links[account.id]=result);
+    if(mounted&&result!=null){
+      setState(()=>links[account.id]=result);
+      if(canContinue)_next();
+    }
   }
   List<Widget> _accounts(OperationsPreview scope,Map<String,SampleProviderSnapshot> links,String heading)=>[
-    const SizedBox(height:20),
-    Text(heading,style:Theme.of(context).textTheme.titleLarge),
+    const SizedBox(height:14),
+    Text(heading,style:Theme.of(context).textTheme.titleMedium),
     const SizedBox(height:8),
-    SpCard(child:Column(children:[
-      for(final a in scope.accounts)ListTile(
-        contentPadding:EdgeInsets.zero,
-        leading:Icon(links.containsKey(a.id)?Icons.check_circle_outline:Icons.account_balance_wallet_outlined,
-          color:links.containsKey(a.id)?SpColors.positive:SpColors.inkMuted),
-        title:Text(a.provider),subtitle:Text(a.label),
-        trailing:TextButton(
-          onPressed:links.containsKey(a.id)?()=>setState(()=>links.remove(a.id)):
-            (environment.channel?.carriesHttps??false)?()=>_connect(scope,a,links):null,
-          child:Text(links.containsKey(a.id)?'Remove':'Connect')),
-      ),
-    ])),
-    if(links.isEmpty)const Padding(padding:EdgeInsets.only(top:8),
-      child:Text('Connect at least one existing sample account.',style:TextStyle(color:SpColors.warning))),
+    for(final a in scope.accounts.take(4))
+      Padding(padding:const EdgeInsets.only(bottom:6),child:SpCard(padding:const EdgeInsets.symmetric(horizontal:10,vertical:2),
+        child:ListTile(contentPadding:EdgeInsets.zero,dense:true,
+          leading:ProviderMark(a.provider),title:Text(a.provider),
+          subtitle:Text(a.label,maxLines:1,overflow:TextOverflow.ellipsis),
+          trailing:Icon(links.containsKey(a.id)?Icons.check_circle:Icons.chevron_right,
+            color:links.containsKey(a.id)?SpColors.positive:SpColors.inkMuted),
+          onTap:links.containsKey(a.id)?null:(environment.channel?.carriesHttps??false)?()=>_connect(scope,a,links):null))),
+    ExpansionTile(tilePadding:EdgeInsets.zero,title:const Text('Other providers'),
+      children:[for(final a in scope.accounts.skip(4))ListTile(
+        contentPadding:EdgeInsets.zero,leading:ProviderMark(a.provider),title:Text(a.provider),
+        subtitle:Text(a.label),trailing:Icon(links.containsKey(a.id)?Icons.check_circle:Icons.chevron_right),
+        onTap:links.containsKey(a.id)?null:(environment.channel?.carriesHttps??false)?()=>_connect(scope,a,links):null)]),
   ];
-  Widget _summary(String title,Map<String,SampleProviderSnapshot> links)=>SpCard(child:Column(
-    crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Text(title,style:Theme.of(context).textTheme.titleMedium),
-      for(final snapshot in links.values)...[
-        const SizedBox(height:12),
-        Row(children:[
-          const Icon(Icons.check_circle_outline,color:SpColors.positive,size:18),
-          const SizedBox(width:8),
-          Expanded(child:Text(snapshot.fixture.provider+' · '+snapshot.fixture.label)),
-        ]),
-        SampleProviderDetails(snapshot:snapshot),
-      ],
-    ],
-  ));
   @override
   Widget build(BuildContext context)=>GradientBackground(child:Scaffold(
     body:SafeArea(child:Center(child:ConstrainedBox(
@@ -143,56 +129,45 @@ class _WelcomeState extends State<_Welcome> {
         const SizedBox(height:24),
         Row(children:[
           if(step>0)IconButton(tooltip:'Previous step',onPressed:()=>setState(()=>step--),icon:const Icon(Icons.arrow_back_rounded)),
-          Text('Step ${step+1} of 3',style:const TextStyle(color:SpColors.ink2,fontWeight:FontWeight.w600)),
+          Text('Step ${step+1} of 2',style:const TextStyle(color:SpColors.ink2,fontWeight:FontWeight.w600)),
           const Spacer(),
-          const Text('Sample setup',style:TextStyle(color:SpColors.warning)),
+          if(step==0)const Text('Preview',style:TextStyle(color:SpColors.warning)),
         ]),
         const SizedBox(height:8),
-        LinearProgressIndicator(value:(step+1)/3,borderRadius:BorderRadius.circular(8)),
+        LinearProgressIndicator(value:(step+1)/2,borderRadius:BorderRadius.circular(8)),
         const SizedBox(height:28),
         AnimatedSwitcher(duration:const Duration(milliseconds:220),child:Column(
           key:ValueKey(step),crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             if(step==0)...[
               Text('Welcome to SurePesa',style:Theme.of(context).textTheme.headlineMedium),
               const SizedBox(height:10),
-              const Text('Choose how you want to run your financial operations.',style:TextStyle(color:SpColors.ink2,fontSize:16,height:1.4)),
+              const Text('Choose how you work.',style:TextStyle(color:SpColors.ink2,fontSize:16,height:1.4)),
+              const SizedBox(height:10),
+              const Text('Preview mode · No real accounts or payments.',style:TextStyle(color:SpColors.warning,fontSize:12)),
               const SizedBox(height:24),
               _role(WorkspaceType.business,Icons.storefront_rounded,'I run a business','Accept payments, collections and settlement records'),
               _role(WorkspaceType.wakala,Icons.point_of_sale_rounded,'I am a Wakala','Cash services, bills, float and agency operations'),
               _role(WorkspaceType.both,Icons.dashboard_rounded,'I do both','Two separate workspaces in one app'),
             ],
             if(step==1)...[
-              Text('Connect existing accounts',style:Theme.of(context).textTheme.headlineMedium),
-              const SizedBox(height:10),
-              const Text('Use your existing phone and account. Try one provider first; add the rest when you need them. No real credentials in this preview.'),
-              const SizedBox(height:12),
-              Text('Test connection environment',style:Theme.of(context).textTheme.titleSmall),
-              DropdownButton<SampleEnvironment>(value:environment,isExpanded:true,
-                items:SampleEnvironment.values.map((v)=>DropdownMenuItem(value:v,child:Text(v.label))).toList(),
-                onChanged:(v){if(v!=null)setState(()=>environment=v);}),
-              if(!(environment.channel?.carriesHttps??false))
-                const Text('Initial sample linking requires data or zero-rated data. USSD transactions are separate from enrollment.',style:TextStyle(color:SpColors.warning,fontSize:12)),
-              if(useAgency)..._accounts(agency,agencyLinks,'Wakala accounts'),
-              if(useBusiness)..._accounts(business,businessLinks,'Business accounts'),
-            ],
-            if(step==2)...[
-              Text('You’re ready to try SurePesa',style:Theme.of(context).textTheme.headlineMedium),
-              const SizedBox(height:10),
-              Text(roleName,style:Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height:16),
-              if(useAgency)...[_summary('Wakala',agencyLinks),const SizedBox(height:12)],
-              if(useBusiness)...[_summary('Business',businessLinks),const SizedBox(height:12)],
-              if(selected==WorkspaceType.both)const Text('Switch between workspaces from your dashboard. Their balances and transaction histories remain separate.'),
-              const SizedBox(height:12),
-              Text('Sample setup elapsed: '+DateTime.now().difference(startedAt).inSeconds.toString()+' seconds. The 5–10 minute live onboarding goal still needs field validation.'),
-              const Text('Sample verification only. Real sign-in, KYC, provider authorization and synchronization have not been exercised against live providers.'),
+              Text('Connect one account',style:Theme.of(context).textTheme.headlineMedium),
+              const SizedBox(height:8),
+              Text(selected==WorkspaceType.both?'Connect one provider per workspace to get started.':'Connect at least one provider to get started. Add the others later.',style:const TextStyle(color:SpColors.ink2)),
+              if(useAgency&&agencyLinks.isEmpty)..._accounts(agency,agencyLinks,'Wakala'),
+              if(useAgency&&agencyLinks.isNotEmpty)const ListTile(contentPadding:EdgeInsets.zero,leading:Icon(Icons.check_circle,color:SpColors.positive),title:Text('Wakala connected')),
+              if(useBusiness&&businessLinks.isEmpty)..._accounts(business,businessLinks,'Business'),
+              if(useBusiness&&businessLinks.isNotEmpty)const ListTile(contentPadding:EdgeInsets.zero,leading:Icon(Icons.check_circle,color:SpColors.positive),title:Text('Business connected')),
+              ExpansionTile(tilePadding:EdgeInsets.zero,title:const Text('Test connectivity',style:TextStyle(fontSize:12,color:SpColors.inkMuted)),
+                children:[DropdownButton<SampleEnvironment>(value:environment,isExpanded:true,
+                  items:SampleEnvironment.values.map((v)=>DropdownMenuItem(value:v,child:Text(v.label))).toList(),
+                  onChanged:(v){if(v!=null)setState(()=>environment=v);}),
+                  if(!(environment.channel?.carriesHttps??false))const Text('Linking requires a data route.',style:TextStyle(color:SpColors.warning,fontSize:12))]),
             ],
           ],
         )),
         const SizedBox(height:24),
-        FilledButton(onPressed:step==0?(selected!=null?_next:null):(canContinue?_next:null),child:Text(step==2?'Open sample workspace':'Continue')),
-        const SizedBox(height:16),
-        const Text('SANDBOX PREVIEW · Synthetic data only. Never enter real credentials or provider PINs.',style:TextStyle(color:SpColors.warning,fontSize:12,height:1.4)),
+        if(step==0)FilledButton(onPressed:selected!=null?_next:null,child:const Text('Continue')),
+        if(step==1&&canContinue)FilledButton(onPressed:_next,child:const Text('Open workspace')),
       ]),
     ))),
   ));
