@@ -16,8 +16,9 @@ String _status(PreviewEntry e) => switch(e.status) {
 };
 
 class OperationsWorkspace extends StatefulWidget {
-  const OperationsWorkspace({super.key,required this.workspace});
+  const OperationsWorkspace({super.key,required this.workspace,this.initialAgencyAccounts,this.initialBusinessAccounts});
   final WorkspaceType workspace;
+  final Set<String>? initialAgencyAccounts,initialBusinessAccounts;
   @override
   State<OperationsWorkspace> createState() => _OperationsWorkspaceState();
 }
@@ -26,6 +27,12 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   final agency=OperationsPreview();
   final business=OperationsPreview(wakala:false);
   late bool wakala=widget.workspace!=WorkspaceType.business;
+  @override
+  void initState(){
+    super.initState();
+    for(final a in agency.accounts){if(widget.initialAgencyAccounts!=null)a.connected=widget.initialAgencyAccounts!.contains(a.id);}
+    for(final a in business.accounts){if(widget.initialBusinessAccounts!=null)a.connected=widget.initialBusinessAccounts!.contains(a.id);}
+  }
   OperationsPreview get data=>wakala?agency:business;
   int tab=0;
   bool onlyOpen=false;

@@ -11,13 +11,16 @@ Business, Wakala or both, with separate in-memory workspace state and multiple s
 ## Scope alignment — 14 December 2026
 Wakala and Business are the approved direction; the mobile preview exposes normal collection checkout and QR-intent samples, not PushBill, payment links, Circles, ClaimPay or Combine Pay. The sandbox API has collection and QR-intent request kinds and separate sample settlement/refund outcomes (migration 002). Historical request kinds are retained but rejected for new requests. The mobile UI is not yet wired to this API. SQL verification is included in CI; do not apply to production. Payment links remain excluded pending reconciliation of the team document and latest direction. No production data or provider credentials. The simulated connectivity control blocks financial mutations while offline, but is not real network detection. Device safety is guidance only, not working recovery or revocation. Business settlement/refund and agency cash counts are synthetic session-only records; full refund simulation is limited to unsettled collections. Real provider status, settlement, commissions, persistent records and secure device recovery remain pending.
 
+## Sample onboarding
+The preview now uses a three-step role selection, sample account selection and review flow. Selecting both opens a switchable pair of workspaces, with independent connected account sets. This is not real registration, authentication, KYC or provider account linking. The user must not enter real credentials. Sample state still lives in memory.
+
 ## Locked next scope
 New merchant/agent onboarding and authentication, access controls, multiple accounts per provider, verified balances and provider events, service-specific flows, authorization, reports, commissions, receipts, float supply/rebalancing and Assistant. Use the existing backend/Neon infrastructure only through approved sandbox resources and new scoped APIs. No mandatory personal wallet. Never collect provider PINs; do not infer permissions from phone numbers. Do not bring original Personal product features into V2. Preserve them only in their existing code. Personal app remains paused. Merchant and POS team work is independent.
 
 ## Preview deployment and verification
 The current target is the actual Flutter Web application deployed to its own Vercel project, not an APK or a separate mockup. Native Android/iOS scaffolding is retained for later phases; do not build APKs in the current review pipeline.
 
-Vercel project: surepesa-mobile-v2
+Vercel project: project-k35bi (existing Elonix V2 project identified by owner; connector access pending)
 Git repository: elonixtz-dotcom/Surepesa
 Source branch: feature/operations-mobile
 Root directory: operations-mobile
@@ -26,6 +29,6 @@ Install command: echo 'Flutter preview'
 Build command: bash vercel-build.sh
 Output directory: build/web
 
-Use the same stable-channel Flutter build approach as the original mobile project. GitHub Actions runs the web build, Flutter analysis/tests and API unit tests without database or provider secrets. The new Vercel project must be authorized and linked to the correct branch before deployment. Never overwrite surepesa-app, surepesa-merchant, surepesa-admin or POS.
+Use the same stable-channel Flutter build approach as the original mobile project. GitHub Actions runs the web build, Flutter analysis/tests and API unit tests without database or provider secrets. The existing Vercel project must be authorized and linked to the correct branch before deployment. Do not create a duplicate project. Never overwrite surepesa-app, surepesa-merchant, surepesa-admin or POS.
 
 No production DB changes or real credentials. Native signing, platform security and provider authorization remain prerequisites. Keep test disclosures visible.
