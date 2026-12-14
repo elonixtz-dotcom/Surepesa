@@ -134,7 +134,14 @@ class RecoveryReceipt {
       state=_enum(row,'state',{'AWAITING_PROVIDER','AWAITING_CASH_HANDOVER','SIMULATED_COMPLETED','SIMULATED_FAILED','CREATED','EXPIRED','SIMULATED_CONFIRMED','SIMULATED_SETTLED','SIMULATED_REFUNDED','COUNT_RECORDED'}),
       amountMinor=row['amountMinor']==null?null:_money(row,'amountMinor'),
       committedAt=DateTime.parse(_text(row,'committedAt')){
-    if(row['acknowledged']!=false||!RegExp(r'^[A-Za-z0-9_-]{16,128} The original body and idempotency
+    if(row['acknowledged']!=false||!RegExp(r'^[A-Za-z0-9_-]{16,128}$').hasMatch(key))throw const FormatException('Invalid recovery receipt');
+  }
+  final String id,workspaceId,recordId,key,action,state;
+  final BigInt? amountMinor;
+  final DateTime committedAt;
+}
+
+/// Immutable, session-local retry envelope. The original body and idempotency
 /// key are captured once. Never persist checkout tokens or credentials here.
 class _PendingAction {
   _PendingAction(this.scopeId,this.label,this.send,{this.key});
