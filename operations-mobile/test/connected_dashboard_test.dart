@@ -117,4 +117,103 @@ void main(){
     expect(c.failure,ApiFailure.unavailable);
     expect(c.snapshot,isNull);
   });
+  test('duplicate submission blocked; confirmed response reloads server',()async{
+    var writes=0;
+    final completion=Completer<http.Response>();
+    final c=controller((r)async{
+      if(r.method=='POST'){
+        writes++;
+        expect(r.url.path,'/v1/workspaces/$wk/agency/operations');
+        expect(jsonDecode(r.body)['amountMinor'],'5000000');
+        return completion.future;
+      }
+      return sample(r.url.path);
+    });
+    addTearDown(c.dispose);
+    await c.load();
+    final s=c.snapshot!;
+    final action=c.startAgency(s,acct,AgencyService.cashOut,50000);
+    expect(c.submitting,true);
+    expect(()=>c.startAgency(s,acct,AgencyService.cashOut,50000),throwsStateError);
+    await c.load(workspaceId:bz);
+    completion.complete(response({'state':'AWAITING_PROVIDER'}));
+    await action;
+    expect(writes,1);
+    expect(c.snapshot!.scope.id,wk);
+    expect(c.canWrite,true);
+  });
+  test('unknown outcome locks actions and explicit replay preserves exact body and key',()async{
+    final bodies=<String>[],keys=<String?>[];
+    final c=controller((r)async{
+      if(r.method=='POST'){
+        bodies.add(r.body);keys.add(r.headers['idempotency-key']);
+        return bodies.length==1?http.Response('{}',503):response({'state':'AWAITING_PROVIDER'});
+      }
+      return sample(r.url.path);
+    });
+    addTearDown(c.dispose);
+    await c.load();
+    await c.startAgency(c.snapshot!,acct,AgencyService.cashOut,50000);
+    expect(c.outcomeUncertain,true);
+    expect(c.snapshot,isNull);
+    expect(c.canRetry,false);
+    await expectLater(c.retryOriginal(),throwsStateError);
+    await c.load(workspaceId:bz);
+    expect(c.snapshot,isNull);
+    await c.load();
+    expect(c.snapshot!.scope.id,wk);
+    expect(c.canRetry,true);
+    expect(c.canWrite,false);
+    expect(()=>c.startAgency(c.snapshot!,acct,AgencyService.cashIn,1000),throwsStateError);
+    await c.retryOriginal();
+    expect(bodies.length,2);
+    expect(bodies[0],bodies[1]);
+    expect(keys[0],isNotNull);
+    expect(keys[0],keys[1]);
+    expect(c.outcomeUncertain,false);
+    expect(c.canWrite,true);
+  });
+  test('cash handover cannot be submitted before provider confirmation',()async{
+    var writes=0;
+    final c=controller((r)async{
+      if(r.method=='POST')writes++;
+      if(r.url.path.endsWith('/operations')){
+        return response({'operations':[{'id':acct,'service':'CASH_OUT','state':'AWAITING_PROVIDER',
+          'reference':'SAMPLE-X','amountMinor':'100000','currency':'TZS','sandbox':true}]});
+      }
+      return sample(r.url.path);
+    });
+    addTearDown(c.dispose);
+    await c.load();
+    final s=c.snapshot!;
+    expect(()=>c.handover(s,s.activity.single),throwsStateError);
+    expect(()=>c.recordCashCount(s,100),throwsStateError);
+    expect(writes,0);
+  });
+  test('definitive rejection refreshes without treating local balances as success',()async{
+    final c=controller((r)async=>r.method=='POST'?http.Response('{}',409):sample(r.url.path));
+    addTearDown(c.dispose);
+    await c.load();
+    await c.startAgency(c.snapshot!,acct,AgencyService.cashOut,50000);
+    expect(c.outcomeUncertain,false);
+    expect(c.notice,contains('rejected'));
+    expect(c.snapshot!.totals['Physical cash'],BigInt.from(120000000));
+  });
+  test('failed authorization during recovery never permits retry in another workspace',()async{
+    var revoked=false;
+    final c=controller((r)async{
+      if(r.method=='POST')return http.Response('{}',503);
+      return revoked?http.Response('{}',401):sample(r.url.path);
+    });
+    addTearDown(c.dispose);
+    await c.load();
+    await c.startAgency(c.snapshot!,acct,AgencyService.cashOut,50000);
+    revoked=true;
+    await c.load();
+    expect(c.outcomeUncertain,true);
+    expect(c.canRetry,false);
+    expect(c.snapshot,isNull);
+    expect(c.failure,ApiFailure.sessionRequired);
+  });
+
 }
