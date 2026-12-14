@@ -9,6 +9,7 @@ enum OperationsKind { wakala, business }
 enum AgencyService { cashIn, cashOut, send, electricity, school, bill, airtime, refill }
 enum CollectionKind { collection, qr }
 enum SampleFinancialOutcome { settled, refunded }
+enum SampleConnectionOutcome { approved, pending, denied, unavailable }
 enum SamplePlatform { web, android, ios, other }
 
 class OperationsApiException implements Exception {
@@ -165,6 +166,27 @@ class OperationsApi {
         !RegExp(r'^SAMPLE-[A-Za-z0-9-]{1,30}$').hasMatch(sampleRef)) throw ArgumentError('Use a supported synthetic account');
     return _request('POST',_workspace(scope)+'/accounts',body:{'provider':provider,'sampleRef':sampleRef});
   }
+  Future<Map<String,dynamic>> providerCatalog(OperationsScope scope)=>
+    _request('GET',_workspace(scope)+'/provider-catalog');
+  Future<Map<String,dynamic>> providerConnections(OperationsScope scope)=>
+    _request('GET',_workspace(scope)+'/provider-connections');
+  Future<Map<String,dynamic>> connectSampleProvider(OperationsScope scope,{required String provider,
+    required String sampleRef,required SampleConnectionOutcome outcome,required String key,required bool confirmed}){
+    if(!confirmed||!_providers.contains(provider)||(scope.kind==OperationsKind.wakala&&provider=='Selcom')||
+      !RegExp(r'^SAMPLE-[A-Za-z0-9-]{1,30}$').hasMatch(sampleRef)){
+      throw ArgumentError('Explicit sample provider authorization required');
+    }
+    return _request('POST',_workspace(scope)+'/provider-connections',key:key,body:{
+      'provider':provider,'sampleRef':sampleRef,'confirmed':confirmed,'sampleOutcome':outcome.name.toUpperCase(),
+    });
+  }
+  Future<Map<String,dynamic>> providerProfile(OperationsScope scope,String accountId)=>
+    _request('GET',_workspace(scope)+'/provider-connections/'+requireUuid(accountId));
+  Future<Map<String,dynamic>> transactionStatus(OperationsScope scope,String id)=>
+    _request('GET',_workspace(scope)+'/transaction-status/'+requireUuid(id));
+  Future<Map<String,dynamic>> reconcileOriginal(OperationsScope scope,String key)=>
+    _request('GET',_workspace(scope)+'/reconciliation/'+_requireKey(key));
+
   Future<Map<String,dynamic>> agencyPosition(OperationsScope scope) =>
     _request('GET',_agency(scope)+'/position');
   Future<Map<String,dynamic>> agencyOperations(OperationsScope scope) =>

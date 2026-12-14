@@ -6,9 +6,11 @@ import {methods,providers,uuidPattern,signLink,verifyLink,parseMinor,parseCashCo
 
 import {validateElonixSandbox} from './elonix-sandbox.mjs';
 import {createNeonProvider,ProviderAuthError,readBrowserCookie,browserCookie,clearBrowserCookie} from './neon-session.mjs';
+import {createSandboxProviderAdapter,SampleProviderError} from './provider-adapter.mjs';
 
 const required=(key)=>{const value=process.env[key];if(!value)throw new Error('Missing '+key);return value;};
 if(required('OPS_MODE')!=='sandbox')throw new Error('Sandbox only');
+const providerAdapter=createSandboxProviderAdapter('sandbox');
 const {dbUrl,issuer,jwksUrl}=validateElonixSandbox(
   required('OPS_DATABASE_URL'),required('OPS_AUTH_ISSUER'),required('OPS_AUTH_JWKS_URL'));
 const audience=required('OPS_AUTH_AUDIENCE');
@@ -25,8 +27,8 @@ const verifyJwt=async token=>(await jwtVerify(token,jwks,{issuer,audience,algori
   requiredClaims:['sub','exp','iat'],maxTokenAge:'15m',clockTolerance:30})).payload;
 const neonProvider=createNeonProvider({origin:origin.origin,allowed,verifyJwt});
 const pool=new pg.Pool({connectionString:dbUrl.toString(),max:3,connectionTimeoutMillis:5000,statement_timeout:5000});
-const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency, to_regclass('ops.device_sessions') AS devices, to_regclass('ops.recovery_receipts') AS recovery");
-if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency||!check.rows[0]?.devices||!check.rows[0]?.recovery)throw new Error('Sandbox migration not found');
+const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency, to_regclass('ops.device_sessions') AS devices, to_regclass('ops.recovery_receipts') AS recovery, to_regclass('ops.provider_connection_attempts') AS provider_connections");
+if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency||!check.rows[0]?.devices||!check.rows[0]?.recovery||!check.rows[0]?.provider_connections)throw new Error('Sandbox migration not found');
 class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}
 const bad=(message)=>new ApiError(400,message);
 const notFound=()=>new ApiError(404,'Not found');
@@ -102,6 +104,7 @@ const state=(r)=>r.expires_at<=new Date()&&['CREATED','AWAITING_PROVIDER'].inclu
 const record=(r)=>({id:r.id,kind:r.kind,amountMinor:r.amount_minor,currency:r.currency,description:r.description,state:state(r),payerMethod:r.payer_method,expiresAt:r.expires_at,sandbox:true});
 const share=(r)=>({...record(r),financialOutcome:r.financial_outcome??(r.state==='SIMULATED_CONFIRMED'?'AWAITING_SETTLEMENT':null),checkoutUrl:origin.origin+'/checkout/'+signLink(r.id,secret)});
 const agencyRecord=r=>({id:r.id,accountId:r.account_id,service:r.service,amountMinor:r.amount_minor,reference:r.sample_reference,state:r.state,createdAt:r.created_at,currency:'TZS',sandbox:true});
+const connectionRecord=r=>({id:r.id,provider:r.provider,sampleRef:r.sample_ref,requestKey:r.request_key,state:r.state,accountId:r.account_id,createdAt:r.created_at,sandbox:true});
 const agencyCount=c=>({id:c.id,countedMinor:c.counted_minor,expectedMinor:c.expected_minor,differenceMinor:(BigInt(c.counted_minor)-BigInt(c.expected_minor)).toString(),createdAt:c.created_at,sandbox:true});
 async function route(req,res){
   const url=new URL(req.url,'http://localhost');const p=url.pathname.split('/').filter(Boolean), method=req.method;
@@ -204,6 +207,51 @@ async function route(req,res){
   }
   if(p.length<4)throw notFound();
   const w=await workspace(owner,p[2]);
+  if(p[3]==='provider-catalog'&&p.length===4&&method==='GET'){
+    return respond(res,200,{providers:providerAdapter.catalog(w.kind),sandbox:true});
+  }
+  if(p[3]==='provider-connections'){
+    if(p.length===4&&method==='GET'){
+      const rows=await ownerTransaction(identity,q=>q(
+        'SELECT * FROM ops.provider_connection_attempts WHERE workspace_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100',[w.id]));
+      return respond(res,200,{attempts:rows.map(connectionRecord),sandbox:true});
+    }
+    if(p.length===4&&method==='POST'){
+      const b=await body(req),key=recoveryKey(req);
+      const decision=providerAdapter.authorizeSample(w.kind,b);
+      const [r]=await ownerTransaction(identity,q=>q(
+        'SELECT * FROM ops.record_sample_provider_attempt($1,$2,$3,$4,$5,$6)',
+        [owner,w.id,decision.provider,decision.sampleRef,decision.state,key]));
+      return respond(res,200,{connection:connectionRecord(r),sandbox:true});
+    }
+    if(p.length===5&&method==='GET'){
+      const id=uuid(p[4]);
+      const [r]=await ownerTransaction(identity,q=>q(
+        "SELECT a.id,a.provider,a.sample_ref,a.state,COALESCE(f.float_minor,0)::text AS float_minor,pc.verified_at FROM ops.accounts a JOIN LATERAL (SELECT created_at AS verified_at FROM ops.provider_connection_attempts WHERE workspace_id=a.workspace_id AND account_id=a.id AND state='SAMPLE_VERIFIED' ORDER BY created_at DESC LIMIT 1) pc ON true LEFT JOIN ops.agency_float f ON f.workspace_id=a.workspace_id AND f.account_id=a.id WHERE a.workspace_id=$1 AND a.id=$2 AND a.state='SAMPLE_ACTIVE'",
+        [w.id,id]));
+      if(!r)throw notFound();
+      return respond(res,200,providerAdapter.profile(w.kind,r,new Date().toISOString()));
+    }
+    throw notFound();
+  }
+  if(p[3]==='transaction-status'&&p.length===5&&method==='GET'){
+    const id=uuid(p[4]);
+    const [r]=await ownerTransaction(identity,q=>q(w.kind==='WAKALA'
+      ?'SELECT o.*,a.provider FROM ops.agency_operations o JOIN ops.accounts a ON a.workspace_id=o.workspace_id AND a.id=o.account_id WHERE o.workspace_id=$1 AND o.id=$2'
+      :"SELECT pr.*,a.provider,o.outcome AS financial_outcome FROM ops.payment_requests pr JOIN ops.accounts a ON a.workspace_id=pr.workspace_id AND a.id=pr.account_id LEFT JOIN ops.collection_outcomes o ON o.workspace_id=pr.workspace_id AND o.request_id=pr.id WHERE pr.workspace_id=$1 AND pr.id=$2 AND pr.kind IN ('COLLECTION','QR')",
+      [w.id,id]));
+    if(!r)throw notFound();
+    return respond(res,200,providerAdapter.transactionStatus(w.kind,r,new Date()));
+  }
+  if(p[3]==='reconciliation'&&p.length===5&&method==='GET'){
+    const key=p[4];
+    if(!/^[A-Za-z0-9_-]{16,128}$/.test(key))throw bad('Invalid original request key');
+    const [r]=await ownerTransaction(identity,q=>q(
+      'SELECT * FROM ops.recovery_receipts WHERE owner_sub=$1 AND workspace_id=$2 AND request_key=$3',[owner,w.id,key]));
+    return respond(res,200,{sandbox:true,source:'SUREPESA_SANDBOX',
+      receipt:r?recoveryRecord(r):null,status:r?'RECORDED_SAMPLE_INSTRUCTION':'NO_RECEIPT_FOUND',
+      externalProviderStatus:'NOT_CONNECTED',notice:'No receipt is not proof of a failed external transaction.'});
+  }
   if(p[3]==='accounts'&&p.length===4){
     if(method==='GET')return respond(res,200,{accounts:await query('SELECT id,provider,sample_ref,state FROM ops.accounts WHERE workspace_id=$1 ORDER BY created_at',[w.id]),sandbox:true});
     if(method==='POST'){
@@ -311,6 +359,7 @@ const server=http.createServer({requestTimeout:10000,headersTimeout:5000},async(
   try{await route(req,res);}catch(e){
     if(res.headersSent){res.destroy();return;}
     if(e instanceof ProviderAuthError)return respond(res,e.status,{error:e.status===401?'Verified sandbox session required':'Sandbox identity service unavailable',sandbox:true});
+    if(e instanceof SampleProviderError)return respond(res,400,{error:'Invalid sample provider request',sandbox:true});
     if(e instanceof ApiError)return respond(res,e.status,{error:e.message,sandbox:true});
     if(e.code==='P0004')return respond(res,401,{error:'Active session and fresh sign-in required',sandbox:true});
     if(e.code==='P0002')return respond(res,404,{error:'Not found',sandbox:true});

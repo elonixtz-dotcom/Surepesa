@@ -68,3 +68,6 @@ Output directory: build/web
 Use the same stable-channel Flutter build approach as the original mobile project. GitHub Actions runs the web build, Flutter analysis/tests and API unit tests without database or provider secrets. The existing Vercel project must be authorized and linked to the correct branch before deployment. Do not create a duplicate project. Never overwrite surepesa-app, surepesa-merchant, surepesa-admin or POS.
 
 No production DB changes or real credentials. Native signing, platform security and provider authorization remain prerequisites. Keep test disclosures visible.
+
+## Partner integration readiness
+See INTEGRATION_READINESS.md for the infrastructure/partner acquisition checklist and adapter requirements. The next backend milestone adds a durable sample-provider connection registry (migration 006), explicitly simulated authorization, scoped profile/status/reconciliation endpoints and Flutter client methods. Existing financial engines remain unchanged. Connected UI linking is not yet migrated to the new endpoints, and default Flutter Web remains the in-memory local preview. No provider connectivity, real zero-rating, actual USSD, carrier credentials or live payments.
