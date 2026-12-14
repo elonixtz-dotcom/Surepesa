@@ -11,6 +11,7 @@ import 'provider_connection_ui.dart';
 import 'provider_mark.dart';
 import 'workspace_insights.dart';
 import '../widgets/prism_journey.dart';
+import '../widgets/privacy_cover.dart';
 
 String _money(int value) => 'TZS ${NumberFormat.decimalPattern('en_US').format(value)}';
 String _status(PreviewEntry e) => switch(e.status) {
@@ -59,6 +60,10 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   String? _focusedAccountId;
   _TestOutcome _testOutcome=_TestOutcome.approved;
   bool _submitting=false;
+  bool _private=false;
+  void _togglePrivacy()=>setState(()=>_private=!_private);
+  String _displayMoney(int value)=>_private?'••••••':_money(value);
+  String _accountLabel(SampleAccount a)=>_private?'Account ${data.accounts.indexOf(a)+1}':a.label;
   SampleAccount? get focused=>data.connected.where((a)=>a.id==_focusedAccountId).firstOrNull;
   Iterable<PreviewEntry> get scopedEntries=>data.entries.where((e)=>focused==null||e.accountId==focused!.id);
   void _selectTab(int value)=>setState((){tab=value;if(value>=2)_focusedAccountId=null;});
@@ -141,7 +146,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     final random=Random.secure();
     final requestKey=List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
     final result=await Navigator.of(context).push<_Draft>(MaterialPageRoute(
-      builder:(_)=>_OperationForm(service:service,data:scope,preferred:preferred??focused?.id)));
+      builder:(_)=>_OperationForm(service:service,data:scope,preferred:preferred??focused?.id,hideBalances:_private)));
     if(!mounted||result==null||_submitting)return;
     PreviewEntry? entry;
     try{
@@ -216,6 +221,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   void _providerDetails(SampleAccount account){
     final snapshot=account.providerSnapshot;
     if(snapshot==null)return;
+    if(_private){_message('Show financial details to view the account profile.');return;}
     showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
       title:Text(account.provider+' · existing account'),
       content:SingleChildScrollView(child:SampleProviderDetails(snapshot:snapshot)),
@@ -254,9 +260,11 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       PopupMenuButton<String>(onSelected:(v){
         if(v=='safety')_safety();
         if(v=='test')_testControls();
-      },itemBuilder:(_)=>const [
-        PopupMenuItem(value:'safety',child:Text('Account & device safety')),
-        PopupMenuItem(value:'test',child:Text('Preview controls')),
+        if(v=='privacy')_togglePrivacy();
+      },itemBuilder:(_)=>[
+        PopupMenuItem(value:'privacy',child:Row(children:[Icon(_private?Icons.visibility_outlined:Icons.visibility_off_outlined,size:19),const SizedBox(width:10),Text(_private?'Show financial details':'Hide financial details')])),
+        const PopupMenuItem(value:'safety',child:Text('Account & device safety')),
+        const PopupMenuItem(value:'test',child:Text('Preview controls')),
       ]),
     ]),
     body:SafeArea(top:false,child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:650),
@@ -269,6 +277,11 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
             wakala=v.first;tab=0;onlyOpen=false;_focusedAccountId=null;})),
           const SizedBox(height:10),
         ],
+        if(_private&&tab!=0)Padding(padding:const EdgeInsets.only(bottom:8),child:Row(children:[
+          const Icon(Icons.visibility_off_outlined,size:17,color:SpColors.ink2),const SizedBox(width:7),
+          const Expanded(child:Text('Financial details hidden',style:TextStyle(fontSize:12,color:SpColors.ink2))),
+          TextButton(onPressed:_togglePrivacy,child:const Text('Show')),
+        ])),
         if(!online)const Padding(padding:EdgeInsets.only(bottom:8),
           child:InfoNotice(text:'No network · Transactions paused',tone:PillTone.warning)),
         if(tab==0)..._home(),
@@ -297,12 +310,12 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       ProviderMark(a.provider),const SizedBox(width:10),
       Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(a.provider,style:const TextStyle(fontWeight:FontWeight.w800,fontSize:13)),
-        Text(a.label,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
-        if(wakala&&a.connected&&a.balance<100000)const Text('Low float',style:TextStyle(color:SpColors.warning,fontSize:10)),
+        Text(_accountLabel(a),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
+        if(!_private&&wakala&&a.connected&&a.balance<100000)const Text('Low float',style:TextStyle(color:SpColors.warning,fontSize:10)),
       ])),
       if(toggle)TextButton(onPressed:!dataAvailable?null:a.connected?()=>_mutate(()=>data.setConnected(a.id,false)):()=>_connectExisting(a),
         child:Text(a.connected?'Disconnect':'Connect',style:const TextStyle(fontSize:12)))
-      else ...[Text(_money(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:12)),
+      else ...[Text(_displayMoney(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:12)),
         const SizedBox(width:3),const Icon(Icons.chevron_right,size:17,color:SpColors.inkMuted)],
     ]),padding:const EdgeInsets.symmetric(horizontal:10,vertical:10),
       onTap:a.connected?()=>_focusAccount(a):toggle&&dataAvailable?()=>_connectExisting(a):null));
@@ -314,9 +327,10 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         const SizedBox(height:5),
         Text(a.provider,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
         FittedBox(fit:BoxFit.scaleDown,alignment:Alignment.centerLeft,
-          child:Text(_money(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:14))),
+          child:Text(_displayMoney(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:14))),
       ]),padding:const EdgeInsets.symmetric(horizontal:10,vertical:7),onTap:()=>_focusAccount(a)));}));
   void _floatDetails(){
+    if(_private)return;
     final slices=floatSlices(data);
     showModalBottomSheet<void>(context:context,isScrollControlled:true,builder:(ctx)=>SafeArea(
       child:ConstrainedBox(constraints:BoxConstraints(maxHeight:MediaQuery.of(ctx).size.height*.78),
@@ -334,6 +348,8 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         ]))));
   }
   Widget _balanceCard(SampleAccount? account){
+    // Remove sensitive widgets synchronously; animate only the opaque cover.
+    if(_private)return PrivateBalanceCover(onReveal:_togglePrivacy);
     final slices=wakala&&account==null?floatSlices(data):<FloatSlice>[];
     final accent=account==null?SpColors.teal:providerAccent(account.provider);
     return Container(
@@ -347,6 +363,9 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
             constraints:const BoxConstraints.tightFor(width:44,height:40),padding:EdgeInsets.zero,
             icon:const Icon(Icons.bar_chart_rounded,color:Colors.white,size:21)),
           if(account!=null)ProviderMark(account.provider,width:52,height:30),
+          IconButton(tooltip:'Hide financial details',onPressed:_togglePrivacy,
+            constraints:const BoxConstraints.tightFor(width:44,height:44),padding:EdgeInsets.zero,
+            icon:const Icon(Icons.visibility_off_outlined,color:Colors.white,size:21)),
         ]),
         Text(_money(wakala?(account?.balance??data.totalFloat):(account==null?data.collected:data.collectionFor(account.id))),
           style:moneyStyle(size:27,color:Colors.white)),
@@ -376,6 +395,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       ]));
   }
   Widget _activityChart(){
+    if(_private)return _panel(const Row(children:[Icon(Icons.visibility_off_outlined,size:18,color:SpColors.ink2),SizedBox(width:9),Expanded(child:Text('Transaction chart hidden',style:TextStyle(fontSize:13,color:SpColors.ink2)))]));
     final counts=activityCounts(scopedEntries);
     final completed=counts[PreviewStatus.completed]!;
     final failed=counts[PreviewStatus.failed]!;
@@ -420,7 +440,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         IconButton(tooltip:'All accounts',onPressed:()=>setState(()=>_focusedAccountId=null),icon:const Icon(Icons.arrow_back_rounded)),
         ProviderMark(account.provider,width:54,height:34),
         const SizedBox(width:8),Expanded(child:Text(account.provider,style:Theme.of(context).textTheme.titleLarge)),
-        if(account.providerSnapshot!=null)IconButton(tooltip:'Account details',onPressed:()=>_providerDetails(account),icon:const Icon(Icons.info_outline)),
+        if(!_private&&account.providerSnapshot!=null)IconButton(tooltip:'Account details',onPressed:()=>_providerDetails(account),icon:const Icon(Icons.info_outline)),
       ])else Padding(padding:const EdgeInsets.only(bottom:8),child:Text(wakala?'Wakala':'Business',style:Theme.of(context).textTheme.titleLarge)),
       _balanceCard(account),
       _heading(wakala?'Quick services':'Accept payments'),
@@ -431,6 +451,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         else _panel(Row(children:[const Expanded(child:Text('Connect your first provider')),TextButton(onPressed:()=>_selectTab(2),child:const Text('Connect'))])),
       ],
       if(account==null&&wakala)SectionHeader(title:'Provider accounts',action:'Manage',onAction:()=>_selectTab(2)),
+      if(account==null&&wakala&&_private&&data.connected.isNotEmpty)_accountStrip(),
       if(account==null&&wakala&&data.connected.isEmpty)_panel(Row(children:[const Expanded(child:Text('Connect a provider')),TextButton(onPressed:()=>_selectTab(2),child:const Text('Connect'))])),
       SectionHeader(title:account==null?'Recent activity':'Provider activity',action:'See all',onAction:()=>_selectTab(1)),
       if(recent.isEmpty)_panel(const Text('No activity yet.',style:TextStyle(color:SpColors.ink2,fontSize:13))),
@@ -444,7 +465,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       if(focused!=null)TextButton(onPressed:()=>setState(()=>_focusedAccountId=null),child:const Text('All')),
     ]),
     if(focused!=null)...[_activityChart(),const SizedBox(height:6)],
-    if(focused==null)Text(data.pendingCount.toString()+' open · '+data.completedCount.toString()+' completed',
+    if(focused==null&&!_private)Text(data.pendingCount.toString()+' open · '+data.completedCount.toString()+' completed',
       style:const TextStyle(color:SpColors.ink2,fontSize:12)),
     SwitchListTile(contentPadding:EdgeInsets.zero,dense:true,title:const Text('Open only'),value:onlyOpen,onChanged:(v)=>setState(()=>onlyOpen=v)),
     if(scopedEntries.where((e)=>!onlyOpen||e.open).isEmpty)_panel(const Text('No matching records.')),
@@ -453,9 +474,9 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
 
   Widget _entryCard(PreviewEntry e,{bool compact=false})=>Padding(padding:const EdgeInsets.only(bottom:6),child:_panel(Column(
     crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Row(children:[Expanded(child:Text(e.service.label,style:const TextStyle(fontWeight:FontWeight.w800))),Text(_money(e.amount),style:moneyStyle())]),
-      const SizedBox(height:4),Text(e.provider+' · '+data.account(e.accountId).label,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
-      if(!compact)Text(e.id+' · '+e.reference,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
+      Row(children:[Expanded(child:Text(e.service.label,style:const TextStyle(fontWeight:FontWeight.w800))),Text(_displayMoney(e.amount),style:moneyStyle())]),
+      const SizedBox(height:4),Text(e.provider+' · '+_accountLabel(data.account(e.accountId)),style:const TextStyle(fontSize:11,color:SpColors.ink2)),
+      if(!compact&&!_private)Text(e.id+' · '+e.reference,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
       const SizedBox(height:6),Text(_status(e),style:TextStyle(color:e.status==PreviewStatus.failed?SpColors.negative:e.open?SpColors.warning:SpColors.positive)),
       if(compact&&e.open)TextButton(onPressed:()=>_selectTab(1),child:const Text('Continue')),
       if(!compact&&e.status==PreviewStatus.created)...[
@@ -495,21 +516,23 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     _panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       Text(wakala?'Transaction volume':'Confirmed collections',style:const TextStyle(fontSize:12,color:SpColors.ink2)),
       const SizedBox(height:5),
-      Text(_money(wakala?data.agencyVolume:data.collected),style:moneyStyle(size:25)),
-      const SizedBox(height:12),
-      Row(children:[Expanded(child:Text(data.completedCount.toString()+' completed')),
-        Expanded(child:Text(data.pendingCount.toString()+' open')),Text(data.failedCount.toString()+' failed')]),
-      if(!wakala)...[const Divider(height:24),Text('Refunds: '+_money(data.refundedTotal)),Text('Net: '+_money(data.netCollections)),
-        Text('Awaiting settlement: '+_money(data.awaitingSettlement)),Text('Settled: '+_money(data.settledTotal))],
+      Text(_displayMoney(wakala?data.agencyVolume:data.collected),style:moneyStyle(size:25)),
+      if(!_private)...[
+        const SizedBox(height:12),
+        Row(children:[Expanded(child:Text(data.completedCount.toString()+' completed')),
+          Expanded(child:Text(data.pendingCount.toString()+' open')),Text(data.failedCount.toString()+' failed')]),
+      ],
+      if(!wakala)...[const Divider(height:24),Text('Refunds: '+_displayMoney(data.refundedTotal)),Text('Net: '+_displayMoney(data.netCollections)),
+        Text('Awaiting settlement: '+_displayMoney(data.awaitingSettlement)),Text('Settled: '+_displayMoney(data.settledTotal))],
     ])),
     const SizedBox(height:10),_activityChart(),
     if(wakala)...[
       _heading('Cash reconciliation'),
       _panel(Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         const Text('Expected cash',style:TextStyle(color:SpColors.ink2,fontSize:12)),
-        Text(_money(data.cash),style:moneyStyle(size:22)),
-        if(data.countedCash!=null)...[const SizedBox(height:6),Text('Counted: '+_money(data.countedCash!)),
-          Text('Difference: '+_money(data.cashDifference!))],
+        Text(_displayMoney(data.cash),style:moneyStyle(size:22)),
+        if(data.countedCash!=null)...[const SizedBox(height:6),Text('Counted: '+_displayMoney(data.countedCash!)),
+          Text('Difference: '+_displayMoney(data.cashDifference!))],
         const SizedBox(height:8),
         FilledButton(style:FilledButton.styleFrom(minimumSize:const Size(0,44)),
           onPressed:online&&!data.unresolved?_cashCount:null,child:const Text('Record cash count')),
@@ -567,7 +590,8 @@ class _Draft{
   final String? method,customerRef;
 }
 class _OperationForm extends StatefulWidget{
-  const _OperationForm({required this.service,required this.data,this.preferred});
+  const _OperationForm({required this.service,required this.data,this.preferred,this.hideBalances=false});
+  final bool hideBalances;
   final Service service;
   final OperationsPreview data;
   final String? preferred;
@@ -623,7 +647,7 @@ class _OperationFormState extends State<_OperationForm>{
       side:BorderSide(color:accountId==a.id?SpColors.teal:SpColors.border,width:accountId==a.id?2:1)),
     child:ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:3),
       leading:ProviderMark(a.provider,width:62,height:40),title:Text(a.provider),
-      subtitle:Text(a.label+(widget.data.wakala?' · '+_money(a.balance):''),style:const TextStyle(fontSize:11)),
+      subtitle:Text(a.label+(widget.data.wakala&&!widget.hideBalances?' · '+_money(a.balance):''),style:const TextStyle(fontSize:11)),
       trailing:Icon(accountId==a.id?Icons.check_circle:Icons.chevron_right,
         color:accountId==a.id?SpColors.teal:SpColors.inkMuted),
       enabled:_eligible(a),onTap:_eligible(a)?()=>setState((){accountId=a.id;step=2;}):null)));
@@ -675,8 +699,8 @@ class _OperationFormState extends State<_OperationForm>{
               _row('Service',widget.service.label),_row('Account',account.label),
               if(needsReference)_row(referenceLabel,reference.text.trim()),
               if(needsCustomer)_row('Customer',customer.text.trim()),
-              if(widget.data.wakala)_row('Current float',_money(account.balance)),
-              if(widget.service==Service.cashOut)_row('Physical cash',_money(widget.data.cash)),
+              if(widget.data.wakala&&!widget.hideBalances)_row('Current float',_money(account.balance)),
+              if(widget.service==Service.cashOut&&!widget.hideBalances)_row('Physical cash',_money(widget.data.cash)),
               _row('Channel',widget.data.channel?.label??'Unavailable'),
               const SizedBox(height:14),
               const Text('Test instruction. Real authorization must take place through the provider’s approved method; never enter a provider PIN here.',style:TextStyle(color:SpColors.ink2,fontSize:12)),
