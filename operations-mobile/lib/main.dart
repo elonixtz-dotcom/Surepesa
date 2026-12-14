@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'core/theme.dart';
 import 'operations/workspace.dart';
 import 'operations/api.dart';
-import 'operations/connected_workspace.dart';
+import 'operations/device_sessions.dart';
 import 'operations/preview.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
@@ -34,7 +34,7 @@ class _OperationsPreviewAppState extends State<OperationsPreviewApp> {
           if (mounted) setState(() => _introFinished = true);
         })
       : widget.connectedApi != null
-        ? ConnectedOperationsDashboard(key:ObjectKey(widget.connectedApi),api:widget.connectedApi!)
+        ? ConnectedSessionGate(key:ObjectKey(widget.connectedApi),api:widget.connectedApi!)
         : _setup == null
         ? _Welcome(onComplete: (value) => setState(() => _setup = value))
         : OperationsWorkspace(workspace: _setup!.workspace,

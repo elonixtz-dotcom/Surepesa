@@ -1,7 +1,7 @@
 import http from 'node:http';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import pg from 'pg';
-import {methods,providers,uuidPattern,sandboxSubject,signLink,verifyLink,parseMinor,parseCashCountMinor} from './security.mjs';
+import {methods,providers,uuidPattern,sandboxSessionIdentity,signLink,verifyLink,parseMinor,parseCashCountMinor} from './security.mjs';
 
 const required=(key)=>{const value=process.env[key];if(!value)throw new Error('Missing '+key);return value;};
 if(required('OPS_MODE')!=='sandbox')throw new Error('Sandbox only');
@@ -18,8 +18,8 @@ if(Buffer.byteLength(secret)<32||!allowed.size)throw new Error('Strong secret an
 const origin=new URL(required('OPS_PUBLIC_ORIGIN'));
 if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw new Error('Use a dedicated HTTPS sandbox origin');
 const pool=new pg.Pool({connectionString:dbUrl.toString(),max:3,connectionTimeoutMillis:5000,statement_timeout:5000});
-const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency");
-if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency)throw new Error('Sandbox migration not found');
+const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency, to_regclass('ops.device_sessions') AS devices");
+if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency||!check.rows[0]?.devices)throw new Error('Sandbox migration not found');
 class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}
 const bad=(message)=>new ApiError(400,message);
 const notFound=()=>new ApiError(404,'Not found');
@@ -33,14 +33,21 @@ async function body(req){
   for await(const chunk of req){size+=chunk.length;if(size>8192)throw new ApiError(413,'Body too large');chunks.push(chunk);}
   try{const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!parsed||Array.isArray(parsed)||typeof parsed!=='object')throw Error();return parsed;}catch{throw bad('Invalid JSON');}
 }
-async function auth(req){
+async function verifiedIdentity(req){
   const h=req.headers.authorization;
   if(!h||!/^Bearer [^ ]+$/.test(h)||h.length>12000)throw new ApiError(401,'Sign in required');
   try{
-    const {payload}=await jwtVerify(h.slice(7),jwks,{issuer,audience,algorithms:['EdDSA'],requiredClaims:['sub','exp','iat']});
-    return sandboxSubject(payload,allowed);
+    const {payload}=await jwtVerify(h.slice(7),jwks,{issuer,audience,algorithms:['EdDSA'],requiredClaims:['sub','exp','iat','sid','auth_time'],maxTokenAge:'15m',clockTolerance:30});
+    return sandboxSessionIdentity(payload,allowed);
   }catch{throw new ApiError(401,'Invalid or unapproved sandbox identity');}
 }
+async function activeSession(identity){
+  const [s]=await query('SELECT * FROM ops.active_device_session($1,$2,$3)',[identity.owner,identity.hash,identity.authAt]);
+  return s;
+}
+const deviceRecord=(r,currentId)=>({id:r.id,platform:r.platform,current:r.id===currentId,
+  enrolledAt:r.enrolled_at,expiresAt:r.expires_at,revokedAt:r.revoked_at,
+  state:r.revoked_at?'REVOKED':r.expires_at<=new Date()?'EXPIRED':'ACTIVE'});
 async function workspace(owner,id){
   const [w]=await query('SELECT id,kind,display_name FROM ops.workspaces WHERE id=$1 AND owner_sub=$2',[uuid(id),owner]);
   if(!w)throw notFound();
@@ -69,8 +76,31 @@ async function route(req,res){
     }
     throw notFound();
   }
-  if(p[0]!=='v1'||p[1]!=='workspaces')throw notFound();
-  const owner=await auth(req);
+  if(p[0]!=='v1'||!['workspaces','session','sessions'].includes(p[1]))throw notFound();
+  const identity=await verifiedIdentity(req);
+  const owner=identity.owner;
+  if(p[1]==='session'&&p.length===3&&p[2]==='enroll'&&method==='POST'){
+    const b=await body(req);
+    if(!['WEB','ANDROID','IOS','OTHER'].includes(b.platform))throw bad('Unsupported sample platform');
+    const [s]=await query('SELECT * FROM ops.enroll_device_session($1,$2,$3,$4)',[owner,identity.hash,b.platform,identity.authAt]);
+    return respond(res,201,{session:deviceRecord(s,s.id),sandbox:true});
+  }
+  const current=await activeSession(identity);
+  if(p[1]==='session'&&p.length===2&&method==='GET')
+    return respond(res,200,{session:deviceRecord(current,current.id),sandbox:true});
+  if(p[1]==='sessions'){
+    if(p.length===2&&method==='GET'){
+      const rows=await query('SELECT * FROM ops.device_sessions WHERE owner_sub=$1 ORDER BY (id=$2) DESC,enrolled_at DESC LIMIT 100',[owner,current.id]);
+      return respond(res,200,{sessions:rows.map(r=>deviceRecord(r,current.id)),sandbox:true});
+    }
+    if(p.length===4&&p[3]==='revoke'&&method==='POST'){
+      const b=await body(req);
+      if(b.confirmed!==true)throw bad('Explicit session revocation required');
+      const [s]=await query('SELECT * FROM ops.revoke_device_session($1,$2,$3,$4)',[owner,identity.hash,identity.authAt,uuid(p[2])]);
+      return respond(res,200,{session:deviceRecord(s,current.id),sandbox:true});
+    }
+  }
+  if(p[1]!=='workspaces')throw notFound();
   if(p.length===2&&method==='GET')return respond(res,200,{workspaces:await query('SELECT id,kind,display_name,created_at FROM ops.workspaces WHERE owner_sub=$1 ORDER BY created_at',[owner]),sandbox:true});
   if(p.length===2&&method==='POST'){
     const b=await body(req);
@@ -167,6 +197,7 @@ const server=http.createServer({requestTimeout:10000,headersTimeout:5000},async(
   try{await route(req,res);}catch(e){
     if(res.headersSent){res.destroy();return;}
     if(e instanceof ApiError)return respond(res,e.status,{error:e.message,sandbox:true});
+    if(e.code==='P0004')return respond(res,401,{error:'Active session and fresh sign-in required',sandbox:true});
     if(e.code==='P0002')return respond(res,404,{error:'Not found',sandbox:true});
     if(e.code==='P0003'||e.code==='23505')return respond(res,409,{error:'Request conflict',sandbox:true});
     if(e.code==='23514'||e.code==='22P02'||e.code==='23502')return respond(res,400,{error:'Invalid request',sandbox:true});

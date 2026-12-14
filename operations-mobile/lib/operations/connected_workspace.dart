@@ -5,12 +5,14 @@ import '../core/theme.dart';
 import '../widgets/common.dart';
 import 'api.dart';
 import 'connected_dashboard.dart';
+import 'device_sessions.dart';
 
 /// Only constructed with an API from a trusted, identity-bound sandbox session.
 /// The default app remains the local sample preview until identity is configured.
 class ConnectedOperationsDashboard extends StatefulWidget {
-  const ConnectedOperationsDashboard({super.key,required this.api});
+  const ConnectedOperationsDashboard({super.key,required this.api,this.onSessionEnded});
   final OperationsApi api;
+  final VoidCallback? onSessionEnded;
   @override
   State<ConnectedOperationsDashboard> createState()=>_ConnectedOperationsDashboardState();
 }
@@ -34,6 +36,12 @@ class _ConnectedOperationsDashboardState extends State<ConnectedOperationsDashbo
   void dispose(){
     _controller.dispose();
     super.dispose();
+  }
+  Future<void> _devices()async{
+    final ended=await Navigator.of(context).push<bool>(MaterialPageRoute(builder:(_)=>DeviceSessionsPage(api:widget.api)));
+    if(!mounted)return;
+    if(ended==true&&widget.onSessionEnded!=null){widget.onSessionEnded!();return;}
+    await _controller.load();
   }
   String _kind(OperationsKind kind)=>kind==OperationsKind.wakala?'Wakala':'Business';
   String _status(String value)=>switch(value){
@@ -257,6 +265,7 @@ class _ConnectedOperationsDashboardState extends State<ConnectedOperationsDashbo
     final s=_controller.snapshot;
     return GradientBackground(child:Scaffold(
       appBar:AppBar(title:const SurePesaLogo(onDark:true,size:24),actions:[
+        IconButton(tooltip:'Account & sessions',onPressed:_controller.loading||_controller.submitting?null:_devices,icon:const Icon(Icons.shield_outlined)),
         IconButton(tooltip:'Refresh server data',onPressed:_controller.loading||_controller.submitting?null:()=>_controller.load(),icon:const Icon(Icons.refresh)),
       ]),
       body:SafeArea(child:Center(child:ConstrainedBox(

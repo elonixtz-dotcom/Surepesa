@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {signLink,verifyLink,parseMinor,sandboxSubject,parseCashCountMinor} from '../src/security.mjs';
+import {signLink,verifyLink,parseMinor,sandboxSubject,parseCashCountMinor,sandboxSessionIdentity} from '../src/security.mjs';
 const key='synthetic-test-key-32-bytes-or-longer';
 const id='f596d700-5430-42a4-8e21-94de3ebd7245';
 test('signed link verifies and is deterministic for idempotent retries',()=>{
@@ -28,4 +28,19 @@ test('cash count minor units accept zero and digits, reject invalid or oversized
     assert.equal(parseCashCountMinor(input),output);
   for(const v of [0,'-1','10.5','1e3','100000000001','\\d','',null])
     assert.throws(()=>parseCashCountMinor(v));
+});
+
+test('verified issuer sid and actual auth time are required and refresh keeps session hash',()=>{
+  const now=1800000000,allow=new Set(['test-a']);
+  const claims={sub:'test-a',emailVerified:true,sid:'issuer-session-A',auth_time:now-600,iat:now-20};
+  const identity=sandboxSessionIdentity(claims,allow,now);
+  const refreshed=sandboxSessionIdentity({...claims,iat:now},allow,now);
+  assert.equal(identity.hash,refreshed.hash);
+  assert.equal(identity.authAt,refreshed.authAt);
+  assert.equal(identity.owner,'test-a');
+  assert.notEqual(identity.hash,claims.sid);
+  assert.notEqual(identity.hash,sandboxSessionIdentity({...claims,sid:'issuer-session-B'},allow,now).hash);
+  for(const patch of [{sid:null},{sid:'bad sid'},{auth_time:null},{auth_time:now+31},{iat:now+31},{iat:now-700},{sub:'other'},{emailVerified:false}]){
+    assert.throws(()=>sandboxSessionIdentity({...claims,...patch},allow,now));
+  }
 });

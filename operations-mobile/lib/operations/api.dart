@@ -9,6 +9,7 @@ enum OperationsKind { wakala, business }
 enum AgencyService { cashIn, cashOut, send, electricity, school, bill, airtime, refill }
 enum CollectionKind { collection, qr }
 enum SampleFinancialOutcome { settled, refunded }
+enum SamplePlatform { web, android, ios, other }
 
 class OperationsApiException implements Exception {
   const OperationsApiException(this.kind, {this.statusCode});
@@ -134,6 +135,13 @@ class OperationsApi {
       throw OperationsApiException(mutates ? ApiFailure.outcomeUnknown : ApiFailure.invalidResponse);
     }
   }
+
+  Future<Map<String,dynamic>> sessionStatus()=>_request('GET','/v1/session');
+  Future<Map<String,dynamic>> enrollSession(SamplePlatform platform)=>
+    _request('POST','/v1/session/enroll',body:{'platform':platform.name.toUpperCase()});
+  Future<Map<String,dynamic>> deviceSessions()=>_request('GET','/v1/sessions');
+  Future<Map<String,dynamic>> revokeSession(String id)=>
+    _request('POST','/v1/sessions/'+requireUuid(id)+'/revoke',body:{'confirmed':true});
 
   Future<List<OperationsScope>> workspaces() async {
     final response = await _request('GET', '/v1/workspaces');

@@ -1,4 +1,4 @@
-import {createHmac,timingSafeEqual} from 'node:crypto';
+import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
 export const methods=Object.freeze(['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','Bank payment','Card payment']);
 export const providers=Object.freeze(['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','CRDB','NBC','NMB','Selcom']);
 export const uuidPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -29,4 +29,18 @@ export function parseCashCountMinor(value) {
   if(typeof value!=='string'||!/^\d{1,12}$/.test(value)||BigInt(value)>100000000000n)
     throw new Error('Invalid sample cash count');
   return BigInt(value).toString();
+}
+
+/** Only use with cryptographically verified JWT claims from the configured
+ * issuer. sid must identify one non-reused issuer login session and auth_time
+ * must represent the actual authentication event, not token refresh time. */
+export function sandboxSessionIdentity(claims,allowed,now=Math.floor(Date.now()/1000)) {
+  const owner=sandboxSubject(claims,allowed);
+  const sid=claims.sid,authTime=claims.auth_time,iat=claims.iat;
+  if(typeof sid!=='string'||!/^[A-Za-z0-9._:-]{1,256}$/.test(sid)||
+      !Number.isSafeInteger(authTime)||authTime<=0||authTime>now+30||
+      !Number.isSafeInteger(iat)||iat<authTime-30||iat>now+30)
+    throw new Error('verified session claims required');
+  return {owner,hash:createHash('sha256').update('operations-device:'+sid).digest('hex'),
+    authAt:new Date(authTime*1000).toISOString()};
 }

@@ -78,4 +78,36 @@ void main() {
     expect(rows.single.id,workspaceId);
     expect(rows.single.kind,OperationsKind.wakala);
   });
+  test('session enrollment and revocation use authenticated explicit routes',()async{
+    var calls=0;
+    final c=api(MockClient((r)async{
+      calls++;
+      expect(r.headers['authorization'],'Bearer synthetic-session');
+      if(calls==1){
+        expect(r.url.path,'/v1/session/enroll');
+        expect(jsonDecode(r.body),{'platform':'ANDROID'});
+      }else{
+        expect(r.url.path,'/v1/sessions/$accountId/revoke');
+        expect(jsonDecode(r.body),{'confirmed':true});
+      }
+      expect(r.method,'POST');
+      return http.Response('{"sandbox":true}',200);
+    }));
+    await c.enrollSession(SamplePlatform.android);
+    await c.revokeSession(accountId);
+    expect(calls,2);
+  });
+  test('session status and device list require authenticated GET',()async{
+    final paths=<String>[];
+    final c=api(MockClient((r)async{
+      expect(r.method,'GET');
+      expect(r.headers['authorization'],'Bearer synthetic-session');
+      paths.add(r.url.path);
+      return http.Response('{"sandbox":true}',200);
+    }));
+    await c.sessionStatus();
+    await c.deviceSessions();
+    expect(paths,['/v1/session','/v1/sessions']);
+  });
+
 }
