@@ -2,13 +2,13 @@
 enum Service {
   cashIn('Cash in'), cashOut('Cash out'), send('Send money'),
   electricity('Electricity'), school('School fees'), bill('Bill payment'),
-  airtime('Airtime'), refill('Get float'), collection('Payment request'),
-  pushBill('PushBill'), link('Payment link'), qr('QR payment'),
+  airtime('Airtime'), refill('Get float'), collection('Accept payment'),
+  qr('QR payment'),
   external('External collection');
   const Service(this.label);
   final String label;
-  bool get business => [collection,pushBill,link,qr,external].contains(this);
-  bool get checkout => [collection,link,qr].contains(this);
+  bool get business => [collection,qr,external].contains(this);
+  bool get checkout => [collection,qr].contains(this);
 }
 
 enum PreviewStatus { created, pending, confirmed, completed, failed }
@@ -30,6 +30,8 @@ class PreviewEntry {
   final DateTime createdAt = DateTime.now();
   PreviewStatus status;
   String? payerMethod;
+  bool settled = false;
+  bool refunded = false;
   bool get open => status == PreviewStatus.created || status == PreviewStatus.pending || status == PreviewStatus.confirmed;
 }
 
@@ -54,9 +56,14 @@ class OperationsPreview {
   ];
   final bool wakala;
   final List<SampleAccount> accounts;
-  static const providers = ['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','CRDB','NBC','Selcom'];
+  static const providers = ['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','CRDB','NBC','NMB','Selcom'];
   static const paymentMethods = ['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','Bank payment','Card payment'];
   static const refillSources = ['Sample super-agent','Sample bank funding','Sample float supplier'];
+  // Explicitly simulated connectivity; not a network detector.
+  bool online = true;
+  void _requireOnline() {
+    if (!online) throw StateError('Offline preview: reconnect and verify status before continuing.');
+  }
   int cash = 1200000;
   int refillReserve = 1000000;
   final List<PreviewEntry> entries = [];
@@ -67,6 +74,28 @@ class OperationsPreview {
   SampleAccount account(String id) => accounts.firstWhere((a)=>a.id==id);
   int get totalFloat => wakala ? connected.fold(0,(sum,a)=>sum+a.balance) : 0;
   int get collected => entries.where((e)=>e.service.business && e.status==PreviewStatus.completed).fold(0,(sum,e)=>sum+e.amount);
+  int get refundedTotal => entries.where((e)=>e.service.business && e.refunded).fold(0,(sum,e)=>sum+e.amount);
+  int get settledTotal => entries.where((e)=>e.service.business && e.settled && !e.refunded).fold(0,(sum,e)=>sum+e.amount);
+  int get netCollections => collected-refundedTotal;
+  int get awaitingSettlement => netCollections-settledTotal;
+  // Counts recorded in the current session; never alter the expected cash automatically.
+  int? countedCash;
+  int? get cashDifference => countedCash == null ? null : countedCash!-cash;
+  void recordCashCount(int amount) {
+    _requireOnline();
+    if (!wakala || amount<0 || amount>1000000000 || unresolved) throw StateError('Resolve open agency activity and enter a valid sample cash count.');
+    countedCash=amount;
+  }
+  void settleSample(PreviewEntry e) {
+    _requireOnline();
+    if (wakala || !entries.contains(e) || !e.service.business || e.status!=PreviewStatus.completed || e.refunded || e.settled) throw StateError('Only an eligible confirmed collection can settle once.');
+    e.settled=true;
+  }
+  void refundSample(PreviewEntry e) {
+    _requireOnline();
+    if (wakala || !entries.contains(e) || !e.service.business || e.status!=PreviewStatus.completed || e.refunded || e.settled) throw StateError('Only a confirmed, unsettled sample collection can be refunded once.');
+    e.refunded=true;
+  }
   int get pendingCount => entries.where((e)=>e.open).length;
   int get completedCount => entries.where((e)=>e.status==PreviewStatus.completed).length;
   int get failedCount => entries.where((e)=>e.status==PreviewStatus.failed).length;
@@ -75,12 +104,14 @@ class OperationsPreview {
   int get agencyVolume => entries.where((e)=>!e.service.business && e.service!=Service.refill && e.status==PreviewStatus.completed).fold(0,(sum,e)=>sum+e.amount);
 
   void setConnected(String id,bool value) {
+    _requireOnline();
     final a=account(id);
     if (entries.any((e)=>e.accountId==id && e.open)) throw StateError('Resolve pending activity for this account first.');
     a.connected=value;
   }
 
   SampleAccount addSampleAccount(String provider) {
+    _requireOnline();
     if (!providers.contains(provider) || (wakala && provider=='Selcom')) throw StateError('Unsupported sample provider for this workspace.');
     final n=_nextAccount++;
     final a=SampleAccount('${wakala?'WK':'BZ'}-$n',provider,'Sample account $n',0);
@@ -89,6 +120,7 @@ class OperationsPreview {
   }
 
   PreviewEntry start(Service service,String accountId,int amount,String reference,{String? payerMethod}) {
+    _requireOnline();
     if (service.business==wakala) throw StateError('Service belongs to a different workspace.');
     final a=account(accountId);
     if (!a.connected) throw StateError('Select a connected sample account.');
@@ -97,7 +129,6 @@ class OperationsPreview {
     if (reference.trim().isEmpty || reference.length>40) throw StateError('Enter a sample reference.');
     if (service==Service.cashOut && cash<amount) throw StateError('Insufficient physical cash.');
     if (service==Service.refill && (refillReserve<amount || !refillSources.contains(payerMethod))) throw StateError('Select a sample supplier and available funding reserve.');
-    if (service==Service.pushBill && !paymentMethods.contains(payerMethod)) throw StateError('Choose a sample customer payment method.');
     if (wakala && service!=Service.cashOut && service!=Service.refill && a.balance<amount) throw StateError('Insufficient electronic float.');
     if (service==Service.external) throw StateError('External collections require a distinct sample provider event.');
     final e=PreviewEntry('TEST-${wakala?'WK':'BZ'}-${_next++}',service,accountId,a.provider,amount,reference.trim(),
@@ -107,6 +138,7 @@ class OperationsPreview {
   }
 
   void beginCheckout(PreviewEntry e,String method) {
+    _requireOnline();
     if (!entries.contains(e) || !e.service.checkout || e.status!=PreviewStatus.created) throw StateError('Checkout is no longer available.');
     if (!paymentMethods.contains(method)) throw StateError('Unsupported customer payment method.');
     if (!account(e.accountId).connected) throw StateError('Receiving account is not connected.');
@@ -116,6 +148,7 @@ class OperationsPreview {
 
   /// Explicit simulated event; replay of a provider-scoped reference never adds revenue twice.
   bool recordExternalSample(String accountId,int amount,String reference) {
+    _requireOnline();
     if (wakala) throw StateError('This is a business collection sample.');
     final a=account(accountId);
     if (!a.connected || amount<100 || amount>10000000 || reference.trim().isEmpty || reference.length>40) throw StateError('Invalid sample event.');
@@ -126,6 +159,7 @@ class OperationsPreview {
   }
 
   void resolve(PreviewEntry e,bool success) {
+    _requireOnline();
     if (!entries.contains(e) || e.status!=PreviewStatus.pending) return;
     if (!success) { e.status=PreviewStatus.failed; return; }
     final a=account(e.accountId);
@@ -134,6 +168,7 @@ class OperationsPreview {
       // Collection reporting only: never increases an internal wallet or agent float.
     } else if (e.service==Service.cashOut) {
       a.balance+=e.amount;
+      countedCash=null;
       e.status=PreviewStatus.confirmed;
       return;
     } else if (e.service==Service.refill) {
@@ -144,14 +179,17 @@ class OperationsPreview {
       if(a.balance<e.amount) throw StateError('Insufficient sample float.');
       a.balance-=e.amount;
       cash+=e.amount;
+      countedCash=null;
     }
     e.status=PreviewStatus.completed;
   }
 
   void recordCash(PreviewEntry e) {
+    _requireOnline();
     if (!entries.contains(e) || e.service!=Service.cashOut || e.status!=PreviewStatus.confirmed) return;
     if (cash<e.amount) throw StateError('Cash shortage.');
     cash-=e.amount;
+    countedCash=null;
     e.status=PreviewStatus.completed;
   }
 }
