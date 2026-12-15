@@ -5,10 +5,12 @@ bool isAgencyBank(String provider)=>const ['NBC','CRDB','NMB'].contains(provider
 /// Synthetic sample input, not an actual provider credential or entitlement.
 class SampleProviderFixture {
   const SampleProviderFixture({required this.accountId,required this.provider,
-    required this.label,required this.wakala,required this.floatTzs,this.newAgency=false});
+    required this.label,required this.wakala,required this.floatTzs,this.newAgency=false,
+    this.authorizationGeneration=0});
   final String accountId,provider,label;
   final bool wakala,newAgency;
   final int? floatTzs;
+  final int authorizationGeneration;
   bool get requiresBankDevice=>wakala&&isAgencyBank(provider);
 }
 
@@ -46,8 +48,9 @@ class SampleProviderSnapshot {
     :fixture.wakala
     ?const ['Cash in','Cash out','Send money','Bills','Airtime','Float replenishment']
     :const ['Collections','QR intent','Settlement reporting','Eligible refunds'];
-  bool matches({required String accountId,required String provider,required bool wakala})=>
-    fixture.accountId==accountId&&fixture.provider==provider&&fixture.wakala==wakala;
+  bool matches({required String accountId,required String provider,required bool wakala,
+    int authorizationGeneration=0})=>fixture.accountId==accountId&&fixture.provider==provider&&
+      fixture.wakala==wakala&&fixture.authorizationGeneration==authorizationGeneration;
 }
 
 class SampleProviderConnection {
@@ -83,7 +86,8 @@ class SampleProviderConnection {
   void activateSampleBankDevice(TransactionChannel? channel){
     if(!fixture.requiresBankDevice||_stage!=ProviderLinkStage.deviceActivation)throw StateError('Bank approval is required before sample device activation.');
     if(!_hasData(channel)){_stage=ProviderLinkStage.unavailable;return;}
-    _sampleDeviceReference='TEST-DEVICE-'+fixture.accountId;
+    final generation=fixture.authorizationGeneration;
+    _sampleDeviceReference='TEST-DEVICE-${fixture.accountId}${generation==0?'':'-R$generation'}';
     _stage=ProviderLinkStage.synchronizing;
   }
   void synchronize(TransactionChannel? channel){

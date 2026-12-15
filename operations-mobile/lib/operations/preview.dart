@@ -25,6 +25,9 @@ class SampleAccount {
   int balance;
   bool connected;
   SampleProviderSnapshot? providerSnapshot;
+  int _authorizationGeneration = 0;
+  bool _recoveryPending = false;
+  bool get recoveryPending => _recoveryPending;
 }
 
 class PreviewEntry {
@@ -190,24 +193,44 @@ class OperationsPreview {
     _requireData();
     final a=account(id);
     if (entries.any((e)=>e.accountId==id && e.open)) throw StateError('Resolve pending activity for this account first.');
+    if(value&&a.recoveryPending)throw StateError('Complete sample provider recovery before reconnecting.');
     if(value&&requiresBankDevice(a)&&a.providerSnapshot?.bankDeviceActivated!=true)throw StateError('Activate a test bank device first.');
     a.connected=value;
     if(!value)a.providerSnapshot=null;
   }
 
+  /// Suspend one local account while a replacement sample authorization is pending.
+  void beginSampleRecovery(String id) {
+    _requireData();
+    final a = account(id);
+    if (!wakala || !a.connected) {
+      throw StateError('Select a connected Wakala sample account.');
+    }
+    if (entries.any((e) => e.accountId == id && e.open)) {
+      throw StateError('Resolve open activity on this account before recovery.');
+    }
+    a._authorizationGeneration++;
+    a._recoveryPending = true;
+    a.providerSnapshot = null;
+    a.connected = false;
+  }
+
   SampleProviderFixture providerFixture(SampleAccount a)=>SampleProviderFixture(
-    accountId:a.id,provider:a.provider,label:a.label,wakala:wakala,floatTzs:wakala?a.balance:null,newAgency:a.newAgency);
+    accountId:a.id,provider:a.provider,label:a.label,wakala:wakala,floatTzs:wakala?a.balance:null,newAgency:a.newAgency,
+    authorizationGeneration:a._authorizationGeneration);
 
   void connectVerifiedSample(String id,SampleProviderSnapshot snapshot){
     _requireData();
     final a=account(id);
-    if(!snapshot.matches(accountId:id,provider:a.provider,wakala:wakala)||(requiresBankDevice(a)&&!snapshot.bankDeviceActivated)){
+    if(!snapshot.matches(accountId:id,provider:a.provider,wakala:wakala,
+        authorizationGeneration:a._authorizationGeneration)||(requiresBankDevice(a)&&!snapshot.bankDeviceActivated)){
       throw StateError('Sample provider profile does not match the workspace account.');
     }
     if(entries.any((e)=>e.accountId==id&&e.open))throw StateError('Resolve pending activity first.');
     // Historical import does not reset balances or create transactions.
     a.providerSnapshot=snapshot;
     a.connected=true;
+    a._recoveryPending=false;
   }
 
   SampleAccount sampleAccountCandidate(String provider,{bool newAgency=false}){
