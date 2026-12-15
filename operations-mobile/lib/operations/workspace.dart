@@ -12,6 +12,8 @@ import 'provider_mark.dart';
 import 'workspace_insights.dart';
 import 'agency_applications.dart';
 import 'agency_applications_ui.dart';
+import 'agency_network.dart';
+import 'agency_network_ui.dart';
 import '../widgets/prism_journey.dart';
 import '../widgets/privacy_cover.dart';
 
@@ -38,8 +40,9 @@ class OperationsWorkspace extends StatefulWidget {
 }
 
 class _OperationsWorkspaceState extends State<OperationsWorkspace> {
-  late final agency=widget.initialAgencyPreview??OperationsPreview();
-  late final applications=widget.agencyApplications??AgencyApplications();
+  late final _network=AgencyNetwork(widget.initialAgencyPreview??OperationsPreview(),widget.agencyApplications??AgencyApplications());
+  OperationsPreview get agency=>_network.active.scope;
+  AgencyApplications get applications=>_network.active.applications;
   final business=OperationsPreview(wakala:false);
   late bool wakala=widget.workspace!=WorkspaceType.business;
   @override
@@ -77,7 +80,15 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   void _focusAccount(SampleAccount a)=>setState((){_focusedAccountId=a.id;tab=0;onlyOpen=false;});
   bool get online=>data.online;
   bool get dataAvailable=>data.dataAvailable;
-  void _setConnectivity(SampleEnvironment value)=>setState((){agency.environment=value;business.environment=value;});
+  void _setConnectivity(SampleEnvironment value)=>setState((){_network.setEnvironment(value);business.environment=value;});
+  Future<void> _openNetwork()async{
+    if(!wakala||_submitting)return;
+    final selected=await openAgencyNetwork(context,network:_network,hidden:_private);
+    if(!mounted)return;
+    setState((){
+      if(selected!=null){_network.select(selected);tab=0;onlyOpen=false;_focusedAccountId=null;}
+    });
+  }
   Future<void> _testControls()async{
     await showModalBottomSheet<void>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>
       SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(20,0,20,20),child:Column(
@@ -279,14 +290,16 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         if(v=='safety')_safety();
         if(v=='test')_testControls();
         if(v=='privacy')_togglePrivacy();
+        if(v=='network')_openNetwork();
       },itemBuilder:(_)=>[
+        if(wakala)const PopupMenuItem(value:'network',child:Text('Outlets & team')),
         PopupMenuItem(value:'privacy',child:Row(children:[Icon(_private?Icons.visibility_outlined:Icons.visibility_off_outlined,size:19),const SizedBox(width:10),Text(_private?'Show financial details':'Hide financial details')])),
         const PopupMenuItem(value:'safety',child:Text('Account & device safety')),
         const PopupMenuItem(value:'test',child:Text('Preview controls')),
       ]),
     ]),
     body:SafeArea(top:false,child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:650),
-      child:ListView(key:ValueKey((wakala,tab,_focusedAccountId)),padding:const EdgeInsets.fromLTRB(14,12,14,16),children:[
+      child:ListView(key:ValueKey((wakala,tab,_focusedAccountId,wakala?_network.active.id:'BUSINESS')),padding:const EdgeInsets.fromLTRB(14,12,14,16),children:[
         if(widget.workspace==WorkspaceType.both&&tab==0)...[
           SegmentedButton<bool>(segments:const [
             ButtonSegment(value:true,label:Text('Wakala')),
@@ -295,6 +308,14 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
             wakala=v.first;tab=0;onlyOpen=false;_focusedAccountId=null;})),
           const SizedBox(height:10),
         ],
+        if(wakala&&_network.outlets.length>1)Padding(padding:const EdgeInsets.only(bottom:8),child:Material(
+          color:Colors.white,borderRadius:BorderRadius.circular(12),child:InkWell(borderRadius:BorderRadius.circular(12),
+            onTap:_submitting?null:_openNetwork,child:Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:9),child:Row(children:[
+              const Icon(Icons.storefront_outlined,color:SpColors.teal,size:20),const SizedBox(width:8),
+              Expanded(child:Text(_network.active.name,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:13,fontWeight:FontWeight.w700))),
+              Text(_network.outlets.length.toString()+' outlets',style:const TextStyle(fontSize:11,color:SpColors.ink2)),
+              const SizedBox(width:6),const Icon(Icons.unfold_more_rounded,size:17,color:SpColors.inkMuted),
+            ]))))),
         if(_private&&tab!=0)Padding(padding:const EdgeInsets.only(bottom:8),child:Row(children:[
           const Icon(Icons.visibility_off_outlined,size:17,color:SpColors.ink2),const SizedBox(width:7),
           const Expanded(child:Text('Financial details hidden',style:TextStyle(fontSize:12,color:SpColors.ink2))),

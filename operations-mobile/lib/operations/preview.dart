@@ -45,7 +45,7 @@ class PreviewEntry {
 
 /// Each instance belongs to exactly one workspace; balances and records never cross scopes.
 class OperationsPreview {
-  OperationsPreview({this.wakala=true}) : accounts = wakala ? [
+  OperationsPreview({this.wakala=true,this.outletKey}) : accounts = outletKey!=null ? <SampleAccount>[] : wakala ? [
     SampleAccount('WK-01','M-Pesa','Agency line •4521',950000),
     SampleAccount('WK-02','Mixx by Yas','Agency line •6102',80000),
     SampleAccount('WK-03','Airtel Money','Agency line •7814',620000),
@@ -61,9 +61,16 @@ class OperationsPreview {
     SampleAccount('BZ-05','Selcom','Gateway merchant •4208',0),
     SampleAccount('BZ-06','NBC','Settlement account •8743',0,connected:false),
     SampleAccount('BZ-07','HaloPesa','Collection account •7825',0,connected:false),
-  ];
+  ] {
+    if(outletKey!=null){
+      if(!wakala||!RegExp(r'^OUT-[0-9]{1,6}$').hasMatch(outletKey!))throw ArgumentError('Invalid local outlet scope');
+      cash=0;refillReserve=0;
+    }
+  }
   final bool wakala;
+  final String? outletKey;
   final List<SampleAccount> accounts;
+  String get _accountPrefix=>wakala?(outletKey==null?'WK':'WK-$outletKey'):'BZ';
   static const providers = ['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','CRDB','NBC','NMB','Selcom'];
   static const paymentMethods = ['M-Pesa','Mixx by Yas','Airtel Money','HaloPesa','Bank payment','Card payment'];
   static const refillSources = ['Sample super-agent','Sample bank funding','Sample float supplier'];
@@ -74,7 +81,7 @@ class OperationsPreview {
   bool supports(Service service)=>online&&(dataAvailable||service.supportsUssd);
   bool requiresBankDevice(SampleAccount a)=>wakala&&isAgencyBank(a.provider);
   bool canUseAccount(SampleAccount a,Service service){
-    if(!a.connected||!supports(service))return false;
+    if(!accounts.contains(a)||!a.connected||!supports(service))return false;
     if(!requiresBankDevice(a))return true;
     return a.providerSnapshot?.bankDeviceActivated==true&&dataAvailable&&
       const [Service.cashIn,Service.cashOut,Service.send,Service.electricity,Service.school,Service.bill].contains(service);
@@ -162,7 +169,7 @@ class OperationsPreview {
     _requireData();
     if(!providers.contains(provider)||(wakala&&provider=='Selcom'))throw StateError('Unsupported sample provider.');
     if(newAgency&&!wakala)throw StateError('Agency applications are Wakala-only.');
-    return SampleAccount((wakala?'WK':'BZ')+'-'+_nextAccount.toString(),provider,(newAgency?'New sample agency ':'Sample account ')+_nextAccount.toString(),0,connected:false,newAgency:newAgency);
+    return SampleAccount(_accountPrefix+'-'+_nextAccount.toString(),provider,(newAgency?'New sample agency ':'Sample account ')+_nextAccount.toString(),0,connected:false,newAgency:newAgency);
   }
 
   SampleAccount addVerifiedSampleAccount(SampleProviderSnapshot snapshot){
@@ -182,7 +189,7 @@ class OperationsPreview {
     _requireData();
     if (!providers.contains(provider) || (wakala && (provider=='Selcom'||isAgencyBank(provider)))) throw StateError('Use the approved sample connection flow for this provider.');
     final n=_nextAccount++;
-    final a=SampleAccount('${wakala?'WK':'BZ'}-$n',provider,'Sample account $n',0);
+    final a=SampleAccount('$_accountPrefix-$n',provider,'Sample account $n',0);
     accounts.add(a);
     return a;
   }
@@ -212,7 +219,7 @@ class OperationsPreview {
     if (service==Service.refill && (refillReserve<amount || !refillSources.contains(payerMethod))) throw StateError('Select a sample supplier and available funding reserve.');
     if (wakala && service!=Service.cashOut && service!=Service.refill && a.balance<amount) throw StateError('Insufficient electronic float.');
     if (service==Service.external) throw StateError('External collections require a distinct sample provider event.');
-    final e=PreviewEntry('TEST-${wakala?'WK':'BZ'}-${_next++}',service,accountId,a.provider,amount,reference.trim(),
+    final e=PreviewEntry('TEST-$_accountPrefix-${_next++}',service,accountId,a.provider,amount,reference.trim(),
       status:service.checkout?PreviewStatus.created:PreviewStatus.pending,payerMethod:payerMethod,customerRef:customerRef,createdVia:channel!);
     entries.insert(0,e);
     if(requestKey!=null)_requestEntries[requestKey]=e;
