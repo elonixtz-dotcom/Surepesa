@@ -9,7 +9,7 @@ import { greeting, initials, relativeTime, short, splitMoney, titleCase } from '
 import type { MerchantOverview, Money, OnboardingStep, Receipt } from '../lib/types';
 import { RequestPaymentDialog } from '../components/RequestPaymentDialog';
 import { Brand } from '../components/Brand';
-import { CountUp, Horizon, useSpotlight } from '../components/Motion';
+import { CountUp } from '../components/Motion';
 
 export function Dashboard({ onSignOut, businessId, canAcceptPayments, onOpenVerification, onOpenReports, onOpenMethods }: {
   onSignOut: () => void;
@@ -22,7 +22,6 @@ export function Dashboard({ onSignOut, businessId, canAcceptPayments, onOpenVeri
   const [requesting, setRequesting] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
   const closePayment = useCallback(() => setRequesting(false), []);
-  useSpotlight();
 
   const loadDashboard = useCallback(() => loadOverview(businessId), [businessId]);
   const { data, error, refresh: load, refreshing, updatedAt } = useLiveResource(`overview:${businessId ?? 'default'}`, loadDashboard);
@@ -66,8 +65,7 @@ export function Dashboard({ onSignOut, businessId, canAcceptPayments, onOpenVeri
       <div className="shell">
         <Topbar data={data} onSignOut={onSignOut} />
 
-        <section className="hero enter" style={{ ['--i' as string]: 0 }}>
-          <Horizon variant="banner" />
+        <section className="hero prism-dashboard-hero prism-atmosphere enter">
           <div>
             <h1>{greeting()}, {firstName || 'there'}</h1>
             <p>{business.tradingName} · {new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
@@ -75,7 +73,7 @@ export function Dashboard({ onSignOut, businessId, canAcceptPayments, onOpenVeri
           <div className="spacer" />
           <div className="hero-actions">
             <MerchantIdChip code={business.merchantCode} />
-            {canRequestPayment && <button className="btn primary" onClick={() => setRequesting(true)}>
+            {canRequestPayment && <button className="btn prism-primary" onClick={() => setRequesting(true)}>
               Request payment
             </button>}
           </div>
@@ -292,7 +290,7 @@ function BusinessPhoneForm({ businessId, onClose, onSaved }: { businessId: strin
 function Stat({ i, label, money, value, foot, lead }: { i: number; label: string; money?: Money; value?: string; foot?: React.ReactNode; lead?: boolean }) {
   const m = money ? splitMoney(money) : null;
   return (
-    <div className={`card stat spot enter${lead ? ' lead' : ''}`} style={{ ['--i' as string]: i + 1 }}>
+    <div className={`card stat enter${lead ? ' lead' : ''}`} style={{ ['--i' as string]: i + 1 }}>
       <span className="stat-label">{label}</span>
       <span className="stat-value num">
         {m ? (<><small>{m.currency}</small><CountUp value={m.amount} delay={i * 80} /></>) : value !== undefined ? <CountUp value={value} delay={i * 80} /> : null}

@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { Brand } from '../components/Brand';
+import { PrismJourney } from '../components/PrismJourney';
 import { DEMO, MerchantSession, registerBusiness, saveProfile } from '../lib/api';
 
 const REGIONS = [
@@ -30,28 +30,25 @@ export function Onboarding({ session, onDone, onSignOut }: { session: MerchantSe
   const step = session.profileComplete ? 2 : 1;
   const scene = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (DEMO) scene.current?.focus();
+    scene.current?.focus();
   }, [step]);
   return (
-    <div className={`onboard${DEMO ? ' onboard-prism' : ''}`} data-stage={step}>
-      <header className="topbar shell">
-        <Brand />
-        <div className="spacer" />
-        <span className="muted small">{session.email}</span>
-        <button className="btn ghost sm" onClick={onSignOut}>{DEMO ? 'Exit sample setup' : 'Sign out'}</button>
-      </header>
-      <main className="onboard-main">
-        <ol className="stepper" aria-label="Setup progress">
-          <li className={step === 1 ? 'current' : 'done'} aria-current={step === 1 ? 'step' : undefined}><span>1</span>Your details</li>
-          <li className={step === 2 ? 'current' : ''} aria-current={step === 2 ? 'step' : undefined}><span>2</span>Your business</li>
-          {!DEMO && <li><span>3</span>Verification</li>}
-        </ol>
-        <div className="card onboard-card" key={step} ref={scene} tabIndex={DEMO ? -1 : undefined} aria-labelledby="onboard-title">
-          {step === 1 ? <ProfileStep onDone={onDone} /> : <BusinessStep onDone={onDone} />}
-        </div>
-        <p className="security-note center">{DEMO ? 'Enter fictional information. This sample lasts until you reload or exit it.' : 'Your information is used to verify your business, as required for payment services in Tanzania.'}</p>
-      </main>
-    </div>
+    <PrismJourney
+      stage={step}
+      title={step === 1 ? 'Start with the account owner.' : 'Add your registered business.'}
+      detail={step === 1 ? 'Use the details of the person who will manage this merchant account.' : 'These details identify your business on payment records and are used during verification.'}
+      action={<button className="btn ghost sm" onClick={onSignOut}>{DEMO ? 'Exit sample setup' : 'Sign out'}</button>}
+      context={<ol className="prism-journey-steps" aria-label="Setup progress">
+        <li aria-current={step === 1 ? 'step' : undefined} data-complete={step > 1 || undefined}>Your details</li>
+        <li aria-current={step === 2 ? 'step' : undefined}>Your business</li>
+      </ol>}
+    >
+      <div className="prism-entrance prism-onboarding-form" key={step} ref={scene} tabIndex={-1} aria-labelledby="onboard-title">
+        <p className="prism-kicker">Step {step} of 2</p>
+        {step === 1 ? <ProfileStep onDone={onDone} /> : <BusinessStep onDone={onDone} />}
+        <p className="security-note">{DEMO ? 'Enter fictional information. This sample lasts until you reload or exit it.' : 'You can submit your verification document from the dashboard after registration.'}</p>
+      </div>
+    </PrismJourney>
   );
 }
 
@@ -103,7 +100,7 @@ function ProfileStep({ onDone }: { onDone: () => void }) {
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
-        <button className="btn primary" disabled={busy || !ok}>{busy ? 'Saving…' : 'Continue'}</button>
+        <button className="btn prism-primary" disabled={busy || !ok}>{busy ? 'Saving…' : 'Continue'}</button>
       </div>
     </form>
   );
@@ -149,7 +146,7 @@ function BusinessStep({ onDone }: { onDone: () => void }) {
         <p>{DEMO ? 'Sample merchant payment ID' : 'Merchant payment ID'}</p>
         <div className="till-number num">{created}</div>
         <p className="muted">{DEMO ? 'Open the dashboard to review the sample business and its verification checklist.' : 'Use this ID in SUREPESA payment requests and QR codes. Available payment services depend on business verification and activation.'}</p>
-        <button className="btn primary" onClick={onDone}>Go to dashboard</button>
+        <button className="btn prism-primary" onClick={onDone}>Go to dashboard</button>
       </div>
     );
   }
@@ -203,7 +200,7 @@ function BusinessStep({ onDone }: { onDone: () => void }) {
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
-        <button className="btn primary" disabled={busy || !ok}>{busy ? 'Registering…' : 'Register business'}</button>
+        <button className="btn prism-primary" disabled={busy || !ok}>{busy ? 'Registering…' : 'Register business'}</button>
       </div>
     </form>
   );
