@@ -185,6 +185,8 @@
 .prism-workspace .prism-dashboard-hero .merchant-payment-id small { color: var(--prism-muted); }
 .prism-workspace .prism-verification { background: var(--prism-panel); border: 1px solid var(--prism-line); }
 .prism-workspace .prism-verification .notice-inline { border-color: var(--prism-line); }
+.prism-example-picker { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; color: var(--prism-muted); font-size: 13px; }
+.prism-example-picker select { color: var(--prism-ink); background: var(--prism-panel); border: 1px solid var(--prism-line); border-radius: 8px; min-height: 36px; padding-inline: 8px; }
 
 @media (max-width: 940px) {
   .prism-hero-grid { gap: 28px; }
@@ -222,7 +224,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .prism-atmosphere::before, .prism-entrance, .prism-payment--story .prism-payment-body { animation: none; }
+  .prism-atmosphere::before, .prism-entrance, .prism-payment--story .prism-payment-body, .prism-workspace .enter { animation: none; }
   .prism-solution { transition: none; }
   .prism-solution:hover { transform: none; }
 }

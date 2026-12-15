@@ -21,6 +21,7 @@ export function Dashboard({ onSignOut, businessId, canAcceptPayments, onOpenVeri
 }) {
   const [requesting, setRequesting] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
+  const [example, setExample] = useState(() => new URLSearchParams(window.location.search).get('demo') ?? '');
   const closePayment = useCallback(() => setRequesting(false), []);
 
   const loadDashboard = useCallback(() => loadOverview(businessId), [businessId]);
@@ -54,14 +55,22 @@ export function Dashboard({ onSignOut, businessId, canAcceptPayments, onOpenVeri
 
   return (
     <>
-      {DEMO && (
-        <div className="banner">
-          <span>Demo data</span>
-          <a href="?demo=busy">Busy merchant</a>
-          <a href="?demo=new">New merchant</a>
-          <a href="?">Seeded</a>
-        </div>
-      )}
+      {DEMO && businessId === 'demo' && <label className="prism-example-picker">
+        Sample data
+        <select value={example} onChange={event => {
+          const value = event.target.value;
+          const url = new URL(window.location.href);
+          if (value) url.searchParams.set('demo', value);
+          else url.searchParams.delete('demo');
+          window.history.replaceState(window.history.state, '', url);
+          setExample(value);
+          load();
+        }}>
+          <option value="">Standard merchant</option>
+          <option value="busy">Busy merchant</option>
+          <option value="new">New merchant</option>
+        </select>
+      </label>}
       <div className="shell">
         <Topbar data={data} onSignOut={onSignOut} />
 
@@ -98,7 +107,7 @@ export function Dashboard({ onSignOut, businessId, canAcceptPayments, onOpenVeri
           />
         </section>
 
-        {businessId && onOpenReports && <PaymentSourcesSummary businessId={businessId} onOpenReports={onOpenReports}/>}
+        {businessId && onOpenReports && <PaymentSourcesSummary key={example} businessId={businessId} onOpenReports={onOpenReports}/>}
 
         <section className="grid split">
           <div className="card enter" style={{ ['--i' as string]: 5 }}>
