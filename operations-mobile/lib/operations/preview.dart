@@ -1,4 +1,5 @@
 /// In-memory, synthetic operations only. No provider calls or actual financial ledger.
+import 'commission_reporting.dart';
 import 'connectivity.dart';
 import 'provider_connection.dart';
 enum Service {
@@ -40,6 +41,7 @@ class PreviewEntry {
   final String? customerRef;
   bool settled = false;
   bool refunded = false;
+  int? _commissionTzs;
   bool get open => status == PreviewStatus.created || status == PreviewStatus.pending || status == PreviewStatus.confirmed;
 }
 
@@ -140,6 +142,49 @@ class OperationsPreview {
   bool get unresolved => pendingCount > 0;
   int collectionFor(String accountId) => entries.where((e)=>e.accountId==accountId && e.service.business && e.status==PreviewStatus.completed).fold(0,(sum,e)=>sum+e.amount);
   int get agencyVolume => entries.where((e)=>!e.service.business && e.service!=Service.refill && e.status==PreviewStatus.completed).fold(0,(sum,e)=>sum+e.amount);
+
+  CommissionReport get commissionReport => CommissionReport(_commissionRecords());
+
+  Iterable<CommissionRecord> _commissionRecords() sync* {
+    if (!wakala) return;
+    final outletId = outletKey ?? 'MAIN';
+    for (final account in connected) {
+      final snapshot = account.providerSnapshot;
+      if (snapshot == null) continue;
+      for (final record in snapshot.history) {
+        yield CommissionRecord(
+          source: CommissionSource.imported,
+          outletId: outletId,
+          accountId: account.id,
+          provider: account.provider,
+          reference: record.reference,
+          amountTzs: record.commissionTzs,
+        );
+      }
+    }
+    for (final entry in entries) {
+      if (entry.status != PreviewStatus.completed ||
+          entry.service.business || entry.service == Service.refill) {
+        continue;
+      }
+      yield CommissionRecord(
+        source: CommissionSource.currentSession,
+        outletId: outletId,
+        accountId: entry.accountId,
+        provider: entry.provider,
+        reference: entry.id,
+        amountTzs: entry._commissionTzs,
+      );
+    }
+  }
+
+  // Generic fixture amounts exercise reported, zero, and absent fields.
+  // They are independent of the provider, transaction value, and balances.
+  int? _simulateCommission(Service service) => switch (service) {
+    Service.cashIn || Service.cashOut => 75,
+    Service.send => 0,
+    _ => null,
+  };
 
   void setConnected(String id,bool value) {
     _requireData();
@@ -260,6 +305,7 @@ class OperationsPreview {
     } else if (e.service==Service.cashOut) {
       a.balance+=e.amount;
       countedCash=null;
+      e._commissionTzs = _simulateCommission(e.service);
       e.status=PreviewStatus.confirmed;
       e.lastChannel=channel!;
       return;
@@ -272,6 +318,7 @@ class OperationsPreview {
       a.balance-=e.amount;
       cash+=e.amount;
       countedCash=null;
+      e._commissionTzs = _simulateCommission(e.service);
     }
     e.status=PreviewStatus.completed;
     e.lastChannel=channel!;
