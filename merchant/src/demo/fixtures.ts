@@ -84,9 +84,29 @@ function fresh(base: MerchantOverview): MerchantOverview {
   };
 }
 
-export async function demoOverview(_businessId?: string): Promise<MerchantOverview> {
+export async function demoOverview(registration?: {
+  business: MerchantOverview['businesses'][number] & { legalName: string };
+  owner: MerchantOverview['owner'];
+}): Promise<MerchantOverview> {
   await new Promise((r) => setTimeout(r, 350)); // feel a real round trip
   const base = real as MerchantOverview;
+  if (registration) {
+    const overview = fresh(base);
+    const { business, owner } = registration;
+    return {
+      ...overview,
+      owner,
+      business: { ...overview.business, ...business },
+      businesses: [business],
+      onboarding: {
+        ...overview.onboarding,
+        done: 1,
+        steps: overview.onboarding.steps.map((step) => step.key === 'details'
+          ? { ...step, done: true, detail: 'Complete' }
+          : step),
+      },
+    };
+  }
   const v = variant();
   return v === 'busy' ? busy(base) : v === 'new' ? fresh(base) : base;
 }
@@ -110,7 +130,7 @@ const emptyCollections = (): CollectionTotals => ({
 });
 
 /** Explicit demo-mode illustration. Connected reports always use the ledger API. */
-export async function demoPaymentSources(_businessId: string, input: { from?: string; to?: string } = {}): Promise<MerchantPaymentSources> {
+export async function demoPaymentSources(businessId: string, input: { from?: string; to?: string } = {}): Promise<MerchantPaymentSources> {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date());
   const shift = (day: string, days: number) => new Date(Date.parse(day + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10);
   const to = input.to || today;
@@ -126,7 +146,7 @@ export async function demoPaymentSources(_businessId: string, input: { from?: st
     mode: 'SIMULATED_LEDGER', bankStatementConnected: false, walletBalance: '0.00',
     summary: emptyCollections(), sources: [], days,
   };
-  if (variant() !== 'busy') return report;
+  if (businessId !== 'demo' || variant() !== 'busy') return report;
   const sample: [PaymentSource['method'], string, string, number, number, number][] = [
     ['MOBILE_MONEY', 'MPESA_TZ', 'M-Pesa', 70, 900000, 14000],
     ['MOBILE_MONEY', 'YAS_TZ', 'Mixx by Yas', 45, 510000, 0],

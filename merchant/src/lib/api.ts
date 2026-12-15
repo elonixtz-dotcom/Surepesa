@@ -22,6 +22,16 @@ export class ApiError extends Error {
 }
 
 let jwt: { token: string; expiresAt: number } | null = null;
+const demoMerchant = { id: 'demo', tradingName: 'Mama Ntilie Restaurant', merchantCode: 'SPM100001', role: 'OWNER' };
+let onboardingDemo: MerchantSession | null = null;
+let demoLegalName: string | null = null;
+
+export function startDemoOnboarding(): MerchantSession {
+  if (!DEMO) throw new Error('Sample onboarding is only available in demo mode.');
+  demoLegalName = null;
+  onboardingDemo = { email: 'new-merchant@surepesa.test', name: null, phone: null, profileComplete: false, businesses: [] };
+  return onboardingDemo;
+}
 
 /** The /auth proxy returns the API JWT with a successful sign-in, saving a /token call. */
 function jwtFrom(res: Response): typeof jwt {
@@ -77,6 +87,8 @@ export async function signUp(name: string, email: string, password: string): Pro
 
 export async function signOut(): Promise<void> {
   jwt = null;
+  onboardingDemo = null;
+  demoLegalName = null;
   if (!DEMO) await authFetch('sign-out', { method: 'POST', body: '{}' }).catch(() => undefined);
 }
 
@@ -106,7 +118,13 @@ async function api<T>(path: string, init: { method?: string; body?: unknown } = 
 }
 
 export async function loadOverview(businessId?: string): Promise<MerchantOverview> {
-  if (DEMO) return demoOverview(businessId);
+  if (DEMO) {
+    const session = onboardingDemo;
+    const business = session?.businesses.find((entry) => entry.id === businessId);
+    return business && session && demoLegalName
+      ? demoOverview({ business: { ...business, legalName: demoLegalName }, owner: { name: session.name, phone: session.phone } })
+      : demoOverview();
+  }
   return api<MerchantOverview>(`/v1/merchant/overview${businessId ? `?businessId=${businessId}` : ''}`);
 }
 
@@ -138,7 +156,7 @@ export interface MerchantSession {
 
 /** Also provisions the SurePesa user on the first call after sign-up. */
 export async function loadSession(): Promise<MerchantSession> {
-  if (DEMO) return { email: 'demo@surepesa.test', name: 'JUMA HAMISI', phone: '+255 69* *** 008', profileComplete: true, businesses: [{ id: 'demo', tradingName: 'Mama Ntilie Restaurant', merchantCode: 'SPM100001', role: 'OWNER' }] };
+  if (DEMO) return onboardingDemo ?? { email: 'demo@surepesa.test', name: 'JUMA HAMISI', phone: '+255 69* *** 008', profileComplete: true, businesses: [demoMerchant] };
   await api('/v1/me');
   const [session, workspaces] = await Promise.all([
     api<MerchantSession>('/v1/merchant/session'),
@@ -153,7 +171,10 @@ export async function loadSession(): Promise<MerchantSession> {
 }
 
 export async function saveProfile(input: { firstName: string; lastName: string; phoneNumber: string }): Promise<void> {
-  if (DEMO) return;
+  if (DEMO) {
+    if (onboardingDemo) onboardingDemo = { ...onboardingDemo, profileComplete: true, name: `${input.firstName} ${input.lastName}`, phone: input.phoneNumber };
+    return;
+  }
   await api('/v1/me/onboarding', { method: 'POST', body: input });
 }
 
@@ -174,7 +195,15 @@ export async function saveBusinessPhone(businessId: string, phoneNumber: string)
 }
 
 export async function registerBusiness(input: BusinessInput): Promise<{ id: string; merchantCode: string }> {
-  if (DEMO) return { id: 'demo', merchantCode: 'SPM100001' };
+  if (DEMO) {
+    if (!onboardingDemo) return demoMerchant;
+    const business = onboardingDemo.businesses[0] ?? { id: 'demo-new', tradingName: input.tradingName, merchantCode: 'SPM000000', role: 'OWNER' };
+    if (!onboardingDemo.businesses.length) {
+      demoLegalName = input.legalName;
+      onboardingDemo = { ...onboardingDemo, businesses: [business] };
+    }
+    return business;
+  }
   return api('/v1/merchant/businesses', { method: 'POST', body: input });
 }
 
@@ -189,7 +218,17 @@ export interface MerchantBusinessAccess {
   permissions: { manageBusiness: boolean; viewFinance: boolean; acceptPayments: boolean; manageIntegrations: boolean };
 }
 export async function loadMerchantBusinessAccess(businessId: string): Promise<MerchantBusinessAccess> {
-  if (DEMO) return { business: { id: 'demo', tradingName: 'Mama Ntilie Restaurant', merchantCode: 'SPM100001' }, role: 'OWNER', outletId: null, permissions: { manageBusiness: true, viewFinance: true, acceptPayments: true, manageIntegrations: true } };
+  if (DEMO) {
+    const business = (await loadSession()).businesses.find((entry) => entry.id === businessId);
+    if (!business) throw new ApiError('Sample business could not be found.', 404);
+    const established = business.id === demoMerchant.id;
+    return {
+      business,
+      role: 'OWNER',
+      outletId: null,
+      permissions: { manageBusiness: true, viewFinance: true, acceptPayments: established, manageIntegrations: established },
+    };
+  }
   return api<MerchantBusinessAccess>(businessPath(businessId, 'me'));
 }
 

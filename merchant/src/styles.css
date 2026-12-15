@@ -333,6 +333,7 @@ h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -0.02em; li
   background: #1d140e; color: #f6ece4; border-bottom: 2px solid var(--brand);
 }
 .env-banner b { color: var(--brand); letter-spacing: 0.04em; text-transform: uppercase; font-size: 12px; }
+.env-banner .btn { margin-inline-start: 10px; }
 
 /* ── Auth: two-panel layout ── */
 .auth-split { min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr); }
@@ -403,6 +404,37 @@ select.text-input { appearance: none; background-image: linear-gradient(45deg, t
 .stepper li.current span { border-color: var(--brand); color: var(--brand-ink); }
 .stepper li.done span { background: var(--good); border-color: var(--good); color: #fff; }
 @media (max-width: 520px) { .stepper li { font-size: 0; justify-content: center; } .stepper li span { font-size: 12px; } }
+
+.onboard-prism { position: relative; isolation: isolate; overflow: clip; }
+.onboard-prism::before {
+  content: ''; position: absolute; z-index: -1; inset: -12%; pointer-events: none;
+  background:
+    radial-gradient(ellipse at 12% 23%, #d9936555, transparent 48%),
+    radial-gradient(ellipse at 82% 13%, #af86bd46, transparent 46%),
+    radial-gradient(ellipse at 86% 83%, #7fb7a84b, transparent 49%);
+  transform: translate3d(-2%, 0, 0);
+  transition: transform 650ms cubic-bezier(.22, 1, .36, 1);
+}
+.onboard-prism[data-stage='2']::before { transform: translate3d(5%, -3%, 0); }
+.onboard-prism .onboard-main { margin-top: clamp(20px, 4vw, 56px); }
+.onboard-prism .onboard-card { background: var(--surface); animation: onboard-arrive 320ms ease-out both; }
+.onboard-prism .onboard-card:focus { outline: none; }
+.onboard-prism .stepper li { min-width: 0; justify-content: center; font-size: 13px; }
+.onboard-prism .stepper li span { flex: 0 0 22px; }
+.onboard-prism .topbar > .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.onboard-prism .topbar > .btn { flex-shrink: 0; }
+@keyframes onboard-arrive {
+  from { opacity: .5; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (max-width: 520px) {
+  .onboard-prism .onboard-card { padding: 20px; }
+  .onboard-prism .topbar > .muted { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .onboard-prism::before { transition: none; }
+  .onboard-prism .onboard-card { animation: none; }
+}
 
 .notice-block { text-align: center; display: grid; gap: 10px; justify-items: center; }
 .notice-block p { margin: 0; color: var(--ink-2); }

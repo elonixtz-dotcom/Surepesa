@@ -1,6 +1,6 @@
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { DEMO, hasSession, loadSession, MerchantSession, signOut } from './lib/api';
+import { DEMO, hasSession, loadSession, MerchantSession, signOut, startDemoOnboarding } from './lib/api';
 import { MerchantWorkspace } from './pages/MerchantWorkspace';
 import { LandingPage } from './pages/LandingPage';
 import { Onboarding } from './pages/Onboarding';
@@ -60,9 +60,13 @@ function App() {
 
   const out = useCallback(() => {
     void signOut();
+    if (DEMO) {
+      void route();
+      return;
+    }
     navigate('/login');
     setState({ kind: 'out' });
-  }, [navigate]);
+  }, [navigate, route]);
 
   const signedIn = useCallback(() => {
     navigate('/workspace', true);
@@ -74,6 +78,16 @@ function App() {
       {ENV_LABEL && !DEMO && (
         <div className="env-banner" role="note">
           <b>{ENV_LABEL}</b> · Test environment. Payments here use simulated mobile money and move no real funds.
+        </div>
+      )}
+      {DEMO && (
+        <div className="env-banner">
+          <b>Business demo</b> · Use sample details. Payments are simulated.
+          {state.kind === 'ready' && (
+            <button type="button" className="btn sm" onClick={() => setState({ kind: 'onboarding', session: startDemoOnboarding() })}>
+              Try merchant onboarding
+            </button>
+          )}
         </div>
       )}
       {state.kind === 'checking' && <Splash />}

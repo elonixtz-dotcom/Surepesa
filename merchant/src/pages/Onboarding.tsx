@@ -1,6 +1,6 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Brand } from '../components/Brand';
-import { MerchantSession, registerBusiness, saveProfile } from '../lib/api';
+import { DEMO, MerchantSession, registerBusiness, saveProfile } from '../lib/api';
 
 const REGIONS = [
   'Arusha', 'Dar es Salaam', 'Dodoma', 'Geita', 'Iringa', 'Kagera', 'Katavi', 'Kigoma', 'Kilimanjaro', 'Lindi', 'Manyara',
@@ -28,22 +28,28 @@ const validTz = (e164: string) => /^\+255[67]\d{8}$/.test(e164);
  */
 export function Onboarding({ session, onDone, onSignOut }: { session: MerchantSession; onDone: () => void; onSignOut: () => void }) {
   const step = session.profileComplete ? 2 : 1;
+  const scene = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (DEMO) scene.current?.focus();
+  }, [step]);
   return (
-    <div className="onboard">
+    <div className={`onboard${DEMO ? ' onboard-prism' : ''}`} data-stage={step}>
       <header className="topbar shell">
         <Brand />
         <div className="spacer" />
         <span className="muted small">{session.email}</span>
-        <button className="btn ghost sm" onClick={onSignOut}>Sign out</button>
+        <button className="btn ghost sm" onClick={onSignOut}>{DEMO ? 'Exit sample setup' : 'Sign out'}</button>
       </header>
       <main className="onboard-main">
         <ol className="stepper" aria-label="Setup progress">
-          <li className={step === 1 ? 'current' : 'done'}><span>1</span>Your details</li>
-          <li className={step === 2 ? 'current' : ''}><span>2</span>Your business</li>
-          <li><span>3</span>Verification</li>
+          <li className={step === 1 ? 'current' : 'done'} aria-current={step === 1 ? 'step' : undefined}><span>1</span>Your details</li>
+          <li className={step === 2 ? 'current' : ''} aria-current={step === 2 ? 'step' : undefined}><span>2</span>Your business</li>
+          {!DEMO && <li><span>3</span>Verification</li>}
         </ol>
-        <div className="card onboard-card">{step === 1 ? <ProfileStep onDone={onDone} /> : <BusinessStep onDone={onDone} />}</div>
-        <p className="security-note center">Your information is used to verify your business, as required for payment services in Tanzania.</p>
+        <div className="card onboard-card" key={step} ref={scene} tabIndex={DEMO ? -1 : undefined} aria-labelledby="onboard-title">
+          {step === 1 ? <ProfileStep onDone={onDone} /> : <BusinessStep onDone={onDone} />}
+        </div>
+        <p className="security-note center">{DEMO ? 'Enter fictional information. This sample lasts until you reload or exit it.' : 'Your information is used to verify your business, as required for payment services in Tanzania.'}</p>
       </main>
     </div>
   );
@@ -75,8 +81,8 @@ function ProfileStep({ onDone }: { onDone: () => void }) {
 
   return (
     <form onSubmit={submit} noValidate>
-      <h1>Your details</h1>
-      <p className="auth-sub">The person responsible for this account. Use your name as it appears on your national ID (NIDA).</p>
+      <h1 id="onboard-title">Your details</h1>
+      <p className="auth-sub">{DEMO ? 'Enter sample details for the person who will manage this business.' : 'The person responsible for this account. Use your name as it appears on your national ID (NIDA).'}</p>
       <div className="grid-2">
         <div className="field">
           <label htmlFor="first">First name</label>
@@ -139,10 +145,10 @@ function BusinessStep({ onDone }: { onDone: () => void }) {
   if (created) {
     return (
       <div className="notice-block" role="status">
-        <h1>Your business is registered</h1>
-        <p>Merchant payment ID</p>
+        <h1 id="onboard-title">{DEMO ? 'Sample registration complete' : 'Your business is registered'}</h1>
+        <p>{DEMO ? 'Sample merchant payment ID' : 'Merchant payment ID'}</p>
         <div className="till-number num">{created}</div>
-        <p className="muted">Use this ID in SUREPESA payment requests and QR codes. Available payment services depend on business verification and activation.</p>
+        <p className="muted">{DEMO ? 'Open the dashboard to review the sample business and its verification checklist.' : 'Use this ID in SUREPESA payment requests and QR codes. Available payment services depend on business verification and activation.'}</p>
         <button className="btn primary" onClick={onDone}>Go to dashboard</button>
       </div>
     );
@@ -150,8 +156,8 @@ function BusinessStep({ onDone }: { onDone: () => void }) {
 
   return (
     <form onSubmit={submit} noValidate>
-      <h1>Your business</h1>
-      <p className="auth-sub">These details appear on receipts and are checked during verification.</p>
+      <h1 id="onboard-title">Your business</h1>
+      <p className="auth-sub">{DEMO ? 'Use a fictional business to see how the merchant dashboard starts.' : 'These details appear on receipts and are checked during verification.'}</p>
       <div className="field">
         <label htmlFor="legal">Registered legal name</label>
         <input id="legal" className="text-input" autoComplete="organization" value={f.legalName} onChange={set('legalName')} placeholder="e.g. Mama Ntilie Foods Ltd" />
