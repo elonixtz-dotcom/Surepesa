@@ -11,9 +11,10 @@ import { RequestPaymentDialog } from '../components/RequestPaymentDialog';
 import { Brand } from '../components/Brand';
 import { CountUp, Horizon, useSpotlight } from '../components/Motion';
 
-export function Dashboard({ onSignOut, businessId, onOpenVerification, onOpenReports, onOpenMethods }: {
+export function Dashboard({ onSignOut, businessId, canAcceptPayments, onOpenVerification, onOpenReports, onOpenMethods }: {
   onSignOut: () => void;
   businessId?: string;
+  canAcceptPayments: boolean;
   onOpenVerification?: () => void;
   onOpenReports?: () => void;
   onOpenMethods?: () => void;
@@ -45,6 +46,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification, onOpenRep
   if (!data) return <Loading />;
 
   const { business, onboarding, stats } = data;
+  const canRequestPayment = canAcceptPayments && business.kycStatus === 'APPROVED';
   const firstName = titleCase(data.owner.name).split(' ')[0];
   const requiredSteps = requiredSetupSteps(onboarding.steps);
   const requiredDone = requiredSteps.filter(step => step.done).length;
@@ -73,9 +75,9 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification, onOpenRep
           <div className="spacer" />
           <div className="hero-actions">
             <MerchantIdChip code={business.merchantCode} />
-            <button className="btn primary" onClick={() => setRequesting(true)}>
+            {canRequestPayment && <button className="btn primary" onClick={() => setRequesting(true)}>
               Request payment
-            </button>
+            </button>}
           </div>
         </section>
 
@@ -84,7 +86,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification, onOpenRep
 
         {!setupDone && <Setup steps={requiredSteps} done={requiredDone} total={requiredSteps.length} onOpenVerification={onOpenVerification} onOpenDetails={() => setEditingDetails(true)} />}
         {editingDetails && <BusinessPhoneForm key={business.id} businessId={business.id} onClose={() => setEditingDetails(false)} onSaved={() => { setEditingDetails(false); load(); }} />}
-        {!firstPaymentDone && <FirstPaymentSuggestion key={business.id} businessId={business.id} onRequest={()=>setRequesting(true)}/>}
+        {canRequestPayment && !firstPaymentDone && <FirstPaymentSuggestion key={business.id} businessId={business.id} onRequest={()=>setRequesting(true)}/>}
 
         <section className="grid stats" aria-label="Last 30 days">
           <Stat i={1} lead label="Available balance" money={business.balance} foot={data.openPaymentRequests ? `${data.openPaymentRequests} open payment request${data.openPaymentRequests > 1 ? 's' : ''}` : 'Business wallet · test environment'} />
@@ -117,8 +119,10 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification, onOpenRep
             ) : (
               <div className="empty">
                 <h3>No payments yet</h3>
-                <p>Create a payment request or use a connected POS terminal to try a test payment. Your merchant payment ID is <b>{business.merchantCode}</b>.</p>
-                <button className="btn primary" onClick={() => setRequesting(true)}>Create your first request</button>
+                {canRequestPayment ? <>
+                  <p>Create a payment request or use a connected POS terminal to try a test payment. Your merchant payment ID is <b>{business.merchantCode}</b>.</p>
+                  <button className="btn primary" onClick={() => setRequesting(true)}>Create your first request</button>
+                </> : <p>Payment activity will appear here when your business can accept payments.</p>}
               </div>
             )}
           </div>
@@ -126,7 +130,7 @@ export function Dashboard({ onSignOut, businessId, onOpenVerification, onOpenRep
         {onOpenMethods && <div className="dashboard-service-links"><button className="text-action" onClick={onOpenMethods}>Payment methods & payout account →</button><span>Payout account: not connected</span></div>}
       </div>
 
-      <RequestPaymentDialog open={requesting} merchantCode={business.merchantCode} onClose={closePayment} />
+      <RequestPaymentDialog open={requesting && canRequestPayment} merchantCode={business.merchantCode} onClose={closePayment} />
     </>
   );
 }

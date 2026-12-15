@@ -46,7 +46,7 @@ export function openSampleMerchant() {
   sampleVerificationStatus = 'NOT_STARTED';
 }
 
-export function sampleMerchantVerification(id: string, action?: 'submit') {
+export function sampleMerchantVerification(id: string, action?: 'submit'): SampleVerificationStatus | 'APPROVED' {
   if (!DEMO || !demoSignedIn) throw new ApiError('Sample verification is unavailable.', 404);
   if (id === demoMerchant.id) return 'APPROVED';
   if (id !== onboardingDemo?.businesses[0]?.id) throw new ApiError('Sample business could not be found.', 404);

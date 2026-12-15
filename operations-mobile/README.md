@@ -54,6 +54,8 @@ The local sample app now has a deterministic channel policy: normal HTTPS, zero-
 New merchant/agent onboarding and authentication, access controls, multiple accounts per provider, verified balances and provider events, service-specific flows, authorization, reports, commissions, receipts, float supply/rebalancing and Assistant. Use the existing backend/Neon infrastructure only through approved sandbox resources and new scoped APIs. No mandatory personal wallet. Never collect provider PINs; do not infer permissions from phone numbers. Do not bring original Personal product features into V2. Preserve them only in their existing code. Personal app remains paused. Merchant and POS team work is independent.
 
 ## Preview deployment and verification
+For a combined web review, build the merchant website with `npm run build -- --mode demo --base /business/` from `merchant/` and serve it at `/business/` with history fallback. Build the Flutter web entry with `flutter build web --dart-define=OPS_BUSINESS_WEB_URL=/business/`. The Business choice then opens the merchant website, while the Wakala choice opens the agent journey. Set the define to the merchant website URL if the two previews use separate origins.
+
 The current target is the actual Flutter Web application deployed to its own Vercel project, not an APK or a separate mockup. Native Android/iOS scaffolding is retained for later phases; do not build APKs in the current review pipeline.
 
 Vercel project: project-k35bi (existing Elonix V2 project identified by owner; connector access pending)

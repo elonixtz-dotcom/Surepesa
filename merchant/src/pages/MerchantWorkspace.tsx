@@ -155,7 +155,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
   }, [page, navKey]);
 
   return <div className="merchant-workspace">
-    <aside className={`merchant-sidebar ${mobileNav ? 'open' : ''}`}>
+    <aside id="merchant-sidebar" className={`merchant-sidebar ${mobileNav ? 'open' : ''}`}>
       <div className="merchant-brand"><Brand /><button className="sidebar-close" onClick={() => setMobileNav(false)}>×</button></div>
       <div className="workspace-switch">
         <span className="eyebrow">BUSINESS WORKSPACE</span>
@@ -183,7 +183,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
       <div className="sidebar-bottom"><div className="merchant-user"><span className="user-avatar">{owner.split(' ').map(x=>x[0]).slice(0,2).join('').toUpperCase()}</span><span><b>{owner}</b><small>{businessName}</small></span></div><button className="signout-link" onClick={onSignOut}>Sign out</button></div>
     </aside>
     <main className="merchant-main">
-      <header className="merchant-topbar"><button className="mobile-menu" onClick={() => setMobileNav(v=>!v)}>☰</button><div><span className="top-eyebrow">{mode === 'standard' ? 'STANDARD WORKSPACE' : 'ENTERPRISE WORKSPACE'}</span><h1 key={page}>{nav.find(n=>n.id===page)?.label ?? 'Overview'}</h1></div><div className="top-actions">{businesses.length > 1 && <select className="business-switcher" aria-label="Select business" value={businessId} onChange={e=>{setAccess(null);setAccessLoading(true);setBusinessName('Your business');setMerchantCode('');setError('');setBusinessId(e.target.value);setPage('home');}}>{businesses.map(b=><option key={b.id} value={b.id}>{b.tradingName}</option>)}</select>}<span className="environment-chip">TEST ENVIRONMENT</span><span className="top-user">{owner}</span></div></header>
+      <header className="merchant-topbar"><button className="mobile-menu" aria-label="Workspace menu" aria-expanded={mobileNav} aria-controls="merchant-sidebar" onClick={() => setMobileNav(v=>!v)}>☰</button><div><span className="top-eyebrow">{mode === 'standard' ? 'STANDARD WORKSPACE' : 'ENTERPRISE WORKSPACE'}</span><h1 key={page}>{nav.find(n=>n.id===page)?.label ?? 'Overview'}</h1></div><div className="top-actions">{businesses.length > 1 && <select className="business-switcher" aria-label="Select business" value={businessId} onChange={e=>{setAccess(null);setAccessLoading(true);setBusinessName('Your business');setMerchantCode('');setError('');setBusinessId(e.target.value);setPage('home');}}>{businesses.map(b=><option key={b.id} value={b.id}>{b.tradingName}</option>)}</select>}<span className="environment-chip">TEST ENVIRONMENT</span><span className="top-user">{owner}</span></div></header>
       {sessionLoading || (businessId && accessLoading) || (!businessId && !error) ? (
         <div className="workspace-content"><div className="workspace-loading"><div className="skeleton"/><div className="skeleton"/></div></div>
       ) : error ? (
@@ -192,7 +192,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
         <div className="workspace-content page-swap" key={`${businessId}:${page}`}>
           {access?.business.isActive === false && <div className="notice-inline" role="status">New business payment acceptance is paused by SUREPESA. <button className="btn sm" onClick={()=>setAccessRetry(v=>v+1)}>Refresh status</button></div>}
           {page === 'home' && (access?.role === 'OWNER'
-            ? <Dashboard onSignOut={onSignOut} businessId={businessId} onOpenVerification={()=>setPage('settings')} onOpenReports={canFinance ? ()=>setPage('reports') : undefined} onOpenMethods={canManage ? ()=>setPage('methods') : undefined}/>
+            ? <Dashboard onSignOut={onSignOut} businessId={businessId} canAcceptPayments={access.permissions.acceptPayments && access.business.isActive !== false} onOpenVerification={()=>setPage('settings')} onOpenReports={canFinance ? ()=>setPage('reports') : undefined} onOpenMethods={canManage ? ()=>setPage('methods') : undefined}/>
             : access && <StaffHome businessId={businessId} access={access} onOpenDeveloperTools={() => { setMode('enterprise'); setPage('developers'); }}/>) }
           {page === 'payments' && <PaymentsPage businessId={businessId}/>}
           {page === 'activity' && <ActivityPage businessId={businessId} access={access!}/>}
