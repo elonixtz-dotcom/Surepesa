@@ -7,6 +7,7 @@ SampleProviderSnapshot verified(OperationsPreview scope,SampleAccount account,{T
   final flow=SampleProviderConnection(scope.providerFixture(account));
   flow.authorize(channel);
   flow.receive(SampleProviderOutcome.approved,channel);
+  if(flow.stage==ProviderLinkStage.deviceActivation)flow.activateSampleBankDevice(channel);
   flow.synchronize(channel);
   return flow.snapshot!;
 }
@@ -20,8 +21,10 @@ void main(){
     flow.authorize(TransactionChannel.data);
     expect(flow.snapshot,isNull);
     flow.receive(SampleProviderOutcome.approved,TransactionChannel.data);
-    expect(flow.stage,ProviderLinkStage.synchronizing);
+    expect(flow.stage,ProviderLinkStage.deviceActivation);
     expect(a.connected,false);
+    expect(()=>flow.synchronize(TransactionChannel.data),throwsStateError);
+    flow.activateSampleBankDevice(TransactionChannel.data);
     flow.synchronize(TransactionChannel.data);
     scope.connectVerifiedSample(a.id,flow.snapshot!);
     expect(a.connected,true);
@@ -50,6 +53,7 @@ void main(){
     expect(flow.stage,ProviderLinkStage.unavailable);
     flow.authorize(TransactionChannel.zeroRated);
     flow.receive(SampleProviderOutcome.approved,TransactionChannel.zeroRated);
+    flow.activateSampleBankDevice(TransactionChannel.zeroRated);
     flow.synchronize(TransactionChannel.zeroRated);
     scope.environment=SampleEnvironment.withoutBundle;
     scope.connectVerifiedSample(a.id,flow.snapshot!);

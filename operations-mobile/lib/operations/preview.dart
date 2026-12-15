@@ -49,8 +49,8 @@ class OperationsPreview {
     SampleAccount('WK-02','Mixx by Yas','Agency line •6102',80000),
     SampleAccount('WK-03','Airtel Money','Agency line •7814',620000),
     SampleAccount('WK-04','HaloPesa','Agency line •9012',350000),
-    SampleAccount('WK-05','CRDB','Agency terminal •3815',450000),
-    SampleAccount('WK-06','NBC','Agency terminal •2841',0,connected:false),
+    SampleAccount('WK-05','CRDB','Agency account •3815',450000,connected:false),
+    SampleAccount('WK-06','NBC','Agency account •2841',0,connected:false),
     SampleAccount('WK-07','M-Pesa','Second agency line •9032',0,connected:false),
   ] : [
     SampleAccount('BZ-01','M-Pesa','Collection account •1248',0),
@@ -71,6 +71,13 @@ class OperationsPreview {
   bool get online=>channel!=null;
   bool get dataAvailable=>channel?.carriesHttps??false;
   bool supports(Service service)=>online&&(dataAvailable||service.supportsUssd);
+  bool requiresBankDevice(SampleAccount a)=>wakala&&isAgencyBank(a.provider);
+  bool canUseAccount(SampleAccount a,Service service){
+    if(!a.connected||!supports(service))return false;
+    if(!requiresBankDevice(a))return true;
+    return a.providerSnapshot?.bankDeviceActivated==true&&dataAvailable&&
+      const [Service.cashIn,Service.cashOut,Service.send,Service.electricity,Service.school,Service.bill].contains(service);
+  }
   List<String> get availablePayerMethods=>dataAvailable?paymentMethods:
     paymentMethods.where((m)=>m!='Card payment').toList(growable:false);
   final Map<String,PreviewEntry> _requestEntries={};
@@ -130,6 +137,7 @@ class OperationsPreview {
     _requireData();
     final a=account(id);
     if (entries.any((e)=>e.accountId==id && e.open)) throw StateError('Resolve pending activity for this account first.');
+    if(value&&requiresBankDevice(a)&&a.providerSnapshot?.bankDeviceActivated!=true)throw StateError('Activate a test bank device first.');
     a.connected=value;
     if(!value)a.providerSnapshot=null;
   }
@@ -140,7 +148,7 @@ class OperationsPreview {
   void connectVerifiedSample(String id,SampleProviderSnapshot snapshot){
     _requireData();
     final a=account(id);
-    if(!snapshot.matches(accountId:id,provider:a.provider,wakala:wakala)){
+    if(!snapshot.matches(accountId:id,provider:a.provider,wakala:wakala)||(requiresBankDevice(a)&&!snapshot.bankDeviceActivated)){
       throw StateError('Sample provider profile does not match the workspace account.');
     }
     if(entries.any((e)=>e.accountId==id&&e.open))throw StateError('Resolve pending activity first.');
@@ -157,7 +165,7 @@ class OperationsPreview {
 
   SampleAccount addVerifiedSampleAccount(SampleProviderSnapshot snapshot){
     final a=sampleAccountCandidate(snapshot.fixture.provider);
-    if(!snapshot.matches(accountId:a.id,provider:a.provider,wakala:wakala)){
+    if(!snapshot.matches(accountId:a.id,provider:a.provider,wakala:wakala)||(requiresBankDevice(a)&&!snapshot.bankDeviceActivated)){
       throw StateError('Sample account authorization does not match this workspace.');
     }
     a.providerSnapshot=snapshot;
@@ -170,7 +178,7 @@ class OperationsPreview {
   /// Fixture helper used by unit tests, not the interactive linking flow.
   SampleAccount addSampleAccount(String provider) {
     _requireData();
-    if (!providers.contains(provider) || (wakala && provider=='Selcom')) throw StateError('Unsupported sample provider for this workspace.');
+    if (!providers.contains(provider) || (wakala && (provider=='Selcom'||isAgencyBank(provider)))) throw StateError('Use the approved sample connection flow for this provider.');
     final n=_nextAccount++;
     final a=SampleAccount('${wakala?'WK':'BZ'}-$n',provider,'Sample account $n',0);
     accounts.add(a);
@@ -193,7 +201,7 @@ class OperationsPreview {
     _requireService(service);
     if (service.business==wakala) throw StateError('Service belongs to a different workspace.');
     final a=account(accountId);
-    if (!a.connected) throw StateError('Select a connected sample account.');
+    if (!canUseAccount(a,service)) throw StateError('Select an eligible connected sample account and route. Bank services require test device activation.');
     if (wakala && unresolved) throw StateError('Resolve the current agency operation first.');
     if (amount<100 || amount>10000000) throw StateError('Enter TZS 100 to 10,000,000.');
     if (reference.trim().isEmpty || reference.length>40) throw StateError('Enter a sample reference.');
@@ -234,8 +242,9 @@ class OperationsPreview {
   void resolve(PreviewEntry e,bool success) {
     _requireOnline();
     if (!entries.contains(e) || e.status!=PreviewStatus.pending) return;
-    if (!success) { e.status=PreviewStatus.failed; e.lastChannel=channel!; return; }
     final a=account(e.accountId);
+    if(requiresBankDevice(a)&&!canUseAccount(a,e.service))throw StateError('Bank device or data route unavailable. Review the original instruction.');
+    if (!success) { e.status=PreviewStatus.failed; e.lastChannel=channel!; return; }
     if (!a.connected) throw StateError('Account disconnected.');
     if (e.service.business) {
       // Collection reporting only: never increases an internal wallet or agent float.
@@ -262,6 +271,8 @@ class OperationsPreview {
   void recordCash(PreviewEntry e) {
     _requireOnline();
     if (!entries.contains(e) || e.service!=Service.cashOut || e.status!=PreviewStatus.confirmed) return;
+    final a=account(e.accountId);
+    if(requiresBankDevice(a)&&!canUseAccount(a,e.service))throw StateError('Bank device or data route unavailable.');
     if (cash<e.amount) throw StateError('Cash shortage.');
     cash-=e.amount;
     countedCash=null;

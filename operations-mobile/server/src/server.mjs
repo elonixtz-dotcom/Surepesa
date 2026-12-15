@@ -11,6 +11,10 @@ import {createSandboxProviderAdapter,SampleProviderError} from './provider-adapt
 const required=(key)=>{const value=process.env[key];if(!value)throw new Error('Missing '+key);return value;};
 if(required('OPS_MODE')!=='sandbox')throw new Error('Sandbox only');
 const providerAdapter=createSandboxProviderAdapter('sandbox');
+const agencyBank=provider=>['NBC','CRDB','NMB'].includes(provider);
+const bankRegistration=r=>({sandbox:true,id:r.id,provider:r.provider,state:r.state,sampleRef:r.sample_ref,
+  accountId:r.account_id,activationExpiresAt:r.activation_expires_at,activatedAt:r.activated_at,revokedAt:r.revoked_at,
+  actualBankAuthorization:false,hardwareAttested:false});
 const {dbUrl,issuer,jwksUrl}=validateElonixSandbox(
   required('OPS_DATABASE_URL'),required('OPS_AUTH_ISSUER'),required('OPS_AUTH_JWKS_URL'));
 const audience=required('OPS_AUTH_AUDIENCE');
@@ -27,8 +31,8 @@ const verifyJwt=async token=>(await jwtVerify(token,jwks,{issuer,audience,algori
   requiredClaims:['sub','exp','iat'],maxTokenAge:'15m',clockTolerance:30})).payload;
 const neonProvider=createNeonProvider({origin:origin.origin,allowed,verifyJwt});
 const pool=new pg.Pool({connectionString:dbUrl.toString(),max:3,connectionTimeoutMillis:5000,statement_timeout:5000});
-const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency, to_regclass('ops.device_sessions') AS devices, to_regclass('ops.recovery_receipts') AS recovery, to_regclass('ops.provider_connection_attempts') AS provider_connections");
-if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency||!check.rows[0]?.devices||!check.rows[0]?.recovery||!check.rows[0]?.provider_connections)throw new Error('Sandbox migration not found');
+const check=await pool.query("SELECT current_database() AS db, to_regclass('ops.payment_requests') AS schema, to_regclass('ops.collection_outcomes') AS outcomes, to_regclass('ops.agency_operations') AS agency, to_regclass('ops.device_sessions') AS devices, to_regclass('ops.recovery_receipts') AS recovery, to_regclass('ops.provider_connection_attempts') AS provider_connections, to_regclass('ops.bank_device_registrations') AS bank_devices");
+if(check.rows[0]?.db!=='operations_mobile_sandbox'||!check.rows[0]?.schema||!check.rows[0]?.outcomes||!check.rows[0]?.agency||!check.rows[0]?.devices||!check.rows[0]?.recovery||!check.rows[0]?.provider_connections||!check.rows[0]?.bank_devices)throw new Error('Sandbox migration not found');
 class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}
 const bad=(message)=>new ApiError(400,message);
 const notFound=()=>new ApiError(404,'Not found');
@@ -210,6 +214,31 @@ async function route(req,res){
   if(p[3]==='provider-catalog'&&p.length===4&&method==='GET'){
     return respond(res,200,{providers:providerAdapter.catalog(w.kind),sandbox:true});
   }
+  if(p[3]==='bank-devices'&&w.kind==='WAKALA'){
+    if(p.length===4&&method==='GET'){
+      const rows=await ownerTransaction(identity,q=>q(
+        'SELECT * FROM ops.bank_device_registrations WHERE workspace_id=$1 AND device_session_id=$2 ORDER BY created_at DESC LIMIT 100',[w.id,current.id]));
+      return respond(res,200,{sandbox:true,registrations:rows.map(bankRegistration)});
+    }
+    if(p.length===4&&method==='POST'){
+      const b=await body(req),key=recoveryKey(req);
+      const decision=providerAdapter.authorizeSample(w.kind,b);
+      if(!agencyBank(decision.provider))throw bad('Select a sample bank agency');
+      const [r]=await ownerTransaction(identity,q=>q(
+        'SELECT * FROM ops.request_sample_bank_device($1,$2,$3,$4,$5,$6,$7)',
+        [owner,w.id,current.id,decision.provider,decision.sampleRef,decision.state,key]));
+      return respond(res,200,{sandbox:true,registration:bankRegistration(r)});
+    }
+    if(p.length===6&&method==='POST'&&['activate','revoke'].includes(p[5])){
+      const b=await body(req);
+      if(b.confirmed!==true||Object.keys(b).length!==1)throw bad('Explicit sample registration confirmation required');
+      const fn=p[5]==='activate'?'activate_sample_bank_device':'revoke_sample_bank_device';
+      const [r]=await ownerTransaction(identity,q=>q(
+        'SELECT * FROM ops.'+fn+'($1,$2,$3,$4)',[owner,w.id,current.id,uuid(p[4])]));
+      return respond(res,200,{sandbox:true,registration:bankRegistration(r)});
+    }
+    throw notFound();
+  }
   if(p[3]==='provider-connections'){
     if(p.length===4&&method==='GET'){
       const rows=await ownerTransaction(identity,q=>q(
@@ -219,6 +248,7 @@ async function route(req,res){
     if(p.length===4&&method==='POST'){
       const b=await body(req),key=recoveryKey(req);
       const decision=providerAdapter.authorizeSample(w.kind,b);
+      if(w.kind==='WAKALA'&&agencyBank(decision.provider))throw bad('Use the bank device registration flow');
       const [r]=await ownerTransaction(identity,q=>q(
         'SELECT * FROM ops.record_sample_provider_attempt($1,$2,$3,$4,$5,$6)',
         [owner,w.id,decision.provider,decision.sampleRef,decision.state,key]));
@@ -257,6 +287,7 @@ async function route(req,res){
     if(method==='POST'){
       const b=await body(req);
       if(!providers.includes(b.provider)||(w.kind==='WAKALA'&&b.provider==='Selcom')||typeof b.sampleRef!=='string'||!/^SAMPLE-[A-Za-z0-9-]{1,30}$/.test(b.sampleRef))throw bad('Select a synthetic sample account');
+      if(w.kind==='WAKALA'&&agencyBank(b.provider))throw bad('Use the bank device registration flow');
       const [a]=await query('INSERT INTO ops.accounts(workspace_id,provider,sample_ref) VALUES($1,$2,$3) ON CONFLICT(workspace_id,provider,sample_ref) DO UPDATE SET sample_ref=EXCLUDED.sample_ref RETURNING id,provider,sample_ref,state',[w.id,b.provider,b.sampleRef]);
       return respond(res,201,{account:a,sandbox:true});
     }
@@ -278,6 +309,7 @@ async function route(req,res){
       let amount;try{amount=parseMinor(b.amountMinor);}catch{throw bad('Invalid amount in TZS minor units');}
       const accountId=uuid(b.accountId);
       return financialWrite(res,identity,w,key,'AGENCY_CREATE',[accountId,b.service,amount,b.reference],201,async q=>{
+        await q('SELECT ops.require_bank_agency_session($1,$2,$3,$4,$5)',[owner,w.id,current.id,accountId,b.service]);
         const [r]=await q('SELECT * FROM ops.open_agency_operation($1,$2,$3,$4,$5,$6,$7)',[owner,w.id,accountId,b.service,amount,b.reference,key]);
         return agencyRecord(r);
       });
@@ -286,6 +318,9 @@ async function route(req,res){
       const b=await body(req);if(typeof b.success!=='boolean')throw bad('Explicit sample outcome required');
       const id=uuid(p[5]);
       return financialWrite(res,identity,w,recoveryKey(req),'AGENCY_SIMULATE',[id,b.success],200,async q=>{
+        const [operation]=await q('SELECT account_id,service FROM ops.agency_operations WHERE workspace_id=$1 AND id=$2',[w.id,id]);
+        if(!operation)throw notFound();
+        await q('SELECT ops.require_bank_agency_session($1,$2,$3,$4,$5)',[owner,w.id,current.id,operation.account_id,operation.service]);
         const [r]=await q('SELECT * FROM ops.resolve_agency_operation($1,$2,$3,$4)',[owner,w.id,id,b.success]);
         return agencyRecord(r);
       });
@@ -294,6 +329,9 @@ async function route(req,res){
       const b=await body(req);if(b.confirmed!==true)throw bad('Explicit sample handover required');
       const id=uuid(p[5]);
       return financialWrite(res,identity,w,recoveryKey(req),'AGENCY_HANDOVER',[id,true],200,async q=>{
+        const [operation]=await q('SELECT account_id,service FROM ops.agency_operations WHERE workspace_id=$1 AND id=$2',[w.id,id]);
+        if(!operation)throw notFound();
+        await q('SELECT ops.require_bank_agency_session($1,$2,$3,$4,$5)',[owner,w.id,current.id,operation.account_id,operation.service]);
         const [r]=await q('SELECT * FROM ops.record_agency_handover($1,$2,$3)',[owner,w.id,id]);
         return agencyRecord(r);
       });

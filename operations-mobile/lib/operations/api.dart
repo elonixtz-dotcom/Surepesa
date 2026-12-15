@@ -180,6 +180,22 @@ class OperationsApi {
       'provider':provider,'sampleRef':sampleRef,'confirmed':confirmed,'sampleOutcome':outcome.name.toUpperCase(),
     });
   }
+  Future<Map<String,dynamic>> bankDevices(OperationsScope scope)=>
+    _request('GET',_workspace(scope,OperationsKind.wakala)+'/bank-devices');
+  Future<Map<String,dynamic>> requestSampleBankDevice(OperationsScope scope,{required String provider,
+    required String sampleRef,required SampleConnectionOutcome outcome,required String key,required bool confirmed}){
+    if(!confirmed||!const ['NBC','CRDB','NMB'].contains(provider)||
+      !RegExp(r'^SAMPLE-[A-Za-z0-9-]{1,30}$').hasMatch(sampleRef)){
+      throw ArgumentError('Explicit sample bank registration required');
+    }
+    return _request('POST',_workspace(scope,OperationsKind.wakala)+'/bank-devices',key:key,body:{
+      'provider':provider,'sampleRef':sampleRef,'confirmed':confirmed,'sampleOutcome':outcome.name.toUpperCase(),
+    });
+  }
+  Future<Map<String,dynamic>> activateSampleBankDevice(OperationsScope scope,String registrationId)=>
+    _request('POST',_workspace(scope,OperationsKind.wakala)+'/bank-devices/'+requireUuid(registrationId)+'/activate',body:{'confirmed':true});
+  Future<Map<String,dynamic>> revokeSampleBankDevice(OperationsScope scope,String registrationId)=>
+    _request('POST',_workspace(scope,OperationsKind.wakala)+'/bank-devices/'+requireUuid(registrationId)+'/revoke',body:{'confirmed':true});
   Future<Map<String,dynamic>> providerProfile(OperationsScope scope,String accountId)=>
     _request('GET',_workspace(scope)+'/provider-connections/'+requireUuid(accountId));
   Future<Map<String,dynamic>> transactionStatus(OperationsScope scope,String id)=>

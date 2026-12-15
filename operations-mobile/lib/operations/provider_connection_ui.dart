@@ -23,6 +23,19 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
   late final _flow=SampleProviderConnection(widget.fixture);
   SampleProviderOutcome _outcome=SampleProviderOutcome.approved;
   bool get _busy=>_flow.stage==ProviderLinkStage.verifying||_flow.stage==ProviderLinkStage.synchronizing;
+  bool get _bank=>widget.fixture.requiresBankDevice;
+  Future<void> _activateBank()async{
+    if(_flow.stage!=ProviderLinkStage.deviceActivation)return;
+    final reduced=MediaQuery.of(context).disableAnimations;
+    setState(()=>_flow.activateSampleBankDevice(widget.channel()));
+    await _finishSync(reduced);
+  }
+  Future<void> _finishSync(bool reduced)async{
+    if(_flow.stage!=ProviderLinkStage.synchronizing)return;
+    await Future<void>.delayed(reduced?Duration.zero:const Duration(milliseconds:1250));
+    if(!mounted)return;
+    setState(()=>_flow.synchronize(widget.channel()));
+  }
   Future<void> _connect()async{
     if(!_flow.canAuthorize)return;
     setState(()=>_flow.authorize(widget.channel()));
@@ -33,13 +46,11 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
     await Future<void>.delayed(reduced?Duration.zero:const Duration(milliseconds:1050));
     if(!mounted)return;
     setState(()=>_flow.receive(_outcome,widget.channel()));
-    if(_flow.stage!=ProviderLinkStage.synchronizing)return;
-    await Future<void>.delayed(reduced?Duration.zero:const Duration(milliseconds:1250));
-    if(!mounted)return;
-    setState(()=>_flow.synchronize(widget.channel()));
+    await _finishSync(reduced);
   }
   String get _title=>switch(_flow.stage){
-    ProviderLinkStage.authorization=>'Connect your account',
+    ProviderLinkStage.authorization=>_bank?'Connect bank agency':'Connect your account',
+    ProviderLinkStage.deviceActivation=>'Register this phone',
     ProviderLinkStage.verifying=>'Verifying account',
     ProviderLinkStage.synchronizing=>'Synchronizing your workspace',
     ProviderLinkStage.ready=>'You’re connected',
@@ -48,7 +59,8 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
     ProviderLinkStage.unavailable=>'Connection unavailable',
   };
   String get _message=>switch(_flow.stage){
-    ProviderLinkStage.authorization=>'Authorize access to your existing test account. Your provider handles real authorization.',
+    ProviderLinkStage.authorization=>_bank?'Request test approval for your existing bank agency. Real authorization must come from the bank.':'Authorize access to your existing test account. Your provider handles real authorization.',
+    ProviderLinkStage.deviceActivation=>'Sample bank approval received. Confirm this test session as a phone registration. No real device credential or OTP is issued.',
     ProviderLinkStage.verifying=>'Checking account ownership and permissions.',
     ProviderLinkStage.synchronizing=>'Preparing account profile, float and history.',
     ProviderLinkStage.ready=>'Your sample account is ready. Add more providers later.',
@@ -57,8 +69,9 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
     ProviderLinkStage.unavailable=>'A normal or zero-rated data route is required for linking. Retry when available.',
   };
   int get _stage=>switch(_flow.stage){
-    ProviderLinkStage.verifying=>1,ProviderLinkStage.synchronizing=>2,
-    ProviderLinkStage.ready=>3,_=>0,
+    ProviderLinkStage.verifying=>1,ProviderLinkStage.deviceActivation=>2,
+    ProviderLinkStage.synchronizing=>_bank?3:2,
+    ProviderLinkStage.ready=>_bank?4:3,_=>0,
   };
   @override
   Widget build(BuildContext context){
@@ -70,7 +83,7 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
         child:SafeArea(child:Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:460),
           child:Column(children:[
             Padding(padding:const EdgeInsets.fromLTRB(18,18,18,6),
-              child:JourneyStations(labels:const ['Authorize','Verify','Sync','Ready'],active:_stage)),
+              child:JourneyStations(labels:_bank?const ['Request','Verify','Device','Sync','Ready']:const ['Authorize','Verify','Sync','Ready'],active:_stage)),
             Expanded(child:ListView(padding:const EdgeInsets.fromLTRB(22,18,22,12),children:[
               JourneyTransition(child:Column(key:ValueKey(_flow.stage),crossAxisAlignment:CrossAxisAlignment.stretch,children:[
                 Align(alignment:Alignment.centerLeft,child:ProviderMark(widget.fixture.provider,width:94,height:60)),
@@ -86,12 +99,15 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
                   child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                     Text(widget.fixture.provider,style:const TextStyle(fontWeight:FontWeight.w800)),
                     const SizedBox(height:5),Text(widget.fixture.label),
-                    Text(widget.fixture.wakala?'Wakala account':'Business account',style:const TextStyle(fontSize:12,color:SpColors.ink2)),
+                    Text(_bank?'Bank agency · test session':widget.fixture.wakala?'Wakala account':'Business account',style:const TextStyle(fontSize:12,color:SpColors.ink2)),
+                    if(snapshot?.bankDeviceActivated==true)...[const SizedBox(height:8),
+                      const Text('Test phone registration ready',style:TextStyle(color:SpColors.positive,fontSize:12)),
+                      Text(snapshot!.sampleDeviceReference!,style:const TextStyle(fontSize:12))],
                     if(snapshot?.fixture.floatTzs!=null)...[const Divider(height:22),
                       const Text('Opening test float',style:TextStyle(fontSize:12,color:SpColors.ink2)),
                       Text(_tzs(snapshot!.fixture.floatTzs!),style:moneyStyle(size:24))],
                   ])),
-                if(snapshot==null&&!_busy)...[
+                if(snapshot==null&&!_busy&&_flow.stage!=ProviderLinkStage.deviceActivation)...[
                   const SizedBox(height:10),
                   ExpansionTile(tilePadding:EdgeInsets.zero,title:const Text('Test provider response',style:TextStyle(fontSize:12)),
                     children:[DropdownButton<SampleProviderOutcome>(value:_outcome,isExpanded:true,
@@ -102,8 +118,8 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
               ])),
             ])),
             Padding(padding:const EdgeInsets.fromLTRB(18,8,18,14),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-              FilledButton(onPressed:snapshot!=null?()=>Navigator.pop(context,snapshot):_flow.canAuthorize?_connect:null,
-                child:Text(snapshot!=null?'Open workspace':_busy?'Connecting…':_flow.stage==ProviderLinkStage.authorization?'Authorize test account':'Retry verification')),
+              FilledButton(onPressed:snapshot!=null?()=>Navigator.pop(context,snapshot):_flow.stage==ProviderLinkStage.deviceActivation?_activateBank:_flow.canAuthorize?_connect:null,
+                child:Text(snapshot!=null?'Open workspace':_busy?'Connecting…':_flow.stage==ProviderLinkStage.deviceActivation?'Activate test phone':_flow.stage==ProviderLinkStage.authorization?(_bank?'Request bank approval':'Authorize test account'):'Retry verification')),
               if(!_busy&&snapshot==null)TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Choose another provider')),
             ])),
           ]))))),
@@ -119,6 +135,7 @@ class SampleProviderDetails extends StatelessWidget{
   Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
     Text(snapshot.source,style:const TextStyle(color:SpColors.ink2,fontSize:12)),
     Text(snapshot.agencyReference),
+    if(snapshot.bankDeviceActivated)Text('Test phone registration: '+snapshot.sampleDeviceReference!),
     Text('Sample synchronized: '+DateFormat('dd MMM · HH:mm:ss').format(snapshot.syncedAt.toLocal()),style:const TextStyle(fontSize:12)),
     if(snapshot.fixture.floatTzs!=null)Text('Float at connection: '+_tzs(snapshot.fixture.floatTzs!)),
     const SizedBox(height:8),

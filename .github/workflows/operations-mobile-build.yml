@@ -46,7 +46,7 @@ jobs:
         env:
           PGPASSWORD: ci-only-sandbox
         run: |
-          for script in 001_init 001_verify 002_collection_scope 002_verify 003_agency_operations 003_verify 004_device_sessions 004_verify 005_recovery_receipts 005_verify 006_provider_connections 006_verify; do
+          for script in 001_init 001_verify 002_collection_scope 002_verify 003_agency_operations 003_verify 004_device_sessions 004_verify 005_recovery_receipts 005_verify 006_provider_connections 006_verify 007_bank_devices 007_verify; do
             psql -h 127.0.0.1 -U sandbox -d operations_mobile_sandbox -v ON_ERROR_STOP=1 -f "operations-mobile/server/sql/$script.sql"
           done
   flutter-web:

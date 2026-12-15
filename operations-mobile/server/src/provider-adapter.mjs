@@ -26,7 +26,8 @@ export function createSandboxProviderAdapter(mode){
       if(!['WAKALA','BUSINESS'].includes(kind))throw new SampleProviderError();
       return providers.filter(p=>supported(kind,p)).map(provider=>({
         provider,mode:'SIMULATED',liveEnabled:false,
-        sampleServices:permissions(kind),
+        requiresBankDevice:kind==='WAKALA'&&['NBC','CRDB','NMB'].includes(provider),
+        sampleServices:kind==='WAKALA'&&['NBC','CRDB','NMB'].includes(provider)?['CASH_IN','CASH_OUT','SEND','ELECTRICITY','SCHOOL','BILL']:permissions(kind),
         liveCapabilities:{authorization:false,balances:false,history:false,tariffs:false,
           commissions:false,submit:false,status:false,callbacks:false},
       }));
@@ -47,7 +48,7 @@ export function createSandboxProviderAdapter(mode){
       if(kind==='WAKALA'&&(typeof observed!=='string'||!/^\d{1,19}$/.test(observed)))throw new SampleProviderError();
       return {sandbox:true,source:'SUREPESA_SANDBOX',accountId:row.id,provider:row.provider,
         sampleRef:row.sample_ref,verification:'SAMPLE_VERIFIED',verifiedAt:row.verified_at,
-        observedAt,sampleServices:permissions(kind),
+        observedAt,sampleServices:kind==='WAKALA'&&['NBC','CRDB','NMB'].includes(row.provider)?['CASH_IN','CASH_OUT','SEND','ELECTRICITY','SCHOOL','BILL']:permissions(kind),
         // The ledger value is our sample engine, never a claimed carrier balance.
         sandboxFloatMinor:kind==='WAKALA'?observed:null,currency:'TZS',
         upstream:{available:false,balanceMinor:null,history:null,tariffs:null,commissions:null},

@@ -139,8 +139,14 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     final scope=data;
     if(_submitting)return;
     if(!scope.supports(service)){_message('Service unavailable on this route.');return;}
-    if ((scope.wakala && scope.unresolved) || scope.connected.isEmpty) {
-      _message('Resolve pending agency activity or connect a sample account first.');
+    if(preferred!=null&&!scope.canUseAccount(scope.account(preferred),service)){
+      _message('This account or route is not eligible for the service.');return;
+    }
+    if(focused!=null&&!scope.canUseAccount(focused!,service)){
+      _message('This account or route is not eligible for the service.');return;
+    }
+    if ((scope.wakala && scope.unresolved) || !scope.connected.any((a)=>scope.canUseAccount(a,service))) {
+      _message('Resolve pending activity or connect an eligible provider first.');
       return;
     }
     final random=Random.secure();
@@ -314,7 +320,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         if(!_private&&wakala&&a.connected&&a.balance<100000)const Text('Low float',style:TextStyle(color:SpColors.warning,fontSize:10)),
       ])),
       if(toggle)TextButton(onPressed:!dataAvailable?null:a.connected?()=>_mutate(()=>data.setConnected(a.id,false)):()=>_connectExisting(a),
-        child:Text(a.connected?'Disconnect':'Connect',style:const TextStyle(fontSize:12)))
+        child:Text(a.connected?'Disconnect':data.requiresBankDevice(a)?'Register':'Connect',style:const TextStyle(fontSize:12)))
       else ...[Text(_displayMoney(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:12)),
         const SizedBox(width:3),const Icon(Icons.chevron_right,size:17,color:SpColors.inkMuted)],
     ]),padding:const EdgeInsets.symmetric(horizontal:10,vertical:10),
@@ -418,16 +424,18 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       ],
     ]));
   }
+  bool _serviceAvailable(Service s)=>data.supports(s)&&
+    (focused!=null?data.canUseAccount(focused!,s):data.connected.any((a)=>data.canUseAccount(a,s)));
   Widget _quickGrid()=>LayoutBuilder(builder:(context,box){
     final cols=box.maxWidth>=280?4:3;
     final width=(box.maxWidth-(cols-1)*6)/cols;
     return Wrap(spacing:6,runSpacing:7,children:services.map((s)=>SizedBox(width:width,child:Material(
       color:Colors.transparent,child:InkWell(borderRadius:BorderRadius.circular(12),
-        onTap:!_submitting&&data.supports(s)?()=>_open(s):null,
+        onTap:!_submitting&&_serviceAvailable(s)?()=>_open(s):null,
         child:Padding(padding:const EdgeInsets.symmetric(vertical:7,horizontal:2),child:Column(children:[
           Container(width:42,height:42,alignment:Alignment.center,
             decoration:BoxDecoration(color:Colors.white,borderRadius:BorderRadius.circular(12),border:Border.all(color:SpColors.line)),
-            child:Icon(icons[s],size:23,color:data.supports(s)?(focused==null?SpColors.teal:Color.alphaBlend(providerAccent(focused!.provider).withValues(alpha:.55),SpColors.ink)):SpColors.inkMuted)),
+            child:Icon(icons[s],size:23,color:_serviceAvailable(s)?(focused==null?SpColors.teal:Color.alphaBlend(providerAccent(focused!.provider).withValues(alpha:.55),SpColors.ink)):SpColors.inkMuted)),
           const SizedBox(height:5),
           Text(s.label,textAlign:TextAlign.center,maxLines:2,style:const TextStyle(fontSize:11,fontWeight:FontWeight.w700)),
         ]))))) ).toList());
@@ -443,6 +451,9 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         if(!_private&&account.providerSnapshot!=null)IconButton(tooltip:'Account details',onPressed:()=>_providerDetails(account),icon:const Icon(Icons.info_outline)),
       ])else Padding(padding:const EdgeInsets.only(bottom:8),child:Text(wakala?'Wakala':'Business',style:Theme.of(context).textTheme.titleLarge)),
       _balanceCard(account),
+      if(account!=null&&data.requiresBankDevice(account))Padding(padding:const EdgeInsets.only(top:8),child:Text(
+        account.providerSnapshot?.bankDeviceActivated==true?'Test phone registered · cardless agency services':'Bank phone registration required',
+        style:const TextStyle(color:SpColors.ink2,fontSize:12))),
       _heading(wakala?'Quick services':'Accept payments'),
       _quickGrid(),
       if(account==null&&!wakala)...[
@@ -622,7 +633,7 @@ class _OperationFormState extends State<_OperationForm>{
   String get actionRef=>needsReference?reference.text.trim():needsCustomer?customer.text.trim():reference.text.trim();
   int get value=>int.tryParse(amount.text)??0;
   bool _eligible(SampleAccount a){
-    if(!a.connected)return false;
+    if(!widget.data.canUseAccount(a,widget.service))return false;
     if(!widget.data.wakala)return true;
     if(widget.service==Service.cashOut)return widget.data.cash>=value;
     if(widget.service==Service.refill)return widget.data.refillReserve>=value;
@@ -688,7 +699,7 @@ class _OperationFormState extends State<_OperationForm>{
               const SizedBox(height:14),
               ...widget.data.connected.map(_provider),
               if(!widget.data.connected.any(_eligible))
-                const InfoNotice(text:'No account has sufficient available funds for this operation.',tone:PillTone.warning),
+                const InfoNotice(text:'No eligible account with available funds for this service.',tone:PillTone.warning),
             ],
             if(step==2&&account!=null)...[
               Row(children:[ProviderMark(account.provider,width:72,height:46),const SizedBox(width:10),Expanded(child:Text(account.provider,style:Theme.of(context).textTheme.titleLarge))]),
