@@ -146,8 +146,14 @@ class SampleProviderDetails extends StatelessWidget{
     for(final entry in snapshot.history)...[
       Text(entry.description+' · '+_tzs(entry.amountTzs)),
       Text(entry.reference,style:const TextStyle(fontSize:11,color:SpColors.ink2)),
-      if(entry.feeTzs!=null)Text('Fixture fee: '+_tzs(entry.feeTzs!)+' · Fixture commission: '+_tzs(entry.commissionTzs!),
-        style:const TextStyle(fontSize:12)),
+      if(entry.feeTzs case final fee?)
+        Text('Fixture fee: ${_tzs(fee)}',style:const TextStyle(fontSize:12)),
+      if(snapshot.fixture.wakala)...[
+        if(entry.commissionTzs case final amount?)
+          Text('Fixture commission: ${_tzs(amount)}',style:const TextStyle(fontSize:12))
+        else
+          const Text('Fixture commission: Not reported',style:TextStyle(fontSize:12)),
+      ],
     ],
     const SizedBox(height:8),
     const Text('Illustrative values only; not actual provider tariffs or commission rates. Imported history does not change balances or transaction totals.',style:TextStyle(color:SpColors.warning,fontSize:11)),

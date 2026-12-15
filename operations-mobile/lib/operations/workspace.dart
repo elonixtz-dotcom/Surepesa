@@ -14,6 +14,7 @@ import 'agency_applications.dart';
 import 'agency_applications_ui.dart';
 import 'agency_network.dart';
 import 'agency_network_ui.dart';
+import 'commission_reporting_ui.dart';
 import '../widgets/prism_journey.dart';
 import '../widgets/privacy_cover.dart';
 
@@ -575,6 +576,15 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       if(!wakala)...[const Divider(height:24),Text('Refunds: '+_displayMoney(data.refundedTotal)),Text('Net: '+_displayMoney(data.netCollections)),
         Text('Awaiting settlement: '+_displayMoney(data.awaitingSettlement)),Text('Settled: '+_displayMoney(data.settledTotal))],
     ])),
+    if(wakala)...[
+      const SizedBox(height:10),
+      _panel(const Row(children:[
+        Icon(Icons.bar_chart_rounded,color:SpColors.teal),
+        SizedBox(width:10),
+        Expanded(child:Text('Commission reports',style:TextStyle(fontWeight:FontWeight.w800))),
+        Icon(Icons.chevron_right,color:SpColors.inkMuted),
+      ]),onTap:()=>openCommissionReports(context,network:_network,hidden:_private)),
+    ],
     const SizedBox(height:10),_activityChart(),
     if(wakala)...[
       _heading('Cash reconciliation'),
@@ -590,7 +600,6 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     ],
     _heading(wakala?'Float by account':'Collections by account'),
     ...data.connected.map((a)=>_accountTile(a)),
-    if(wakala)const Padding(padding:EdgeInsets.only(top:8),child:Text('Commission reports require provider data.',style:TextStyle(color:SpColors.ink2,fontSize:12))),
   ];
 }
 

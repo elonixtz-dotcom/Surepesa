@@ -1,4 +1,5 @@
 import 'agency_applications.dart';
+import 'commission_reporting.dart';
 import 'connectivity.dart';
 import 'preview.dart';
 
@@ -75,5 +76,8 @@ class AgencyNetwork {
   int get totalFloat=>_outlets.fold(0,(n,o)=>n+o.scope.totalFloat);
   int get totalCash=>_outlets.fold(0,(n,o)=>n+o.scope.cash);
   int get volume=>_outlets.fold(0,(n,o)=>n+o.scope.agencyVolume);
+  CommissionReport get commissionReport => CommissionReport(
+    _outlets.expand((outlet) => outlet.scope.commissionReport.records),
+  );
   int get operatorAssignments=>_outlets.fold(0,(n,o)=>n+o.assignments.length);
 }
