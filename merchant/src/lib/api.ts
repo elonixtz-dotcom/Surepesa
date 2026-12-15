@@ -23,14 +23,35 @@ export class ApiError extends Error {
 
 let jwt: { token: string; expiresAt: number } | null = null;
 const demoMerchant = { id: 'demo', tradingName: 'Mama Ntilie Restaurant', merchantCode: 'SPM100001', role: 'OWNER' };
+let demoSignedIn = false;
 let onboardingDemo: MerchantSession | null = null;
 let demoLegalName: string | null = null;
+type SampleVerificationStatus = 'NOT_STARTED' | 'PENDING';
+let sampleVerificationStatus: SampleVerificationStatus = 'NOT_STARTED';
 
 export function startDemoOnboarding(): MerchantSession {
   if (!DEMO) throw new Error('Sample onboarding is only available in demo mode.');
+  demoSignedIn = true;
   demoLegalName = null;
+  sampleVerificationStatus = 'NOT_STARTED';
   onboardingDemo = { email: 'new-merchant@surepesa.test', name: null, phone: null, profileComplete: false, businesses: [] };
   return onboardingDemo;
+}
+
+export function openSampleMerchant() {
+  if (!DEMO) throw new Error('The sample merchant is only available in demo mode.');
+  demoSignedIn = true;
+  onboardingDemo = null;
+  demoLegalName = null;
+  sampleVerificationStatus = 'NOT_STARTED';
+}
+
+export function sampleMerchantVerification(id: string, action?: 'submit') {
+  if (!DEMO || !demoSignedIn) throw new ApiError('Sample verification is unavailable.', 404);
+  if (id === demoMerchant.id) return 'APPROVED';
+  if (id !== onboardingDemo?.businesses[0]?.id) throw new ApiError('Sample business could not be found.', 404);
+  if (action === 'submit' && sampleVerificationStatus === 'NOT_STARTED') sampleVerificationStatus = 'PENDING';
+  return sampleVerificationStatus;
 }
 
 /** The /auth proxy returns the API JWT with a successful sign-in, saving a /token call. */
@@ -87,8 +108,10 @@ export async function signUp(name: string, email: string, password: string): Pro
 
 export async function signOut(): Promise<void> {
   jwt = null;
+  demoSignedIn = false;
   onboardingDemo = null;
   demoLegalName = null;
+  sampleVerificationStatus = 'NOT_STARTED';
   if (!DEMO) await authFetch('sign-out', { method: 'POST', body: '{}' }).catch(() => undefined);
 }
 
@@ -122,7 +145,7 @@ export async function loadOverview(businessId?: string): Promise<MerchantOvervie
     const session = onboardingDemo;
     const business = session?.businesses.find((entry) => entry.id === businessId);
     return business && session && demoLegalName
-      ? demoOverview({ business: { ...business, legalName: demoLegalName }, owner: { name: session.name, phone: session.phone } })
+      ? demoOverview({ business: { ...business, legalName: demoLegalName }, owner: { name: session.name, phone: session.phone }, verification: sampleVerificationStatus })
       : demoOverview();
   }
   return api<MerchantOverview>(`/v1/merchant/overview${businessId ? `?businessId=${businessId}` : ''}`);
@@ -142,7 +165,7 @@ export async function createPaymentRequest(merchantCode: string, amount: string)
 
 /** True if a Neon Auth session already exists (returning visitor). */
 export async function hasSession(): Promise<boolean> {
-  if (DEMO) return true;
+  if (DEMO) return demoSignedIn;
   return (await accessToken()) !== null;
 }
 

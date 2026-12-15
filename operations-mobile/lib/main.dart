@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'core/theme.dart';
 import 'operations/workspace.dart';
 import 'operations/api.dart';
 import 'operations/device_sessions.dart';
 import 'operations/browser_auth.dart';
+import 'operations/business_site_stub.dart'
+    if (dart.library.js_interop) 'operations/business_site_web.dart';
 import 'operations/preview.dart';
 import 'operations/connectivity.dart';
 import 'operations/provider_connection.dart';
@@ -74,6 +77,8 @@ class _Welcome extends StatefulWidget {
 }
 
 class _WelcomeState extends State<_Welcome> {
+  static const _businessSite = String.fromEnvironment('OPS_BUSINESS_WEB_URL');
+  bool get _hasBusinessSite => kIsWeb && _businessSite.isNotEmpty;
   int step=0;
   bool backwards=false;
   bool connecting=false;
@@ -98,12 +103,12 @@ class _WelcomeState extends State<_Welcome> {
         useBusiness?businessLinks:<String,SampleProviderSnapshot>{},environment,agency,applications));
     }
   }
-  Widget _role(WorkspaceType type,IconData icon,String title,String subtitle)=>Padding(
+  Widget _role(WorkspaceType type,IconData icon,String title,String subtitle,{VoidCallback? open})=>Padding(
     padding:const EdgeInsets.only(bottom:12),
-    child:SpCard(onTap:()=>setState(()=>selected=type),child:ListTile(
+    child:SpCard(onTap:open??()=>setState(()=>selected=type),child:ListTile(
       leading:Icon(icon),
       title:Text(title),subtitle:Text(subtitle),
-      trailing:Icon(selected==type?Icons.check_circle_rounded:Icons.radio_button_unchecked_rounded,
+      trailing:Icon(open!=null?Icons.open_in_browser_rounded:selected==type?Icons.check_circle_rounded:Icons.radio_button_unchecked_rounded,
         color:selected==type?SpColors.teal:SpColors.inkMuted),
     )),
   );
@@ -173,9 +178,11 @@ class _WelcomeState extends State<_Welcome> {
               const SizedBox(height:10),
               const Text('Preview mode · No real accounts or payments.',style:TextStyle(color:SpColors.warning,fontSize:12)),
               const SizedBox(height:24),
-              _role(WorkspaceType.business,Icons.storefront_rounded,'I run a business','Accept payments, collections and settlement records'),
+              _role(WorkspaceType.business,Icons.storefront_rounded,'I run a business',
+                _hasBusinessSite?'Open the SurePesa Business website':'Accept payments, collections and settlement records',
+                open:_hasBusinessSite?()=>openBusinessSite(_businessSite):null),
               _role(WorkspaceType.wakala,Icons.point_of_sale_rounded,'I am a Wakala','Cash services, bills, float and agency operations'),
-              _role(WorkspaceType.both,Icons.dashboard_rounded,'I do both','Two separate workspaces in one app'),
+              if(!_hasBusinessSite)_role(WorkspaceType.both,Icons.dashboard_rounded,'I do both','Two separate workspaces in one app'),
             ],
             if(step==1)...[
               Text(useAgency?'Apply or connect':'Connect one account',style:Theme.of(context).textTheme.headlineMedium),

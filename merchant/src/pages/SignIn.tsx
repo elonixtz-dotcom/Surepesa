@@ -1,4 +1,5 @@
 import { FormEvent, useState } from 'react';
+import { merchantHref } from '../lib/site-paths';
 import { signIn, signUp } from '../lib/api';
 import { Brand } from '../components/Brand';
 import { Horizon } from '../components/Motion';
@@ -75,7 +76,7 @@ export function SignIn({ onSignedIn, initialMode = 'sign-in' }: { onSignedIn: ()
       </aside>
 
       <section className="auth-form-wrap">
-        <a className="auth-back-link" href="/">← Back to SurePesa for Business</a>
+        <a className="auth-back-link" href={merchantHref('/')}>← Back to SurePesa for Business</a>
         <div className="auth-form">
           <div className="auth-mobile-brand"><Brand /></div>
 

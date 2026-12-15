@@ -1,9 +1,25 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { loadBusinessVerification, saveBusinessIdentifier, submitBusinessVerification } from '../lib/api';
+import { DEMO, loadBusinessVerification, sampleMerchantVerification, saveBusinessIdentifier, submitBusinessVerification } from '../lib/api';
 import type { BusinessVerification as Verification } from '../lib/api';
 
 export function BusinessVerification({ businessId }: { businessId: string }) {
+  return DEMO ? <SampleVerification businessId={businessId} /> : <ConnectedVerification businessId={businessId} />;
+}
+
+function SampleVerification({ businessId }: { businessId: string }) {
+  const [status, setStatus] = useState(() => sampleMerchantVerification(businessId));
+  const labels = { NOT_STARTED: 'Not submitted', PENDING: 'Awaiting sample review', APPROVED: 'Verified sample merchant' };
+
+  return <section className="workspace-card" style={{ padding: 24, maxWidth: 640 }}>
+    <h2>Sample business verification</h2>
+    <p role="status">{labels[status]}</p>
+    <p className="muted">This demonstration uses a sample document. For connected accounts, an authorised reviewer in the Admin Portal reviews the submission and the decision appears here.</p>
+    {status === 'NOT_STARTED' && <button className="btn primary" onClick={() => setStatus(sampleMerchantVerification(businessId, 'submit'))}>Submit sample document</button>}
+  </section>;
+}
+
+function ConnectedVerification({ businessId }: { businessId: string }) {
   const [data, setData] = useState<Verification | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -31,7 +47,7 @@ export function BusinessVerification({ businessId }: { businessId: string }) {
     finally{setBusy(false);}
   }
   return <div>
-    <div className="page-heading"><div><h2>Business verification</h2><p className="muted">Submit your registered business details for SUREPESA Compliance review.</p></div><button className="btn" disabled={busy} onClick={()=>{setType('BUSINESS_REGISTRATION');setVersion(v=>v+1);}}>Refresh status</button></div>
+    <div className="page-heading"><div><h2>Business verification</h2><p className="muted">Submit your registered business details and a supporting document for review in the SurePesa Admin Portal.</p></div><button className="btn" disabled={busy} onClick={()=>{setType('BUSINESS_REGISTRATION');setVersion(v=>v+1);}}>Refresh status</button></div>
     {error&&<div className="notice-inline" role="alert">{error}</div>}
     {data?<section className="workspace-card" style={{padding:24,maxWidth:640}}>
       <h3>{data.legalName}</h3><p>Verification: <strong>{data.kycStatus.replaceAll('_',' ')}</strong></p>

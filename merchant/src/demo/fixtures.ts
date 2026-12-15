@@ -87,22 +87,25 @@ function fresh(base: MerchantOverview): MerchantOverview {
 export async function demoOverview(registration?: {
   business: MerchantOverview['businesses'][number] & { legalName: string };
   owner: MerchantOverview['owner'];
+  verification: 'NOT_STARTED' | 'PENDING';
 }): Promise<MerchantOverview> {
   await new Promise((r) => setTimeout(r, 350)); // feel a real round trip
   const base = real as MerchantOverview;
   if (registration) {
     const overview = fresh(base);
-    const { business, owner } = registration;
+    const { business, owner, verification } = registration;
     return {
       ...overview,
       owner,
-      business: { ...overview.business, ...business },
+      business: { ...overview.business, ...business, kycStatus: verification },
       businesses: [business],
       onboarding: {
         ...overview.onboarding,
         done: 1,
         steps: overview.onboarding.steps.map((step) => step.key === 'details'
           ? { ...step, done: true, detail: 'Complete' }
+          : step.key === 'verification'
+          ? { ...step, state: verification, detail: verification === 'PENDING' ? 'Awaiting sample review' : 'Submit for sample review' }
           : step),
       },
     };

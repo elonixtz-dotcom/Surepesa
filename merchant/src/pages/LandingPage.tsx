@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { merchantHref, merchantPathname } from '../lib/site-paths';
 import { Brand } from '../components/Brand';
 import { Horizon, RiseWords, useReveal, useSpotlight, useTilt } from '../components/Motion';
 
@@ -18,14 +19,14 @@ const solutions = [
   {
     number: '03',
     title: 'Manage your business',
-    description: 'Keep business activity organised with transaction history, outlets, team workspaces and role-based access.',
-    tags: ['Business switching', 'Team roles', 'Reports'],
+    description: 'Track transaction status, reconcile collections, review settlements and manage refunds from your merchant dashboard.',
+    tags: ['Reconciliation', 'Settlement reports', 'Refunds'],
   },
   {
     number: '04',
     title: 'Connect your systems',
-    description: 'Use business API credentials and webhooks to connect supported payment workflows to your own systems.',
-    tags: ['API keys', 'Webhooks', 'Developer workspace'],
+    description: 'Connect your website or application to the payment collection API. Mobile money uses licensed providers, and card payments depend on an approved partner.',
+    tags: ['Payment collection API', 'API keys', 'Webhooks'],
   },
 ];
 
@@ -110,13 +111,13 @@ function PublicNavigation({ currentPath }: { currentPath: string }) {
   return (
     <header className="public-header public-mega-header" ref={header}>
       <div className="public-header-inner">
-        <a className="public-brand" href="/" aria-label="SurePesa for Business home"><Brand /></a>
+        <a className="public-brand" href={merchantHref('/')} aria-label="SurePesa for Business home"><Brand /></a>
         <button ref={mobileTrigger} className="public-menu-toggle" type="button" aria-expanded={mobileOpen} aria-controls="public-main-nav" onClick={() => { setMobileOpen(v => !v); setOpen(null); }}>
           <span aria-hidden="true">{mobileOpen ? '×' : '☰'}</span><span>Menu</span>
         </button>
         <nav id="public-main-nav" className={`public-nav public-mega-nav${mobileOpen ? ' mobile-open' : ''}`} aria-label="Main navigation"
           onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(null); }}>
-          <a className="public-home-link" href="/" aria-current={currentPath === '/' ? 'page' : undefined} onPointerEnter={event => { if (event.pointerType === 'mouse') setOpen(null); }}>Home</a>
+          <a className="public-home-link" href={merchantHref('/')} aria-current={currentPath === '/' ? 'page' : undefined} onPointerEnter={event => { if (event.pointerType === 'mouse') setOpen(null); }}>Home</a>
           {menuGroups.map(group => {
             const active = open === group.key;
             const selected = currentPath === group.href || currentPath.startsWith(group.href + '/');
@@ -134,9 +135,9 @@ function PublicNavigation({ currentPath }: { currentPath: string }) {
                   {group.label}<span className="public-chevron" aria-hidden="true" />
                 </button>
                 <div id={`public-menu-${group.key}`} hidden={!active} className={`public-menu-panel${group.wide ? ' public-menu-wide' : ''}`}>
-                  {group.wide && <div className="public-menu-intro"><span>BUSINESS SOLUTIONS</span><h2>{group.title}</h2><p>{group.description}</p><a href={group.href}>Explore all solutions →</a></div>}
+                  {group.wide && <div className="public-menu-intro"><span>BUSINESS SOLUTIONS</span><h2>{group.title}</h2><p>{group.description}</p><a href={merchantHref(group.href)}>Explore all solutions →</a></div>}
                   <div className="public-menu-links">
-                    {group.links.map(link => <a className="public-menu-link" key={link.title} href={link.href} aria-current={currentPath === link.href ? 'page' : undefined}>
+                    {group.links.map(link => <a className="public-menu-link" key={link.title} href={merchantHref(link.href)} aria-current={currentPath === link.href ? 'page' : undefined}>
                       <span className="public-menu-icon" aria-hidden="true">{link.icon}</span>
                       <span><b>{link.title}</b><small>{link.description}</small></span><span className="public-menu-arrow" aria-hidden="true">→</span>
                     </a>)}
@@ -147,8 +148,8 @@ function PublicNavigation({ currentPath }: { currentPath: string }) {
           })}
         </nav>
         <div className="public-actions">
-          <a className="public-login" href="/login">Sign in</a>
-          <a className="btn primary public-register" href="/register">Create business account</a>
+          <a className="public-login" href={merchantHref('/login')}>Sign in</a>
+          <a className="btn primary public-register" href={merchantHref('/register')}>Create business account</a>
         </div>
       </div>
     </header>
@@ -156,7 +157,7 @@ function PublicNavigation({ currentPath }: { currentPath: string }) {
 }
 
 export function LandingPage() {
-  const currentPath = window.location.pathname.replace(/\/$/, '') || '/';
+  const currentPath = merchantPathname();
   const solutionIndex = solutionPaths.indexOf(currentPath);
   const solutionPage = currentPath === '/solutions' || solutionIndex !== -1;
   const infoPage = solutionPage || ['/getting-started', '/developers', '/about'].includes(currentPath);
@@ -174,7 +175,7 @@ export function LandingPage() {
     <main className="public-site" ref={site}>
       <style>{publicNavigationStyles}</style>
       <PublicNavigation currentPath={currentPath} />
-      {!home && <section className="public-page-heading"><Horizon variant="page" /><div><a href="/">Home</a><span aria-hidden="true"> / </span>{solutionIndex !== -1 && <><a href="/solutions">Solutions</a><span aria-hidden="true"> / </span></>}<span>{pageTitle}</span><h1>{pageTitle}</h1><p>SurePesa for Business</p></div></section>}
+      {!home && <section className="public-page-heading"><Horizon variant="page" /><div><a href={merchantHref('/')}>Home</a><span aria-hidden="true"> / </span>{solutionIndex !== -1 && <><a href={merchantHref('/solutions')}>Solutions</a><span aria-hidden="true"> / </span></>}<span>{pageTitle}</span><h1>{pageTitle}</h1><p>SurePesa for Business</p></div></section>}
 
       {home && <><section className="public-hero">
         <Horizon variant="hero" />
@@ -186,13 +187,8 @@ export function LandingPage() {
               Accept and manage payments with practical tools for your business — from QR and POS checkout to payment requests, links and team workspaces.
             </p>
             <div className="public-hero-actions">
-              <a className="btn primary" href="/register">Get started <span aria-hidden="true">→</span></a>
-              <a className="public-text-link" href="/solutions">Explore business solutions <span aria-hidden="true">→</span></a>
-            </div>
-            <div className="public-hero-notes">
-              <span><b>01</b> Accept payments</span>
-              <span><b>02</b> Manage activity</span>
-              <span><b>03</b> Connect your tools</span>
+              <a className="btn primary" href={merchantHref('/register')}>Get started <span aria-hidden="true">→</span></a>
+              <a className="public-text-link" href={merchantHref('/solutions')}>Explore business solutions <span aria-hidden="true">→</span></a>
             </div>
           </div>
 
@@ -268,7 +264,7 @@ export function LandingPage() {
               <h3>{solution.title}</h3>
               <p>{solution.description}</p>
               <div className="public-tags">{solution.tags.map(tag => <span key={tag}>{tag}</span>)}</div>
-              {solutionIndex === -1 && <a className="public-text-link public-solution-link" href={solutionPaths[solutions.indexOf(solution)]}>Learn more <span aria-hidden="true">→</span></a>}
+              {solutionIndex === -1 && <a className="public-text-link public-solution-link" href={merchantHref(solutionPaths[solutions.indexOf(solution)])}>Learn more <span aria-hidden="true">→</span></a>}
             </article>
           ))}
         </div>
@@ -278,7 +274,7 @@ export function LandingPage() {
           <span className="public-kicker">GETTING STARTED</span>
           <h2>From business details to a ready workspace.</h2>
           <p>Start with your account and business information. The available payment services depend on the required setup, verification and activation.</p>
-          <a className="public-text-link" href="/register">Register your business <span aria-hidden="true">→</span></a>
+          <a className="public-text-link" href={merchantHref('/register')}>Register your business <span aria-hidden="true">→</span></a>
         </div>
         <div className="public-steps">
           {steps.map(([title, description], index) => (
@@ -296,7 +292,7 @@ export function LandingPage() {
           <span className="public-kicker">FOR DEVELOPERS</span>
           <h2>Build payment flows around your business.</h2>
           <p>Business integrations can use API credentials and webhook events to connect supported payment workflows with your own applications and systems.</p>
-          <a className="btn light" href="/login">Sign in for developer access <span aria-hidden="true">→</span></a>
+          <a className="btn light" href={merchantHref('/login')}>Sign in for developer access <span aria-hidden="true">→</span></a>
           <small>API access and available capabilities are subject to account permissions and service activation.</small>
         </div>
       </section>}
@@ -312,18 +308,18 @@ export function LandingPage() {
         </div>
       </section>}
 
-      {home && <section className="public-home-shortcuts"><div className="public-section-heading" data-reveal><span className="public-kicker">EXPLORE SUREPESA</span><h2>Find the information you need.</h2></div><div className="public-shortcut-grid">{menuGroups.map((group, index) => <a className="spot" href={group.href} key={group.key} data-reveal style={{ ['--d' as string]: index * 80 }}><b>{group.label}</b><span>{group.description}</span><i aria-hidden="true">→</i></a>)}</div></section>}
+      {home && <section className="public-home-shortcuts"><div className="public-section-heading" data-reveal><span className="public-kicker">EXPLORE SUREPESA</span><h2>Find the information you need.</h2></div><div className="public-shortcut-grid">{menuGroups.map((group, index) => <a className="spot" href={merchantHref(group.href)} key={group.key} data-reveal style={{ ['--d' as string]: index * 80 }}><b>{group.label}</b><span>{group.description}</span><i aria-hidden="true">→</i></a>)}</div></section>}
 
       <section className="public-final-cta" data-reveal>
         <div><span className="public-kicker">SUREPESA FOR BUSINESS</span><h2>Make your business payments easier to manage.</h2></div>
-        <div><a className="btn primary" href="/register">Create a business account <span aria-hidden="true">→</span></a><a className="public-text-link" href="/login">Already registered? Sign in</a></div>
+        <div><a className="btn primary" href={merchantHref('/register')}>Create a business account <span aria-hidden="true">→</span></a><a className="public-text-link" href={merchantHref('/login')}>Already registered? Sign in</a></div>
       </section>
 
       <footer className="public-footer">
         <div className="public-footer-main">
           <div className="public-footer-brand"><Brand inverse /><p>Business payment tools for collecting, tracking and managing payments.</p></div>
-          <div><b>Explore</b><a href="/solutions">Solutions</a><a href="/getting-started">How it works</a><a href="/developers">Developers</a></div>
-          <div><b>Your account</b><a href="/login">Sign in</a><a href="/register">Create account</a></div>
+          <div><b>Explore</b><a href={merchantHref('/solutions')}>Solutions</a><a href={merchantHref('/getting-started')}>How it works</a><a href={merchantHref('/developers')}>Developers</a></div>
+          <div><b>Your account</b><a href={merchantHref('/login')}>Sign in</a><a href={merchantHref('/register')}>Create account</a></div>
           <div><b>Company</b><span>SURECOM LIMITED</span><span>Dar es Salaam, Tanzania</span></div>
         </div>
         <div className="public-footer-bottom"><span>© {new Date().getFullYear()} SURECOM LIMITED. All rights reserved.</span><span>SurePesa for Business</span></div>
