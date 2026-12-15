@@ -5,9 +5,9 @@ bool isAgencyBank(String provider)=>const ['NBC','CRDB','NMB'].contains(provider
 /// Synthetic sample input, not an actual provider credential or entitlement.
 class SampleProviderFixture {
   const SampleProviderFixture({required this.accountId,required this.provider,
-    required this.label,required this.wakala,required this.floatTzs});
+    required this.label,required this.wakala,required this.floatTzs,this.newAgency=false});
   final String accountId,provider,label;
-  final bool wakala;
+  final bool wakala,newAgency;
   final int? floatTzs;
   bool get requiresBankDevice=>wakala&&isAgencyBank(provider);
 }
@@ -92,6 +92,7 @@ class SampleProviderConnection {
     final now=_clock();
     // Stable sample record identity; not a new payment. All values are fixtures.
     _snapshot=SampleProviderSnapshot._(fixture,now,[
+      if(!fixture.newAgency)
       SampleImportedRecord(reference:'SAMPLE-HISTORY-'+fixture.accountId,
         description:fixture.wakala?'Previous sample cash-in':'Previous sample collection',
         amountTzs:fixture.wakala?5000:25000,occurredAt:now.subtract(const Duration(days:1)),

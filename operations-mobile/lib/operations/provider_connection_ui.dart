@@ -49,7 +49,7 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
     await _finishSync(reduced);
   }
   String get _title=>switch(_flow.stage){
-    ProviderLinkStage.authorization=>_bank?'Connect bank agency':'Connect your account',
+    ProviderLinkStage.authorization=>widget.fixture.newAgency?'Activate approved agency':_bank?'Connect bank agency':'Connect your account',
     ProviderLinkStage.deviceActivation=>'Register this phone',
     ProviderLinkStage.verifying=>'Verifying account',
     ProviderLinkStage.synchronizing=>'Synchronizing your workspace',
@@ -59,7 +59,7 @@ class _ProviderConnectDialogState extends State<_ProviderConnectDialog>{
     ProviderLinkStage.unavailable=>'Connection unavailable',
   };
   String get _message=>switch(_flow.stage){
-    ProviderLinkStage.authorization=>_bank?'Request test approval for your existing bank agency. Real authorization must come from the bank.':'Authorize access to your existing test account. Your provider handles real authorization.',
+    ProviderLinkStage.authorization=>widget.fixture.newAgency?'This approved sample application still needs provider activation. No real agency credentials are issued.':_bank?'Request test approval for your existing bank agency. Real authorization must come from the bank.':'Authorize access to your existing test account. Your provider handles real authorization.',
     ProviderLinkStage.deviceActivation=>'Sample bank approval received. Confirm this test session as a phone registration. No real device credential or OTP is issued.',
     ProviderLinkStage.verifying=>'Checking account ownership and permissions.',
     ProviderLinkStage.synchronizing=>'Preparing account profile, float and history.',
@@ -142,6 +142,7 @@ class SampleProviderDetails extends StatelessWidget{
     Text('Sample permissions: '+snapshot.permissions.join(', '),style:const TextStyle(fontSize:12)),
     const SizedBox(height:10),
     const Text('Imported sample history',style:TextStyle(fontWeight:FontWeight.w700)),
+    if(snapshot.history.isEmpty)const Text('No previous history for a newly opened sample agency.',style:TextStyle(fontSize:12)),
     for(final entry in snapshot.history)...[
       Text(entry.description+' · '+_tzs(entry.amountTzs)),
       Text(entry.reference,style:const TextStyle(fontSize:11,color:SpColors.ink2)),

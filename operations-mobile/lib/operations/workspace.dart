@@ -10,6 +10,8 @@ import 'provider_connection.dart';
 import 'provider_connection_ui.dart';
 import 'provider_mark.dart';
 import 'workspace_insights.dart';
+import 'agency_applications.dart';
+import 'agency_applications_ui.dart';
 import '../widgets/prism_journey.dart';
 import '../widgets/privacy_cover.dart';
 
@@ -24,22 +26,27 @@ String _status(PreviewEntry e) => switch(e.status) {
 
 class OperationsWorkspace extends StatefulWidget {
   const OperationsWorkspace({super.key,required this.workspace,this.initialAgencyAccounts,this.initialBusinessAccounts,
-    this.initialAgencyLinks,this.initialBusinessLinks,this.initialEnvironment=SampleEnvironment.withBundle});
+    this.initialAgencyLinks,this.initialBusinessLinks,this.initialAgencyPreview,this.agencyApplications,this.initialEnvironment=SampleEnvironment.withBundle});
   final WorkspaceType workspace;
   final Set<String>? initialAgencyAccounts,initialBusinessAccounts;
   final Map<String,SampleProviderSnapshot>? initialAgencyLinks,initialBusinessLinks;
   final SampleEnvironment initialEnvironment;
+  final OperationsPreview? initialAgencyPreview;
+  final AgencyApplications? agencyApplications;
   @override
   State<OperationsWorkspace> createState() => _OperationsWorkspaceState();
 }
 
 class _OperationsWorkspaceState extends State<OperationsWorkspace> {
-  final agency=OperationsPreview();
+  late final agency=widget.initialAgencyPreview??OperationsPreview();
+  late final applications=widget.agencyApplications??AgencyApplications();
   final business=OperationsPreview(wakala:false);
   late bool wakala=widget.workspace!=WorkspaceType.business;
   @override
   void initState(){
     super.initState();
+    // Restore already verified local snapshots, not a new provider authorization.
+    agency.environment=SampleEnvironment.withBundle;
     _initializeLinks(agency,widget.initialAgencyAccounts,widget.initialAgencyLinks);
     _initializeLinks(business,widget.initialBusinessAccounts,widget.initialBusinessLinks);
     agency.environment=widget.initialEnvironment;
@@ -203,6 +210,11 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
     finally{if(mounted)setState(()=>_submitting=false);}
   }
 
+  Future<void> _openApplications()async{
+    if(!wakala||_submitting)return;
+    await openAgencyApplications(context,scope:agency,store:applications);
+    if(mounted)setState((){});
+  }
   Future<void> _addAccount() async {
     final scope=data;
     final provider=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(
@@ -463,7 +475,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
       ],
       if(account==null&&wakala)SectionHeader(title:'Provider accounts',action:'Manage',onAction:()=>_selectTab(2)),
       if(account==null&&wakala&&_private&&data.connected.isNotEmpty)_accountStrip(),
-      if(account==null&&wakala&&data.connected.isEmpty)_panel(Row(children:[const Expanded(child:Text('Connect a provider')),TextButton(onPressed:()=>_selectTab(2),child:const Text('Connect'))])),
+      if(account==null&&wakala&&data.connected.isEmpty)_panel(Row(children:[const Expanded(child:Text('Apply or connect an agency account')),TextButton(onPressed:()=>_selectTab(2),child:const Text('Accounts'))])),
       SectionHeader(title:account==null?'Recent activity':'Provider activity',action:'See all',onAction:()=>_selectTab(1)),
       if(recent.isEmpty)_panel(const Text('No activity yet.',style:TextStyle(color:SpColors.ink2,fontSize:13))),
       for(final e in recent)_entryCard(e,compact:true),
@@ -516,6 +528,12 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
 
   List<Widget> _connections()=>[
     SectionHeader(title:'My accounts',action:'Add',onAction:dataAvailable?_addAccount:null),
+    if(wakala)...[
+      _panel(Row(children:[const Icon(Icons.person_add_alt_1,color:SpColors.teal),const SizedBox(width:10),
+        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('Apply for agency',style:TextStyle(fontWeight:FontWeight.w800)),
+          Text(applications.records.isEmpty?'New provider account':applications.records.length.toString()+' application(s)',style:const TextStyle(fontSize:12,color:SpColors.ink2))])),const Icon(Icons.chevron_right)]),onTap:_openApplications),
+      const SizedBox(height:8),
+    ],
     if(data.connected.isEmpty)_panel(const Text('Connect at least one provider.')),
     ...data.connected.map((a)=>_accountTile(a,toggle:true)),
     _heading('Available providers'),

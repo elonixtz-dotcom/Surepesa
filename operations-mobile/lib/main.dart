@@ -9,6 +9,8 @@ import 'operations/connectivity.dart';
 import 'operations/provider_connection.dart';
 import 'operations/provider_connection_ui.dart';
 import 'operations/provider_mark.dart';
+import 'operations/agency_applications.dart';
+import 'operations/agency_applications_ui.dart';
 import 'widgets/common.dart';
 import 'widgets/intro_splash.dart';
 import 'widgets/prism_journey.dart';
@@ -47,6 +49,7 @@ class _OperationsPreviewAppState extends State<OperationsPreviewApp> {
         ? _Welcome(onComplete: (value) => setState(() => _setup = value))
         : OperationsWorkspace(workspace: _setup!.workspace,
           initialAgencyLinks:_setup!.agency,
+          initialAgencyPreview:_setup!.agencyPreview,agencyApplications:_setup!.applications,
           initialBusinessLinks:_setup!.business,
           initialEnvironment:_setup!.environment),
   );
@@ -54,11 +57,13 @@ class _OperationsPreviewAppState extends State<OperationsPreviewApp> {
 
 class _SampleSetup {
   _SampleSetup(this.workspace,Map<String,SampleProviderSnapshot> agency,
-    Map<String,SampleProviderSnapshot> business,this.environment)
+    Map<String,SampleProviderSnapshot> business,this.environment,this.agencyPreview,this.applications)
     :agency=Map.unmodifiable(agency),business=Map.unmodifiable(business);
   final WorkspaceType workspace;
   final Map<String,SampleProviderSnapshot> agency,business;
   final SampleEnvironment environment;
+  final OperationsPreview agencyPreview;
+  final AgencyApplications applications;
 }
 
 class _Welcome extends StatefulWidget {
@@ -74,19 +79,23 @@ class _WelcomeState extends State<_Welcome> {
   bool connecting=false;
   WorkspaceType? selected;
   final agency=OperationsPreview();
+  final applications=AgencyApplications();
   final business=OperationsPreview(wakala:false);
   final Map<String,SampleProviderSnapshot> agencyLinks={},businessLinks={};
   SampleEnvironment environment=SampleEnvironment.withBundle;
   final DateTime startedAt=DateTime.now();
   bool get useAgency=>selected==WorkspaceType.wakala||selected==WorkspaceType.both;
   bool get useBusiness=>selected==WorkspaceType.business||selected==WorkspaceType.both;
-  bool get canContinue=>selected!=null&&(!useAgency||agencyLinks.isNotEmpty)&&(!useBusiness||businessLinks.isNotEmpty);
+  bool get canContinue=>selected!=null&&(!useAgency||agencyLinks.isNotEmpty||applications.records.isNotEmpty)&&(!useBusiness||businessLinks.isNotEmpty);
   void _next(){
     if(step==0&&selected!=null){setState((){backwards=false;step=1;});return;}
     if(step==1&&canContinue){
       debugPrint('SUREPESA sample setup seconds: '+DateTime.now().difference(startedAt).inSeconds.toString());
+      if(useAgency&&!agencyLinks.values.any((s)=>!s.fixture.newAgency)){
+        agency.cash=0;agency.refillReserve=0;
+      }
       widget.onComplete(_SampleSetup(selected!,useAgency?agencyLinks:<String,SampleProviderSnapshot>{},
-        useBusiness?businessLinks:<String,SampleProviderSnapshot>{},environment));
+        useBusiness?businessLinks:<String,SampleProviderSnapshot>{},environment,agency,applications));
     }
   }
   Widget _role(WorkspaceType type,IconData icon,String title,String subtitle)=>Padding(
@@ -106,6 +115,19 @@ class _WelcomeState extends State<_Welcome> {
       if(!mounted||result==null)return;
       setState(()=>links[account.id]=result);
       if(canContinue)_next();
+    }finally{if(mounted)setState(()=>connecting=false);}
+  }
+  Future<void> _apply()async{
+    if(connecting)return;
+    setState(()=>connecting=true);
+    agency.environment=environment;
+    try{
+      await openAgencyApplications(context,scope:agency,store:applications);
+      if(mounted)setState((){
+        for(final a in agency.accounts.where((a)=>a.newAgency&&a.connected&&a.providerSnapshot!=null)){
+          agencyLinks[a.id]=a.providerSnapshot!;
+        }
+      });
     }finally{if(mounted)setState(()=>connecting=false);}
   }
   List<Widget> _accounts(OperationsPreview scope,Map<String,SampleProviderSnapshot> links,String heading)=>[
@@ -156,10 +178,16 @@ class _WelcomeState extends State<_Welcome> {
               _role(WorkspaceType.both,Icons.dashboard_rounded,'I do both','Two separate workspaces in one app'),
             ],
             if(step==1)...[
-              Text('Connect one account',style:Theme.of(context).textTheme.headlineMedium),
+              Text(useAgency?'Apply or connect':'Connect one account',style:Theme.of(context).textTheme.headlineMedium),
               const SizedBox(height:8),
-              Text(selected==WorkspaceType.both?'Connect one provider per workspace to get started.':'Connect at least one provider to get started. Add the others later.',style:const TextStyle(color:SpColors.ink2)),
-              if(useAgency&&agencyLinks.isEmpty)..._accounts(agency,agencyLinks,'Wakala'),
+              Text(useAgency?'Apply for a new agency or connect an existing one. Transactions need an activated account.':'Connect at least one provider to get started. Add the others later.',style:const TextStyle(color:SpColors.ink2)),
+              if(useAgency)...[
+                const SizedBox(height:14),
+                SpCard(onTap:connecting?null:_apply,child:Row(children:[const Icon(Icons.person_add_alt_1,color:SpColors.teal),const SizedBox(width:10),
+                  Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('New Wakala · Apply',style:TextStyle(fontWeight:FontWeight.w800)),
+                    Text(applications.records.isEmpty?'No agency account needed to apply':applications.records.length.toString()+' sample application(s)',style:const TextStyle(fontSize:12,color:SpColors.ink2))])),const Icon(Icons.chevron_right)])),
+              ],
+              if(useAgency&&agencyLinks.isEmpty)..._accounts(agency,agencyLinks,'Existing Wakala · Connect'),
               if(useAgency&&agencyLinks.isNotEmpty)const ListTile(contentPadding:EdgeInsets.zero,leading:Icon(Icons.check_circle,color:SpColors.positive),title:Text('Wakala connected')),
               if(useBusiness&&businessLinks.isEmpty)..._accounts(business,businessLinks,'Business'),
               if(useBusiness&&businessLinks.isNotEmpty)const ListTile(contentPadding:EdgeInsets.zero,leading:Icon(Icons.check_circle,color:SpColors.positive),title:Text('Business connected')),

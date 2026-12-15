@@ -18,8 +18,9 @@ enum PreviewStatus { created, pending, confirmed, completed, failed }
 enum WorkspaceType { business, wakala, both }
 
 class SampleAccount {
-  SampleAccount(this.id,this.provider,this.label,this.balance,{this.connected=true});
+  SampleAccount(this.id,this.provider,this.label,this.balance,{this.connected=true,this.newAgency=false});
   final String id, provider, label;
+  final bool newAgency;
   int balance;
   bool connected;
   SampleProviderSnapshot? providerSnapshot;
@@ -143,7 +144,7 @@ class OperationsPreview {
   }
 
   SampleProviderFixture providerFixture(SampleAccount a)=>SampleProviderFixture(
-    accountId:a.id,provider:a.provider,label:a.label,wakala:wakala,floatTzs:wakala?a.balance:null);
+    accountId:a.id,provider:a.provider,label:a.label,wakala:wakala,floatTzs:wakala?a.balance:null,newAgency:a.newAgency);
 
   void connectVerifiedSample(String id,SampleProviderSnapshot snapshot){
     _requireData();
@@ -157,14 +158,15 @@ class OperationsPreview {
     a.connected=true;
   }
 
-  SampleAccount sampleAccountCandidate(String provider){
+  SampleAccount sampleAccountCandidate(String provider,{bool newAgency=false}){
     _requireData();
     if(!providers.contains(provider)||(wakala&&provider=='Selcom'))throw StateError('Unsupported sample provider.');
-    return SampleAccount((wakala?'WK':'BZ')+'-'+_nextAccount.toString(),provider,'Sample account '+_nextAccount.toString(),0,connected:false);
+    if(newAgency&&!wakala)throw StateError('Agency applications are Wakala-only.');
+    return SampleAccount((wakala?'WK':'BZ')+'-'+_nextAccount.toString(),provider,(newAgency?'New sample agency ':'Sample account ')+_nextAccount.toString(),0,connected:false,newAgency:newAgency);
   }
 
   SampleAccount addVerifiedSampleAccount(SampleProviderSnapshot snapshot){
-    final a=sampleAccountCandidate(snapshot.fixture.provider);
+    final a=sampleAccountCandidate(snapshot.fixture.provider,newAgency:snapshot.fixture.newAgency);
     if(!snapshot.matches(accountId:a.id,provider:a.provider,wakala:wakala)||(requiresBankDevice(a)&&!snapshot.bankDeviceActivated)){
       throw StateError('Sample account authorization does not match this workspace.');
     }
