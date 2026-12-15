@@ -113,14 +113,63 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         ])))));
   }
   Future<void> _safety() async {
-    await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+    if (_submitting) return;
+    final scope = data;
+    final recoveryAccounts = scope.accounts.where(
+      (account) => account.connected || account.recoveryPending,
+    ).toList();
+    final recover = await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('Account & device safety'),
-      content:const SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
-        Text('If your phone is lost, contact the authorized service support to revoke the lost device session, verify your identity on a replacement device and restore access to your verified workspace.'),
-        SizedBox(height:12),Text('Never share a provider PIN. Provider account access and device sessions must be revoked through their authorized processes.'),
-        SizedBox(height:12),Text('Preview only: real authentication, device revocation and account restoration are not connected. No live account can be recovered here.'),
-      ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))],
+      content:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+        if(scope.wakala)...[
+          const Text('If your phone is lost, contact authorized support to revoke the lost device session and verify your identity on a replacement device.'),
+          const SizedBox(height:12),const Text('Never share a provider PIN.'),
+          const SizedBox(height:12),
+          const Text('The sample recovery uses a test provider approval on an existing account.'),
+          if(!scope.dataAvailable)const Text('A data route is required for sample recovery.'),
+          if(recoveryAccounts.isEmpty)const Text('Connect a sample account in this outlet first.'),
+        ] else ...[
+          const Text('If your phone is lost, contact the authorized service support to revoke the lost device session, verify your identity on a replacement device and restore access to your verified workspace.'),
+          const SizedBox(height:12),const Text('Never share a provider PIN. Provider account access and device sessions must be revoked through their authorized processes.'),
+          const SizedBox(height:12),const Text('Preview only: real authentication, device revocation and account restoration are not connected. No live account can be recovered here.'),
+        ],
+      ])),actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Close')),
+        if(scope.wakala)FilledButton(
+          onPressed:scope.dataAvailable&&recoveryAccounts.isNotEmpty?()=>Navigator.pop(ctx,true):null,
+          child:const Text('Try sample recovery')),
+      ],
     ));
+    if(!mounted||recover!=true)return;
+    final account=await showDialog<SampleAccount>(context:context,builder:(ctx)=>SimpleDialog(
+      title:const Text('Choose an account to recover'),
+      children:[for(final account in recoveryAccounts)SimpleDialogOption(
+        onPressed:()=>Navigator.pop(ctx,account),
+        child:ListTile(contentPadding:EdgeInsets.zero,leading:ProviderMark(account.provider),
+          title:Text(account.provider),subtitle:Text(_accountLabel(account)),
+          trailing:account.recoveryPending?const Icon(Icons.pending_outlined,semanticLabel:'Recovery pending'):null),
+      )],
+    ));
+    if(!mounted||account==null)return;
+    if(!account.recoveryPending){
+      final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('Suspend sample access?'),
+        content:const Text('This test account will be paused until you authorize it again. Its saved activity and balances are kept.'),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Suspend and verify'))],
+      ));
+      if(!mounted||confirmed!=true)return;
+      try {
+        setState(() {
+          scope.beginSampleRecovery(account.id);
+          if(_focusedAccountId==account.id)_focusedAccountId=null;
+        });
+      } on StateError catch(e) {
+        _message(e.message.toString());
+        return;
+      }
+    }
+    await _connectExisting(account);
   }
   Future<void> _cashCount() async {
     final scope=data;
@@ -244,9 +293,16 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
   }
   Future<void> _connectExisting(SampleAccount account)async{
     final scope=data;
+    final recovering=account.recoveryPending;
     final result=await showSampleProviderConnection(context,
-      fixture:scope.providerFixture(account),channel:()=>scope.channel);
-    if(mounted&&result!=null)_mutate(()=>scope.connectVerifiedSample(account.id,result));
+      fixture:scope.providerFixture(account),channel:()=>scope.channel,
+      recovery:recovering,hideFinancialDetails:_private&&scope.wakala);
+    if(mounted&&result!=null){
+      _mutate((){
+        scope.connectVerifiedSample(account.id,result);
+        if(recovering)_message('Sample account restored');
+      });
+    }
   }
   void _providerDetails(SampleAccount account){
     final snapshot=account.providerSnapshot;
@@ -294,7 +350,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         if(v=='network')_openNetwork();
       },itemBuilder:(_)=>[
         if(wakala)const PopupMenuItem(value:'network',child:Text('Outlets & team')),
-        PopupMenuItem(value:'privacy',child:Row(children:[Icon(_private?Icons.visibility_outlined:Icons.visibility_off_outlined,size:19),const SizedBox(width:10),Text(_private?'Show financial details':'Hide financial details')])),
+        PopupMenuItem(value:'privacy',child:Row(children:[Icon(_private?Icons.visibility_outlined:Icons.visibility_off_outlined,size:19),const SizedBox(width:10),Flexible(child:Text(_private?'Show financial details':'Hide financial details'))])),
         const PopupMenuItem(value:'safety',child:Text('Account & device safety')),
         const PopupMenuItem(value:'test',child:Text('Preview controls')),
       ]),
@@ -354,7 +410,7 @@ class _OperationsWorkspaceState extends State<OperationsWorkspace> {
         if(!_private&&wakala&&a.connected&&a.balance<100000)const Text('Low float',style:TextStyle(color:SpColors.warning,fontSize:10)),
       ])),
       if(toggle)TextButton(onPressed:!dataAvailable?null:a.connected?()=>_mutate(()=>data.setConnected(a.id,false)):()=>_connectExisting(a),
-        child:Text(a.connected?'Disconnect':data.requiresBankDevice(a)?'Register':'Connect',style:const TextStyle(fontSize:12)))
+        child:Text(a.connected?'Disconnect':a.recoveryPending?'Restore':data.requiresBankDevice(a)?'Register':'Connect',style:const TextStyle(fontSize:12)))
       else ...[Text(_displayMoney(wakala?a.balance:data.collectionFor(a.id)),style:moneyStyle(size:12)),
         const SizedBox(width:3),const Icon(Icons.chevron_right,size:17,color:SpColors.inkMuted)],
     ]),padding:const EdgeInsets.symmetric(horizontal:10,vertical:10),
