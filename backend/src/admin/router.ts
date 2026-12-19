@@ -16,6 +16,7 @@ import { railsRouter } from './routes/rails.routes';
 import { feesRouter } from './routes/fees.routes';
 import { reportsRouter } from './routes/reports.routes';
 import { escrowAdminRouter } from './routes/escrow.routes';
+import { dinerAdminRouter } from './routes/diner.routes';
 
 /** Back-office API: /admin/v1 */
 export const adminRouter = Router();
@@ -58,6 +59,7 @@ adminRouter.get('/me', (req, res) => {
 adminRouter.use(overviewRouter);
 adminRouter.use(customersRouter);
 adminRouter.use(merchantsRouter);
+adminRouter.use(dinerAdminRouter);
 adminRouter.use(transactionsRouter);
 adminRouter.use(casesRouter);
 adminRouter.use(approvalsRouter);

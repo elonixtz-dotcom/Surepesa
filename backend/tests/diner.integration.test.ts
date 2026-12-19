@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../src/lib/prisma';
 import { createApp } from '../src/app';
 import { payIntentWithMobileMoney } from '../src/modules/gateway/gateway.service';
+import { hashPassword } from '../src/lib/password';
+import { randomBytes } from 'node:crypto';
 
 // Only the signed-in identity is mocked; roles, tenancy, routes, gateway and ledger are real.
 vi.mock('../src/middleware/auth', async () => {
@@ -147,5 +149,44 @@ describe.skipIf(!hasDb)('SurePesa Diner: table QR → order → served → paid 
     expect((await fetch(`${base}/diner/t/not-a-token`)).status).toBe(404);
     const js = await (await fetch(`${base}/checkout/assets/checkout.js`)).text();
     expect(js).toContain('/^\\/diner\\/o\\/[0-9A-Z]{24}$/');
+  });
+
+  it('gives the admin console a read-only view of restaurants and stuck orders', { timeout: 180_000 }, async () => {
+    const { business, menu, table } = await restaurant();
+    const placed = await call(`/v1/diner/tables/${table.qrToken}/orders`, { method: 'POST', body: { items: [{ menuItemId: menu[0].id, quantity: 1 }] } });
+    expect(placed.status).toBe(201);
+    // Age the order past the "not confirmed" threshold.
+    await prisma.dinerOrder.update({ where: { id: placed.body.id }, data: { createdAt: new Date(Date.now() - 20 * 60 * 1000) } });
+
+    const password = randomBytes(18).toString('base64url');
+    const email = `diner-admin-${randomUUID()}@example.test`;
+    await prisma.adminUser.create({ data: { email, fullName: 'Test Support Agent', passwordHash: await hashPassword(password), role: 'SUPPORT' } });
+    const login = await fetch(`${base}/admin/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
+    const { token } = (await login.json()) as { token: string };
+    const admin = async (path: string) => {
+      const r = await fetch(`${base}/admin/v1${path}`, { headers: { authorization: `Bearer ${token}` } });
+      return { status: r.status, body: (await r.json()) as any };
+    };
+
+    const overview = await admin('/diner/overview');
+    expect(overview.status).toBe(200);
+    expect(overview.body.restaurants).toBeGreaterThanOrEqual(1);
+    const stuck = overview.body.needsAttention.find((o: any) => o.id === placed.body.id);
+    expect(stuck).toMatchObject({ stuck: 'UNCONFIRMED', status: 'PLACED', table: 'Table 4', business: { id: business.id } });
+    expect(stuck).not.toHaveProperty('guestToken');
+
+    const list = await admin(`/diner/restaurants?q=${business.merchantCode}`);
+    expect(list.status).toBe(200);
+    expect(list.body.items).toEqual([expect.objectContaining({ id: business.id, tables: 1, orders24h: 1, needsAttention: 1 })]);
+
+    const detail = await admin(`/diner/restaurants/${business.id}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.menu.items).toBe(menu.length);
+    expect(detail.body.tables).toEqual([expect.objectContaining({ label: 'Table 4', isActive: true })]);
+    expect(detail.body.tables[0]).not.toHaveProperty('qrToken');
+    expect(await prisma.auditLog.count({ where: { action: 'DINER_RESTAURANT_VIEWED', entityId: business.id } })).toBe(1);
+
+    // Signed-out callers get nothing.
+    expect((await fetch(`${base}/admin/v1/diner/overview`)).status).toBe(401);
   });
 });
