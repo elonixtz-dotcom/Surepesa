@@ -92,6 +92,7 @@ button.ghost{background:var(--line);color:var(--ink)}
 .app{margin-top:16px;padding:12px 14px;border-radius:12px;background:var(--ground);font-size:13px;color:var(--ink2)}
 .skeleton{height:18px;border-radius:8px;background:linear-gradient(90deg,var(--line),#fff,var(--line));background-size:200% 100%;animation:sh 1.2s infinite;margin:8px 0}
 .skeleton.short{width:60%}@keyframes sh{to{background-position:-200% 0}}
+.backlink{display:block;margin-top:16px;color:var(--accent);font-weight:800;text-decoration:none}
 .foot{text-align:center;font-size:12px;color:var(--muted);margin-top:18px}
 `;
 
@@ -103,6 +104,9 @@ const JS = `(() => {
   const $ = (id) => document.getElementById(id);
   const panel = $('panel');
   let pollTimer = null;
+  // A Diner bill returns the guest to their order once paid; only that same-site path is allowed.
+  const back = (() => { const b = new URLSearchParams(location.search).get('back') || ''; return /^\\/diner\\/o\\/[0-9A-Z]{24}$/.test(b) ? b : ''; })();
+  const backLink = () => back ? '<a class="backlink" href="' + back + '">Back to your order</a>' : '';
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const money = (amount, currency) => {
@@ -170,7 +174,7 @@ const JS = `(() => {
         pollTimer = setTimeout(refresh, 3000);
         return;
       case 'SUCCEEDED':
-        panel.innerHTML = '<div class="state"><div class="badge ok">✓</div><h2>Payment complete</h2><p class="sub">You can close this page. Keep the reference for your records.</p>' + receipt(s) + '</div>';
+        panel.innerHTML = '<div class="state"><div class="badge ok">✓</div><h2>Payment complete</h2><p class="sub">You can close this page. Keep the reference for your records.</p>' + receipt(s) + backLink() + '</div>';
         return;
       case 'FAILED':
         panel.innerHTML = '<div class="state"><div class="badge bad">!</div><h2>Payment not completed</h2><p class="sub">No money was taken. Ask the merchant for a new payment request to try again.</p></div>';

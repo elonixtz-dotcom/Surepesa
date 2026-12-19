@@ -7,6 +7,7 @@ import { PaymentProviderMark, PaymentSourceBadge, providerCatalog, resolvePaymen
 import { useLiveResource } from '../lib/useLiveResource';
 import { Dashboard } from './Dashboard';
 import { BusinessVerification } from './BusinessVerification';
+import { DinerPage } from './Diner';
 import {
   ApiError,
   createMerchantApiKey, createMerchantPaymentLink, createOutlet, createPosDevice, createPosCharge, createPosPairing, revokePosPairing, MerchantPosPairing,
@@ -17,13 +18,14 @@ import {
   MerchantWebhook, MerchantBusinessAccess, revokeMerchantApiKey, setPosDeviceStatus, cancelPaymentIntent, removeTeamMember, MerchantPosCharge, MerchantReconciliation,
 } from '../lib/api';
 
-type Page = 'home' | 'payments' | 'activity' | 'reconciliation' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
+type Page = 'home' | 'diner' | 'payments' | 'activity' | 'reconciliation' | 'qr' | 'links' | 'outlets' | 'pos' | 'team' | 'reports' | 'developers' | 'invoices' | 'methods' | 'settings';
 const nav: { id: Page; label: string; icon: string; group: string; enterprise?: boolean }[] = [
   { id: 'home', label: 'Overview', icon: '⌂', group: 'WORKSPACE' },
   { id: 'payments', label: 'Payments', icon: '↔', group: 'WORKSPACE' },
   { id: 'activity', label: 'Daily activity', icon: '◷', group: 'WORKSPACE' },
   { id: 'qr', label: 'QR payments', icon: '▦', group: 'ACCEPT PAYMENTS' },
   { id: 'links', label: 'Payment links', icon: '↗', group: 'ACCEPT PAYMENTS' },
+  { id: 'diner', label: 'Restaurant orders', icon: '◎', group: 'ACCEPT PAYMENTS' },
   { id: 'invoices', label: 'Invoices', icon: '▤', group: 'ACCEPT PAYMENTS' },
   { id: 'outlets', label: 'Outlets', icon: '⌖', group: 'BUSINESS OPERATIONS', enterprise: true },
   { id: 'pos', label: 'POS devices', icon: '▣', group: 'BUSINESS OPERATIONS', enterprise: true },
@@ -36,7 +38,7 @@ const nav: { id: Page; label: string; icon: string; group: string; enterprise?: 
 ];
 const money = (v: string | null | undefined) => v == null ? 'Variable amount' : `TZS ${Number(v).toLocaleString('en-US')}`;
 const date = (v: string) => new Date(v).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
-const channelLabel = (channel: string) => ({ POS: 'POS', API: 'API', DASHBOARD: 'Dashboard', PAYMENT_LINK: 'Payment link', DIRECT: 'Direct' } as Record<string, string>)[channel] ?? channel;
+const channelLabel = (channel: string) => ({ POS: 'POS', API: 'API', DASHBOARD: 'Dashboard', PAYMENT_LINK: 'Payment link', DINER: 'Restaurant', DIRECT: 'Direct' } as Record<string, string>)[channel] ?? channel;
 const statusClass = (v: string) => ['SUCCEEDED','ACTIVE'].includes(v) ? 'pill good' : ['FAILED','RETIRED','SUSPENDED','EXPIRED','CANCELLED'].includes(v) ? 'pill bad' : 'pill warn';
 
 export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
@@ -132,7 +134,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
     if (n.id === 'reports' || n.id === 'reconciliation') return canFinance;
     if (n.id === 'developers') return canIntegrate;
     if (n.id === 'settings' || n.id === 'methods') return canManage;
-    if (n.id === 'payments' || n.id === 'qr' || n.id === 'links' || n.id === 'activity') return access.permissions.acceptPayments;
+    if (n.id === 'payments' || n.id === 'qr' || n.id === 'links' || n.id === 'diner' || n.id === 'activity') return access.permissions.acceptPayments;
     return true;
   });
   const groups = [...new Set(visibleNav.map(n => n.group))];
@@ -199,6 +201,7 @@ export function MerchantWorkspace({ onSignOut }: { onSignOut: () => void }) {
           {page === 'reconciliation' && <ReconciliationPage businessId={businessId}/>}
           {page === 'qr' && <QrPage businessName={businessName} merchantCode={merchantCode}/>}
           {page === 'links' && <LinksPage businessId={businessId}/>}
+          {page === 'diner' && <DinerPage businessId={businessId} businessName={businessName}/>}
           {page === 'outlets' && <OutletsPage businessId={businessId}/>}
           {page === 'pos' && <PosPage businessId={businessId} business={access!.business} onOpenVerification={()=>setPage('settings')}/>}
           {page === 'team' && <TeamPage businessId={businessId}/>}

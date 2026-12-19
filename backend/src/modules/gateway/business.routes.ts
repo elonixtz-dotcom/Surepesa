@@ -170,7 +170,7 @@ businessRouter.get('/:businessId/activity', async (req, res) => {
   const query = z.object({
     day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     status: z.enum(['CREATED', 'PENDING', 'SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED']).optional(),
-    channel: z.enum(['API', 'DASHBOARD', 'PAYMENT_LINK', 'POS']).optional(),
+    channel: z.enum(['API', 'DASHBOARD', 'PAYMENT_LINK', 'POS', 'DINER']).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(50),
   }).parse(req.query);
   const range = businessDayRange(query.day ?? businessDayLabel(new Date()));

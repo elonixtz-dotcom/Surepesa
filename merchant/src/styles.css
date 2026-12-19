@@ -844,3 +844,53 @@ select.text-input { appearance: none; background-image: linear-gradient(45deg, t
   .public-footer-main { gap:24px 14px; }
   .public-footer-bottom { flex-direction:column; }
 }
+
+/* SurePesa Diner: restaurant orders, menu and table QR codes */
+.diner-tabs { grid-template-columns: repeat(3, 1fr); max-width: 420px; margin: 4px 0 18px; }
+.workspace-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.diner-stats { margin-bottom: 18px; }
+.diner-stats .workspace-card small { display:block; color:var(--ink-2); font-size:12px; }
+.diner-stats .workspace-card strong { font-size:22px; font-variant-numeric:tabular-nums; }
+.diner-group { margin-bottom: 22px; }
+.diner-group-head { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:10px; }
+.diner-group-head small { color:var(--muted); font-size:12px; }
+.diner-orders { display:grid; gap:14px; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); }
+.diner-order { display:flex; flex-direction:column; gap:10px; padding:16px; }
+.diner-order.placed { border-color: var(--brand); box-shadow: 0 0 0 3px rgb(232 89 12 / 12%); }
+.diner-order header { display:flex; justify-content:space-between; gap:10px; align-items:flex-start; }
+.diner-order header small { display:block; color:var(--muted); font-size:12px; }
+.diner-table { font-size:18px; }
+.diner-order ul, .diner-menu-section ul { list-style:none; margin:0; padding:0; }
+.diner-order li { display:flex; justify-content:space-between; gap:10px; font-size:14px; padding:3px 0; }
+.diner-note { margin:0; padding:8px 10px; border-radius:10px; background:var(--surface-2); font-size:13px; }
+.diner-total { display:flex; justify-content:space-between; border-top:1px solid var(--line); padding-top:8px; font-size:14px; }
+.diner-clock { font-size:30px; font-weight:800; font-variant-numeric:tabular-nums; letter-spacing:-.5px; }
+.diner-clock small { display:block; font-size:12px; font-weight:500; color:var(--muted); letter-spacing:0; }
+.diner-clock.over { color:var(--warn); }
+.diner-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.diner-estimate { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--ink-2); }
+.diner-estimate select { height:34px; border-radius:10px; border:1px solid var(--line); padding:0 8px; background:var(--surface); }
+.diner-toolbar { display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap; margin-bottom:14px; }
+.diner-toolbar input { height:34px; min-width:200px; flex:1; max-width:320px; border:1px solid var(--line); border-radius:10px; padding:0 12px; background:var(--surface); }
+.diner-menu-section { margin-bottom:14px; }
+.diner-menu-section li { display:grid; grid-template-columns:1fr auto auto; gap:14px; align-items:center; padding:10px 0; border-bottom:1px solid var(--line); }
+.diner-menu-section li:last-child { border-bottom:0; }
+.diner-menu-section li small { display:block; color:var(--muted); font-size:12px; }
+.diner-menu-section li.sold-out { opacity:.55; }
+.diner-price { font-weight:700; font-variant-numeric:tabular-nums; }
+.diner-switch { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--ink-2); cursor:pointer; min-width:92px; }
+.diner-qr-grid { display:grid; gap:14px; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); }
+.diner-qr { display:flex; flex-direction:column; align-items:center; gap:6px; text-align:center; }
+.diner-qr b { font-size:18px; }
+.diner-qr small { color:var(--muted); font-size:12px; }
+.diner-qr-brand { font-weight:700; color:var(--ink-2)!important; }
+.diner-qr.inactive { opacity:.5; }
+.diner-qr-actions { display:flex; gap:14px; margin-top:4px; }
+@media (max-width: 900px) { .workspace-grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media print {
+  body * { visibility:hidden; }
+  .diner-qr-grid, .diner-qr-grid * { visibility:visible; }
+  .diner-qr-grid { position:absolute; inset:0; grid-template-columns:repeat(3, 1fr); }
+  .diner-qr { break-inside:avoid; box-shadow:none; }
+  .no-print { display:none!important; }
+}
