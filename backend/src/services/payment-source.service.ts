@@ -5,7 +5,7 @@ export interface PaymentSource {
   method: 'MOBILE_MONEY' | 'CARD' | 'BANK' | 'WALLET' | 'UNKNOWN';
   brandCode: string | null;
   brandName: string | null;
-  channel: 'POS' | 'API' | 'DASHBOARD' | 'PAYMENT_LINK' | 'DIRECT';
+  channel: 'POS' | 'API' | 'DASHBOARD' | 'PAYMENT_LINK' | 'DINER' | 'DIRECT';
   entryMethod: 'QR' | 'PUSH_BILL' | null;
   execution: 'SIMULATED' | 'INTERNAL_WALLET' | 'RECORDED_PROVIDER' | 'UNKNOWN';
   processor: string | null;

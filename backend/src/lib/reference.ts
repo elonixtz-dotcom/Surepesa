@@ -47,3 +47,9 @@ export const newApiKeySecret = () => randomCode(32);
 
 /** Simulated POS terminal serial. */
 export const newPosSerial = () => `POS-${randomCode(8)}`;
+
+/** Customer-facing Diner order id, e.g. DN-7K2M9QX4, read out to the waiter. */
+export const newDinerOrderReference = () => `DN-${randomCode(8)}`;
+
+/** Opaque Diner table-QR or guest-order token (32^24 ≈ 1.3e36). */
+export const newDinerToken = () => randomCode(24);

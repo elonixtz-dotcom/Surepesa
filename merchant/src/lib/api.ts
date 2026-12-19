@@ -491,3 +491,47 @@ export async function submitBusinessVerification(id: string, type: 'BUSINESS_REG
   if (!res.ok) throw new ApiError(result?.error?.message ?? 'Document submission failed', res.status, result?.error?.code);
   return result;
 }
+
+// ─────────────────────── SurePesa Diner (restaurant table ordering) ───────────────────────
+
+export type DinerOrderStatus = 'PLACED' | 'CONFIRMED' | 'SERVED' | 'PAID' | 'CANCELLED';
+export interface DinerMenuItem { id: string; name: string; description: string | null; category: string; price: string; currency: string; imageUrl: string | null; isAvailable: boolean; sortOrder: number }
+export interface DinerTable { id: string; label: string; isActive: boolean; qrToken: string; url: string; createdAt: string }
+export interface DinerOrder {
+  id: string; reference: string; status: DinerOrderStatus; table: { id: string; label: string };
+  items: { menuItemId: string; name: string; quantity: number; unitPrice: string; lineTotal: string }[];
+  note: string | null; total: string; currency: string; estimateMinutes: number | null; serverNow: string; readyBy: string | null;
+  placedAt: string; confirmedAt: string | null; servedAt: string | null; paidAt: string | null; cancelledAt: string | null; cancelReason: string | null;
+  bill: { reference: string; status: string } | null;
+}
+
+export async function loadDinerMenu(businessId: string): Promise<DinerMenuItem[]> {
+  if (DEMO) return [];
+  return (await api<{ items: DinerMenuItem[] }>(businessPath(businessId, 'diner/menu'))).items;
+}
+export async function createDinerMenuItem(businessId: string, input: { name: string; category: string; price: string; description?: string; imageUrl?: string }): Promise<DinerMenuItem> {
+  return api<DinerMenuItem>(businessPath(businessId, 'diner/menu'), { method: 'POST', body: input });
+}
+export async function updateDinerMenuItem(businessId: string, itemId: string, input: Partial<{ name: string; category: string; price: string; description: string | null; isAvailable: boolean }>): Promise<DinerMenuItem> {
+  return api<DinerMenuItem>(businessPath(businessId, `diner/menu/${encodeURIComponent(itemId)}`), { method: 'PATCH', body: input });
+}
+export async function addDinerSampleMenu(businessId: string): Promise<DinerMenuItem[]> {
+  return (await api<{ items: DinerMenuItem[] }>(businessPath(businessId, 'diner/menu/sample'), { method: 'POST', body: {} })).items;
+}
+export async function loadDinerTables(businessId: string): Promise<DinerTable[]> {
+  if (DEMO) return [];
+  return (await api<{ items: DinerTable[] }>(businessPath(businessId, 'diner/tables'))).items;
+}
+export async function createDinerTable(businessId: string, label: string): Promise<DinerTable> {
+  return api<DinerTable>(businessPath(businessId, 'diner/tables'), { method: 'POST', body: { label } });
+}
+export async function setDinerTableActive(businessId: string, tableId: string, isActive: boolean): Promise<DinerTable> {
+  return api<DinerTable>(businessPath(businessId, `diner/tables/${encodeURIComponent(tableId)}`), { method: 'PATCH', body: { isActive } });
+}
+export async function loadDinerOrders(businessId: string): Promise<{ serverNow: string; items: DinerOrder[] }> {
+  if (DEMO) return { serverNow: new Date().toISOString(), items: [] };
+  return api<{ serverNow: string; items: DinerOrder[] }>(businessPath(businessId, 'diner/orders'));
+}
+export async function dinerOrderAction(businessId: string, orderId: string, action: 'confirm' | 'serve' | 'cancel', body: Record<string, unknown> = {}): Promise<DinerOrder> {
+  return api<DinerOrder>(businessPath(businessId, `diner/orders/${encodeURIComponent(orderId)}/${action}`), { method: 'POST', body });
+}
